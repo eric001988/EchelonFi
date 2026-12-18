@@ -6,6 +6,7 @@ import {
 } from '@echelonfi/service-kit';
 import { createCopyEngineApp } from './app.js';
 import { HttpAccountClient } from './clients/account-client.js';
+import { JwksJwtVerifier } from './clients/auth-verifier.js';
 import { HttpDecisionClient } from './clients/decision-client.js';
 import {
   DryRunExecutionAdapter,
@@ -51,12 +52,14 @@ async function main(): Promise<void> {
         });
 
   const publisher = new RedisExecutionReportPublisher(redis);
+  const jwtVerifier = new JwksJwtVerifier(config.accountServiceUrl);
   const engine = new CopyEngine({
     config,
     repo,
     adapter,
     decisionEvaluator: decisionClient,
     streamPublisher: publisher,
+    accountSignerProvider: accountClient,
   });
 
   // 启动时自动同步并恢复活跃订阅与持仓状态
@@ -84,6 +87,7 @@ async function main(): Promise<void> {
   const app = await createCopyEngineApp({
     config,
     engine,
+    jwtVerifier,
     realReplayAdapter:
       config.executionMode === 'real_hl' ? adapter : undefined,
     healthCheck: async () => {

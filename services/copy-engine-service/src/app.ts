@@ -11,9 +11,10 @@ import {
   WhaleFillEventSchema,
   type DependencyHealth,
 } from '@echelonfi/contracts';
-import { createServiceApp, parseWithSchema } from '@echelonfi/service-kit';
-import type { CopyEngineConfig } from './config.js';
+import { AppError, createServiceApp, parseWithSchema } from '@echelonfi/service-kit';
+import type { JwtAuthVerifier } from './clients/auth-verifier.js';
 import type { ExecutionAdapter } from './clients/execution-adapter.js';
+import type { CopyEngineConfig } from './config.js';
 import type { CopyEngine } from './engine/copy-engine.js';
 import { runHistoricalReplay } from './engine/replay-runner.js';
 
@@ -51,6 +52,7 @@ const ExtendedReplayRequestSchema = ReplaySignalsRequestSchema.extend({
 export interface CreateCopyEngineAppOptions {
   config: CopyEngineConfig;
   engine: CopyEngine;
+  jwtVerifier?: JwtAuthVerifier;
   realReplayAdapter?: ExecutionAdapter;
   healthCheck?: () => Promise<Record<string, DependencyHealth>>;
   logger?: boolean;
@@ -62,7 +64,29 @@ export interface CreateCopyEngineAppOptions {
 export async function createCopyEngineApp(
   options: CreateCopyEngineAppOptions,
 ): Promise<FastifyInstance> {
-  const { config, engine } = options;
+  const { config, engine, jwtVerifier } = options;
+
+  async function resolveAuthUserId(authHeader: string | undefined): Promise<string | null> {
+    const trimmed = authHeader?.trim();
+    if (!trimmed) {
+      if (config.requireAuth) {
+        throw new AppError('UNAUTHORIZED', '缺少 Authorization Bearer Token', 401);
+      }
+      return null;
+    }
+    if (!trimmed.toLowerCase().startsWith('bearer ')) {
+      throw new AppError('UNAUTHORIZED', 'Authorization 头必须为 Bearer Token', 401);
+    }
+    if (!jwtVerifier) {
+      if (config.requireAuth) {
+        throw new AppError('INTERNAL_ERROR', 'JWT 验签器未配置', 500);
+      }
+      return null;
+    }
+    const token = trimmed.slice(7).trim();
+    const claims = await jwtVerifier.verifyBearerToken(token);
+    return claims.userId;
+  }
 
   const app = await createServiceApp({
     serviceName: 'copy-engine-service',
@@ -72,29 +96,60 @@ export async function createCopyEngineApp(
     healthCheck: options.healthCheck,
   });
 
-  // 1. 创建跟单订阅
+  // 1. 创建跟单订阅（防 IDOR：若携带 JWT 或启用鉴权则强校验 userId === claims.userId）
   app.post('/v1/subscriptions', async (request, reply) => {
+    const authUserId = await resolveAuthUserId(request.headers.authorization);
     const body = parseWithSchema(CreateSubscriptionRequestSchema, request.body);
+    if (authUserId && body.userId !== authUserId) {
+      throw new AppError('FORBIDDEN', '禁止越权为其他用户创建跟单订阅', 403);
+    }
     const created = await engine.createSubscription(body);
     return reply.status(201).send(created);
   });
 
   // 2. 查询跟单订阅列表
   app.get('/v1/subscriptions', async (request) => {
+    const authUserId = await resolveAuthUserId(request.headers.authorization);
     const query = parseWithSchema(SubscriptionQuerySchema, request.query);
+    if (authUserId) {
+      if (query.userId && query.userId !== authUserId) {
+        throw new AppError('FORBIDDEN', '禁止越权查询其他用户的订阅列表', 403);
+      }
+      return engine.repo.listSubscriptions({ ...query, userId: authUserId });
+    }
     return engine.repo.listSubscriptions(query);
   });
 
-  // 3. 更新跟单订阅参数/状态
+  // 3. 更新跟单订阅参数/状态（防 IDOR 归属校验）
   app.patch('/v1/subscriptions/:id', async (request) => {
+    const authUserId = await resolveAuthUserId(request.headers.authorization);
     const { id } = parseWithSchema(z.object({ id: z.string().min(1) }), request.params);
+    if (authUserId) {
+      const existing = await engine.repo.getSubscriptionById(id);
+      if (!existing) {
+        throw new AppError('NOT_FOUND', `未找到订阅 ${id}`, 404);
+      }
+      if (existing.userId !== authUserId) {
+        throw new AppError('FORBIDDEN', '禁止越权修改其他用户的跟单订阅', 403);
+      }
+    }
     const body = parseWithSchema(UpdateSubscriptionRequestSchema, request.body);
     return engine.updateSubscription(id, body);
   });
 
-  // 4. 一键停止跟单并平仓撤止损
+  // 4. 一键停止跟单并平仓撤止损（防 IDOR 归属校验）
   app.post('/v1/subscriptions/:id/stop', async (request) => {
+    const authUserId = await resolveAuthUserId(request.headers.authorization);
     const { id } = parseWithSchema(z.object({ id: z.string().min(1) }), request.params);
+    if (authUserId) {
+      const existing = await engine.repo.getSubscriptionById(id);
+      if (!existing) {
+        throw new AppError('NOT_FOUND', `未找到订阅 ${id}`, 404);
+      }
+      if (existing.userId !== authUserId) {
+        throw new AppError('FORBIDDEN', '禁止越权平仓/停止其他用户的跟单订阅', 403);
+      }
+    }
     return engine.stopSubscription(id);
   });
 
@@ -106,13 +161,27 @@ export async function createCopyEngineApp(
 
   // 6. 查询跟单订单
   app.get('/v1/orders', async (request) => {
+    const authUserId = await resolveAuthUserId(request.headers.authorization);
     const query = parseWithSchema(OrderQuerySchema, request.query);
+    if (authUserId && query.subscriptionId) {
+      const sub = await engine.repo.getSubscriptionById(query.subscriptionId);
+      if (sub && sub.userId !== authUserId) {
+        throw new AppError('FORBIDDEN', '禁止越权查询其他用户的订单记录', 403);
+      }
+    }
     return engine.repo.listOrders(query);
   });
 
   // 7. 查询跟单成交回报
   app.get('/v1/executions', async (request) => {
+    const authUserId = await resolveAuthUserId(request.headers.authorization);
     const query = parseWithSchema(ExecutionQuerySchema, request.query);
+    if (authUserId && query.subscriptionId) {
+      const sub = await engine.repo.getSubscriptionById(query.subscriptionId);
+      if (sub && sub.userId !== authUserId) {
+        throw new AppError('FORBIDDEN', '禁止越权查询其他用户的成交记录', 403);
+      }
+    }
     return engine.repo.listExecutions(query);
   });
 

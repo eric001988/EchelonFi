@@ -118,6 +118,16 @@ export async function runHistoricalReplay(params: {
         });
 
   const classifier = new WhaleSignalClassifier();
+  const szDecimalsByCoin = new Map<string, number>();
+  const coinsToResolve = new Set<string>(Object.keys(input.initialWhalePositions ?? {}));
+  for (const fill of sortedFills) {
+    coinsToResolve.add(fill.coin);
+  }
+  for (const coin of coinsToResolve) {
+    const spec = await adapter.resolveAsset(input.network, coin);
+    szDecimalsByCoin.set(coin.toUpperCase(), spec.szDecimals);
+  }
+
   const initPositions = Object.entries(input.initialWhalePositions ?? {}).map(([coin, szi]) => ({
     coin,
     szi,
@@ -129,7 +139,7 @@ export async function runHistoricalReplay(params: {
       timeMs: 0,
       positions: initPositions,
     },
-    () => 5,
+    (coin) => szDecimalsByCoin.get(coin.toUpperCase()) ?? 5,
   );
 
   const tracer = createTracingDecisionEvaluator(decisionEvaluator);

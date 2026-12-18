@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { formatSize } from '@nktkas/hyperliquid/utils';
 import {
   REDIS_STREAMS,
   type CreateSubscriptionRequest,
@@ -9,6 +10,7 @@ import {
 } from '@echelonfi/contracts';
 import { AppError } from '@echelonfi/service-kit';
 import type { CopyEngineConfig } from '../config.js';
+import type { AccountSignerProvider } from '../clients/account-client.js';
 import type { DecisionEvaluator, DecisionOutcome } from '../clients/decision-client.js';
 import type { ExecutionAdapter } from '../clients/execution-adapter.js';
 import { generateCloid } from '../clients/execution-adapter.js';
@@ -18,6 +20,7 @@ import {
   calculateProtectedLimitPrice,
   calculateReduceOrCloseSize,
   calculateStopLossPrices,
+  floorToDecimals,
 } from '../domain/sizing.js';
 import type { EngineRepository } from '../repository/engine-repository.js';
 import type {
@@ -77,6 +80,7 @@ export class CopyEngine {
   public readonly decisionEvaluator: DecisionEvaluator;
   public readonly classifier: WhaleSignalClassifier;
   private readonly streamPublisher?: StreamPublisher;
+  private readonly accountSignerProvider?: AccountSignerProvider;
   private readonly logger: EngineLogger;
 
   private readonly followerPositions = new Map<string, FollowerPositionState>();
@@ -90,6 +94,7 @@ export class CopyEngine {
     decisionEvaluator: DecisionEvaluator;
     classifier?: WhaleSignalClassifier;
     streamPublisher?: StreamPublisher;
+    accountSignerProvider?: AccountSignerProvider;
     logger?: EngineLogger;
   }) {
     this.config = options.config;
@@ -98,6 +103,7 @@ export class CopyEngine {
     this.decisionEvaluator = options.decisionEvaluator;
     this.classifier = options.classifier ?? new WhaleSignalClassifier();
     this.streamPublisher = options.streamPublisher;
+    this.accountSignerProvider = options.accountSignerProvider;
     this.logger = options.logger ?? {
       info: (obj, msg) => console.log(msg, JSON.stringify(obj)),
       warn: (obj, msg) => console.warn(msg, JSON.stringify(obj)),
@@ -233,6 +239,24 @@ export class CopyEngine {
    * 创建跟单订阅（校验单用户最多 5 个跟单上限，并初始化鲸鱼/账户持仓基线）
    */
   async createSubscription(input: CreateSubscriptionRequest): Promise<SubscriptionDto> {
+    if (this.accountSignerProvider && this.config.executionMode === 'real_hl') {
+      const signer = await this.accountSignerProvider.getCopyAccountSigner(input.copyAccountId);
+      if (signer.copyAccountAddress.toLowerCase() !== input.copyAccountAddress.toLowerCase()) {
+        throw new AppError(
+          'FORBIDDEN',
+          'copyAccountAddress 与 copyAccountId 绑定地址不匹配，拒绝创建订阅',
+          403,
+        );
+      }
+      if (signer.userId && signer.userId !== input.userId) {
+        throw new AppError(
+          'FORBIDDEN',
+          '该跟单账户不属于当前用户，拒绝越权创建订阅',
+          403,
+        );
+      }
+    }
+
     const activeCount = await this.repo.countNonStoppedSubscriptionsByUser(
       input.userId,
       input.network,
@@ -332,7 +356,7 @@ export class CopyEngine {
         szDecimals: asset.szDecimals,
       });
 
-      const order = await this.executeIocOrderAndPersist({
+      const execOutcome = await this.executeIocOrderAndPersist({
         sub: stoppedSub,
         signal,
         action: 'close',
@@ -343,7 +367,7 @@ export class CopyEngine {
         reduceOnly: true,
         simFillPx: String(safeRefPx),
       });
-      closedOrders.push(order);
+      closedOrders.push(execOutcome.order);
 
       this.followerPositions.delete(this.posKey(stoppedSub.id, pos.coin));
     }
@@ -623,14 +647,23 @@ export class CopyEngine {
     }
 
     const isBuy = closeCalc.side === 'buy';
+    let liveMid = 0;
+    try {
+      const mids = await this.adapter.getAllMids(sub.network);
+      liveMid = Number(mids[signal.coin] ?? mids[signal.coin.toUpperCase()] ?? 0);
+    } catch {
+      liveMid = 0;
+    }
+    const refPx = Number.isFinite(liveMid) && liveMid > 0 ? liveMid : whalePx;
+
     const protectedPx = calculateProtectedLimitPrice({
-      refPx: whalePx,
+      refPx,
       isBuy,
       slippageBps: this.config.closeSlippageBps,
       szDecimals: asset.szDecimals,
     });
 
-    const order = await this.executeIocOrderAndPersist({
+    const execOutcome = await this.executeIocOrderAndPersist({
       sub,
       signal,
       action: reportAction,
@@ -639,12 +672,14 @@ export class CopyEngine {
       limitPxStr: protectedPx.pxStr,
       szStr: closeCalc.szStr,
       reduceOnly: true,
-      simFillPx: String(whalePx),
+      simFillPx: String(refPx),
     });
 
-    const filledSzNum = Number(order.status === 'filled' || order.status === 'partial' ? closeCalc.szStr : '0');
-    if (order.status === 'filled' || order.status === 'partial') {
-      const signedDelta = isBuy ? filledSzNum : -filledSzNum;
+    const order = execOutcome.order;
+    const actualFilledSz = execOutcome.filledSz;
+
+    if ((order.status === 'filled' || order.status === 'partial') && actualFilledSz > 0) {
+      const signedDelta = isBuy ? actualFilledSz : -actualFilledSz;
       const nextSzi = Number((currentPos.szi + signedDelta).toFixed(asset.szDecimals));
       const cleanNext = Math.abs(nextSzi) < 10 ** -asset.szDecimals ? 0 : nextSzi;
       this.lastTradeMutationAt.set(this.posKey(sub.id, signal.coin), Date.now());
@@ -654,13 +689,13 @@ export class CopyEngine {
       } else {
         currentPos.szi = cleanNext;
         currentPos.updatedAtMs = Date.now();
-        // 减仓后若还有残余持仓，重新按剩余规模挂原生止损单
+        // 减仓或部分成交后仍有残余持仓，按真实剩余规模重挂原生止损单
         await this.attachStopLossOrder({
           sub,
           signal,
           asset,
           positionState: currentPos,
-          entryPx: currentPos.entryPx > 0 ? currentPos.entryPx : whalePx,
+          entryPx: currentPos.entryPx > 0 ? currentPos.entryPx : refPx,
         });
       }
     }
@@ -718,18 +753,34 @@ export class CopyEngine {
       }
     }
 
-    // 2. 获取跟单账户可用资金与鲸鱼账户估值用于仓位与杠杆截断
-    const [accountSnap, whaleSnap] = await Promise.all([
+    // 2. 获取实时盘口中间价、跟单账户可用资金与鲸鱼账户估值
+    const [mids, accountSnap, whaleSnap] = await Promise.all([
+      this.adapter.getAllMids(sub.network).catch(() => ({} as Record<string, string>)),
       this.adapter.getAccountSnapshot(sub.network, sub.copyAccountAddress as `0x${string}`),
       sub.copyMode === 'proportional'
         ? this.adapter.getWhaleSnapshot(sub.network, sub.whaleAddress as `0x${string}`)
         : Promise.resolve(undefined),
     ]);
 
+    const liveMid = Number(mids[signal.coin] ?? mids[signal.coin.toUpperCase()] ?? 0);
+    const hasLiveMid = Number.isFinite(liveMid) && liveMid > 0;
+    if (hasLiveMid && sub.network === 'mainnet' && whalePx > 0) {
+      const driftRatio = Math.abs(liveMid - whalePx) / whalePx;
+      if (driftRatio > this.config.openSlippageBps / 10_000) {
+        this.logger.info(
+          { subscriptionId: sub.id, coin: signal.coin, whalePx, liveMid, driftRatio },
+          '当前盘口价偏离鲸鱼成交价超出开仓滑点保护上限，跳过追高开仓',
+        );
+        return generated;
+      }
+    }
+
+    const refPx = hasLiveMid ? liveMid : whalePx;
+
     const sizing = calculateOpenSizing({
       subscription: sub,
       asset,
-      refPx: whalePx,
+      refPx,
       whaleSz,
       whaleAccountValueUsdc: whaleSnap?.accountValueUsdc,
       followerAccountEquityUsdc: accountSnap.accountValueUsdc,
@@ -748,13 +799,13 @@ export class CopyEngine {
 
     // 3. 计算带价格保护上限的 IOC 限价单价格并下单（强制附带 Builder Fee f=50）
     const protectedPx = calculateProtectedLimitPrice({
-      refPx: whalePx,
+      refPx,
       isBuy,
       slippageBps: this.config.openSlippageBps,
       szDecimals: asset.szDecimals,
     });
 
-    const iocOrder = await this.executeIocOrderAndPersist({
+    const execOutcome = await this.executeIocOrderAndPersist({
       sub,
       signal,
       action,
@@ -764,16 +815,25 @@ export class CopyEngine {
       szStr: sizing.szStr,
       reduceOnly: false,
       leverage: sizing.effectiveLeverage,
-      simFillPx: String(whalePx),
+      simFillPx: String(refPx),
     });
+    const iocOrder = execOutcome.order;
     generated.push(iocOrder);
 
-    if (iocOrder.status !== 'filled' && iocOrder.status !== 'partial') {
+    if ((iocOrder.status !== 'filled' && iocOrder.status !== 'partial') || execOutcome.filledSz <= 0) {
       return generated;
     }
 
+    const fillPx = execOutcome.avgPx > 0 ? execOutcome.avgPx : refPx;
+
     // 4. 更新内存持仓（若已有旧止损单则先撤销再按最新仓位重挂原生止损单）
-    const latestPos = await this.refreshPositionAfterFill(sub, signal.coin, isBuy, sizing.sz, whalePx);
+    const latestPos = await this.refreshPositionAfterFill(
+      sub,
+      signal.coin,
+      isBuy,
+      execOutcome.filledSz,
+      fillPx,
+    );
     if (latestPos.activeStopLossOid !== null) {
       try {
         await this.adapter.cancelOrders({
@@ -797,7 +857,7 @@ export class CopyEngine {
       signal,
       asset,
       positionState: latestPos,
-      entryPx: latestPos.entryPx > 0 ? latestPos.entryPx : whalePx,
+      entryPx: latestPos.entryPx > 0 ? latestPos.entryPx : fillPx,
     });
     if (slOrder) {
       generated.push(slOrder);
@@ -860,7 +920,9 @@ export class CopyEngine {
     });
 
     const slSide = slCalc.isBuyStop ? 'buy' : 'sell';
-    const szStr = absSz.toFixed(asset.szDecimals).replace(/\.?0+$/, '') || String(absSz);
+    const cleanSlSz = floorToDecimals(absSz, asset.szDecimals);
+    if (cleanSlSz <= 0) return null;
+    const szStr = formatSize(cleanSlSz, asset.szDecimals);
     const cloid = generateCloid();
 
     const orderRecord = await this.repo.createOrder({
@@ -950,7 +1012,7 @@ export class CopyEngine {
     reduceOnly: boolean;
     leverage?: number;
     simFillPx: string;
-  }): Promise<OrderDto> {
+  }): Promise<{ order: OrderDto; filledSz: number; avgPx: number }> {
     const {
       sub,
       signal,
@@ -1054,7 +1116,11 @@ export class CopyEngine {
         reportedAtMs: Date.now(),
       });
 
-      return updatedOrder;
+      return {
+        order: updatedOrder,
+        filledSz: Number.isFinite(filledNum) ? filledNum : 0,
+        avgPx: Number.isFinite(Number(execResult.avgPx)) ? Number(execResult.avgPx) : 0,
+      };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const updatedOrder = (await this.repo.updateOrderStatus(orderRecord.id, {
@@ -1082,7 +1148,7 @@ export class CopyEngine {
         reportedAtMs: Date.now(),
       });
 
-      return updatedOrder;
+      return { order: updatedOrder, filledSz: 0, avgPx: 0 };
     }
   }
 

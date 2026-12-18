@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { describe, it } from 'node:test';
 import type { ExecutionReportEvent, WhaleFillEvent } from '@echelonfi/contracts';
+import type { JwtAuthVerifier } from '../clients/auth-verifier.js';
+import { HttpAccountClient } from '../clients/account-client.js';
 import { createCopyEngineApp } from '../app.js';
 import {
   HttpDecisionClient,
@@ -51,6 +53,7 @@ function makeTestConfig(overrides: Partial<CopyEngineConfig> = {}): CopyEngineCo
     maxSubscriptionsPerUser: 5,
     enableStreamConsumer: false,
     enableReconciler: false,
+    requireAuth: false,
     ...overrides,
   };
 }
@@ -769,5 +772,247 @@ describe('copy-engine-service 核心领域与执行引擎单元测试', () => {
         }),
       /最多同时开启 5 个跟单订阅/,
     );
+  });
+
+  it('9. IOC 平仓部分成交 (partial) 按实际成交量更新残余持仓，flip 严格中止反向开仓段', async () => {
+    const repo = new InMemoryEngineRepository();
+    const adapter = new DryRunExecutionAdapter({ initialEquityUsdc: 1000 });
+    const spy = createSpyDecision();
+    const engine = new CopyEngine({
+      config: makeTestConfig(),
+      repo,
+      adapter,
+      decisionEvaluator: spy.evaluator,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+
+    const sub = await engine.createSubscription({
+      userId: 'user-partial',
+      copyAccountId: 'acc-partial',
+      copyAccountAddress: COPY_ADDR,
+      whaleAddress: WHALE_ADDR,
+      network: 'testnet',
+      copyMode: 'fixed_amount',
+      fixedMarginUsdc: '20',
+      proportionalRatio: 1,
+      maxLeverage: 5,
+      maxSingleMarginRatio: 0.5,
+      stopLossPct: 0.08,
+      dailyMaxLossPct: 0.2,
+      riskPreference: 'balanced',
+      decisionEnabled: true,
+      allowEarlyReduce: false,
+    });
+
+    // 开多 +0.05 ETH
+    await engine.processWhaleFill(makeFill({ tid: 701, side: 'B', sz: '1.0', px: '2000' }));
+    const openPos = engine.getFollowerPosition(sub.id, 'ETH');
+    assert.equal(openPos?.szi, 0.05);
+
+    // 注入部分成交（只成交一半 0.025 ETH）
+    const origPlaceIoc = adapter.placeIocOrder.bind(adapter);
+    adapter.placeIocOrder = async (params) => {
+      if (params.reduceOnly) {
+        const partialRes = await origPlaceIoc({ ...params, sz: '0.025' });
+        return { ...partialRes, status: 'partial' };
+      }
+      return origPlaceIoc(params);
+    };
+
+    // 鲸鱼反手卖出 2.0 ETH -> 平仓段部分成交留下 +0.025，必须中止反向开空段并重挂 0.025 止损
+    const flipRes = await engine.processWhaleFill(
+      makeFill({ tid: 702, side: 'A', sz: '2.0', px: '2000' }),
+    );
+    assert.equal(flipRes.classified?.signalType, 'flip');
+    assert.equal(flipRes.generatedOrders.length, 1); // 只有 partial 平仓单，绝无反向开空单
+    assert.equal(flipRes.generatedOrders[0]?.status, 'partial');
+    assert.equal(spy.calls.length, 1); // 仅开仓调过 1 次决策
+
+    const remPos = engine.getFollowerPosition(sub.id, 'ETH');
+    assert.ok(remPos);
+    assert.equal(remPos.szi, 0.025);
+    assert.ok(remPos.activeStopLossOid !== null);
+  });
+
+  it('10. 实时 midPx 优先定价（测试网价差下单成功 + 主网超滑点拦截防追高）', async () => {
+    const repo = new InMemoryEngineRepository();
+    const adapter = new DryRunExecutionAdapter({ initialEquityUsdc: 1000 });
+    // 测试网实时盘口 ETH = $1400，与主网信号 whalePx=$2000 大幅偏离
+    adapter.setSimMid('ETH', '1400');
+    const spy = createSpyDecision();
+
+    const engine = new CopyEngine({
+      config: makeTestConfig(),
+      repo,
+      adapter,
+      decisionEvaluator: spy.evaluator,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+
+    const sub = await engine.createSubscription({
+      userId: 'user-mid',
+      copyAccountId: 'acc-mid',
+      copyAccountAddress: COPY_ADDR,
+      whaleAddress: WHALE_ADDR,
+      network: 'testnet',
+      copyMode: 'fixed_amount',
+      fixedMarginUsdc: '28',
+      proportionalRatio: 1,
+      maxLeverage: 5,
+      maxSingleMarginRatio: 0.5,
+      stopLossPct: 0.08,
+      dailyMaxLossPct: 0.2,
+      riskPreference: 'balanced',
+      decisionEnabled: true,
+      allowEarlyReduce: false,
+    });
+
+    // 测试网以实时 mid=$1400 算规模 (28*5/1400 = 0.1 ETH) 与止损 ($1400*0.92 = $1288)
+    const openRes = await engine.processWhaleFill(
+      makeFill({ tid: 801, side: 'B', sz: '1.0', px: '2000' }),
+    );
+    assert.equal(openRes.generatedOrders.length, 2);
+    assert.equal(engine.getFollowerPosition(sub.id, 'ETH')?.szi, 0.1);
+    assert.equal(engine.getFollowerPosition(sub.id, 'ETH')?.entryPx, 1400);
+
+    // 主网模式下若 liveMid ($2200) 偏离 whalePx ($2000) 超 50bps，应拦截防追高
+    adapter.setSimMid('BTC', '95000');
+    const mainnetSub = await engine.createSubscription({
+      userId: 'user-mid-main',
+      copyAccountId: 'acc-mid-main',
+      copyAccountAddress: '0x0000000000000000000000000000000000000099',
+      whaleAddress: WHALE_ADDR,
+      network: 'mainnet',
+      copyMode: 'fixed_amount',
+      fixedMarginUsdc: '50',
+      proportionalRatio: 1,
+      maxLeverage: 5,
+      maxSingleMarginRatio: 0.5,
+      stopLossPct: 0.08,
+      dailyMaxLossPct: 0.2,
+      riskPreference: 'balanced',
+      decisionEnabled: true,
+      allowEarlyReduce: false,
+    });
+    const skippedMain = await engine.processWhaleFill({
+      ...makeFill({ coin: 'BTC', tid: 802, side: 'B', sz: '0.1', px: '90000' }),
+      network: 'mainnet',
+    });
+    assert.equal(skippedMain.generatedOrders.length, 0);
+    assert.equal(engine.getFollowerPosition(mainnetSub.id, 'BTC'), undefined);
+  });
+
+  it('11. IDOR 越权拦截（JWT 归属校验 + 401/403）与 account-client 双格式兼容解析', async () => {
+    const repo = new InMemoryEngineRepository();
+    const adapter = new DryRunExecutionAdapter({ initialEquityUsdc: 1000 });
+    const spy = createSpyDecision();
+    const engine = new CopyEngine({
+      config: makeTestConfig({ requireAuth: true }),
+      repo,
+      adapter,
+      decisionEvaluator: spy.evaluator,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+
+    const jwtVerifier: JwtAuthVerifier = {
+      async verifyBearerToken(token) {
+        if (token === 'token-alice') return { userId: 'alice' };
+        if (token === 'token-bob') return { userId: 'bob' };
+        throw new Error('invalid token');
+      },
+    };
+
+    const app = await createCopyEngineApp({
+      config: makeTestConfig({ requireAuth: true }),
+      engine,
+      jwtVerifier,
+      logger: false,
+    });
+
+    try {
+      // 无 token -> 401
+      const noAuth = await app.inject({ method: 'GET', url: '/v1/subscriptions' });
+      assert.equal(noAuth.statusCode, 401);
+
+      // Alice 企图帮 Bob 创建订阅 -> 403
+      const forgeCreate = await app.inject({
+        method: 'POST',
+        url: '/v1/subscriptions',
+        headers: { authorization: 'Bearer token-alice' },
+        payload: {
+          userId: 'bob',
+          copyAccountId: 'acc-bob',
+          copyAccountAddress: COPY_ADDR,
+          whaleAddress: WHALE_ADDR,
+          network: 'testnet',
+          fixedMarginUsdc: '20',
+        },
+      });
+      assert.equal(forgeCreate.statusCode, 403);
+
+      // Alice 正常创建自己订阅 -> 201
+      const okCreate = await app.inject({
+        method: 'POST',
+        url: '/v1/subscriptions',
+        headers: { authorization: 'Bearer token-alice' },
+        payload: {
+          userId: 'alice',
+          copyAccountId: 'acc-alice',
+          copyAccountAddress: COPY_ADDR,
+          whaleAddress: WHALE_ADDR,
+          network: 'testnet',
+          fixedMarginUsdc: '20',
+        },
+      });
+      assert.equal(okCreate.statusCode, 201);
+      const aliceSubId = (okCreate.json() as { id: string }).id;
+
+      // Bob 企图一键强平 Alice 订阅 -> 403
+      const bobStop = await app.inject({
+        method: 'POST',
+        url: `/v1/subscriptions/${aliceSubId}/stop`,
+        headers: { authorization: 'Bearer token-bob' },
+      });
+      assert.equal(bobStop.statusCode, 403);
+
+      // Alice 正常停止自己订阅 -> 200
+      const aliceStop = await app.inject({
+        method: 'POST',
+        url: `/v1/subscriptions/${aliceSubId}/stop`,
+        headers: { authorization: 'Bearer token-alice' },
+      });
+      assert.equal(aliceStop.statusCode, 200);
+    } finally {
+      await app.close();
+    }
+
+    // 验证 account-client 兼容 accountAddress/privateKey 与 copyAccountAddress/agentPrivateKey
+    const fakeKey = '0x' + 'ab'.repeat(32);
+    const mockAccountServer = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify({
+          accountId: 'acc-1',
+          userId: 'alice',
+          accountAddress: COPY_ADDR,
+          agentAddress: WHALE_ADDR,
+          privateKey: fakeKey,
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => mockAccountServer.listen(0, '127.0.0.1', resolve));
+    const port = (mockAccountServer.address() as { port: number }).port;
+    try {
+      const client = new HttpAccountClient({
+        baseUrl: `http://127.0.0.1:${port}`,
+        internalToken: 'echelonfi-internal-dev-token',
+      });
+      const signer = await client.getCopyAccountSigner('acc-1');
+      assert.equal(signer.copyAccountAddress, COPY_ADDR.toLowerCase());
+      assert.equal(signer.agentPrivateKey, fakeKey);
+      assert.equal(signer.userId, 'alice');
+    } finally {
+      await new Promise<void>((resolve) => mockAccountServer.close(() => resolve()));
+    }
   });
 });

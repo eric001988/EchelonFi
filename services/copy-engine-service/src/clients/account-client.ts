@@ -1,16 +1,30 @@
 import { z } from 'zod';
 import { EvmAddressSchema } from '@echelonfi/contracts';
 
-const InternalSignerResponseSchema = z.object({
-  accountId: z.string().min(1),
-  copyAccountAddress: EvmAddressSchema,
-  agentAddress: EvmAddressSchema,
-  agentPrivateKey: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
-  validUntil: z.string().optional(),
-});
+const PrivateKeyHexSchema = z.string().regex(/^0x[a-fA-F0-9]{64}$/);
+
+// 兼容 account-service 可能返回的字段命名（copyAccountAddress/accountAddress 与 agentPrivateKey/privateKey）
+const InternalSignerResponseSchema = z
+  .object({
+    accountId: z.string().min(1),
+    userId: z.string().min(1).optional(),
+    copyAccountAddress: EvmAddressSchema.optional(),
+    accountAddress: EvmAddressSchema.optional(),
+    agentAddress: EvmAddressSchema,
+    agentPrivateKey: PrivateKeyHexSchema.optional(),
+    privateKey: PrivateKeyHexSchema.optional(),
+    validUntil: z.string().optional(),
+  })
+  .refine((v) => Boolean(v.copyAccountAddress ?? v.accountAddress), {
+    message: '缺少 copyAccountAddress/accountAddress 字段',
+  })
+  .refine((v) => Boolean(v.agentPrivateKey ?? v.privateKey), {
+    message: '缺少 agentPrivateKey/privateKey 字段',
+  });
 
 export interface CopyAccountSigner {
   accountId: string;
+  userId?: string;
   copyAccountAddress: `0x${string}`;
   agentAddress: `0x${string}`;
   agentPrivateKey: `0x${string}`;
@@ -60,12 +74,15 @@ export class HttpAccountClient implements AccountSignerProvider {
 
     const payload: unknown = await res.json();
     const parsed = InternalSignerResponseSchema.parse(payload);
+    const resolvedCopyAddr = (parsed.copyAccountAddress ?? parsed.accountAddress)!;
+    const resolvedKey = (parsed.agentPrivateKey ?? parsed.privateKey)!;
 
     return {
       accountId: parsed.accountId,
-      copyAccountAddress: parsed.copyAccountAddress as `0x${string}`,
-      agentAddress: parsed.agentAddress as `0x${string}`,
-      agentPrivateKey: parsed.agentPrivateKey as `0x${string}`,
+      userId: parsed.userId,
+      copyAccountAddress: resolvedCopyAddr.toLowerCase() as `0x${string}`,
+      agentAddress: parsed.agentAddress.toLowerCase() as `0x${string}`,
+      agentPrivateKey: resolvedKey as `0x${string}`,
       validUntil: parsed.validUntil,
     };
   }

@@ -412,6 +412,7 @@ export class RealHlExecutionAdapter implements ExecutionAdapter {
   private readonly hlApiUrl?: string;
   private readonly clientsByNetwork = new Map<NetworkMode, ReturnType<typeof createHlClients>>();
   private readonly infoByNetwork = new Map<NetworkMode, HlInfoReader>();
+  private readonly leverageCache = new Map<string, number>();
 
   constructor(options: {
     accountSignerProvider: AccountSignerProvider;
@@ -505,25 +506,34 @@ export class RealHlExecutionAdapter implements ExecutionAdapter {
 
     if (!params.reduceOnly && params.leverage) {
       const asset = await sdk.metaResolver.resolveAsset(params.coin);
-      await exchangeClient.updateLeverage({
-        asset: asset.assetIndex,
-        isCross: true,
-        leverage: Math.max(1, Math.min(asset.maxLeverage, Math.floor(params.leverage))),
-      });
+      const targetLev = Math.max(1, Math.min(asset.maxLeverage, Math.floor(params.leverage)));
+      const levKey = `${params.network}:${params.copyAccountId}:${asset.coin.toUpperCase()}`;
+      if (this.leverageCache.get(levKey) !== targetLev) {
+        await withTransientRetry(() =>
+          exchangeClient.updateLeverage({
+            asset: asset.assetIndex,
+            isCross: true,
+            leverage: targetLev,
+          }),
+        );
+        this.leverageCache.set(levKey, targetLev);
+      }
     }
 
-    const res = await operator.placeIocOrder({
-      coin: params.coin,
-      isBuy: params.side === 'buy',
-      px: params.limitPx,
-      sz: params.sz,
-      reduceOnly: params.reduceOnly,
-      cloid: params.cloid,
-      builder: {
-        b: params.builder.b,
-        f: params.builder.f,
-      },
-    });
+    const res = await withTransientRetry(() =>
+      operator.placeIocOrder({
+        coin: params.coin,
+        isBuy: params.side === 'buy',
+        px: params.limitPx,
+        sz: params.sz,
+        reduceOnly: params.reduceOnly,
+        cloid: params.cloid,
+        builder: {
+          b: params.builder.b,
+          f: params.builder.f,
+        },
+      }),
+    );
 
     const parsed = parseOrderResponseStatus(res);
     if (parsed.status === 'filled') {
@@ -559,17 +569,28 @@ export class RealHlExecutionAdapter implements ExecutionAdapter {
   }
 
   async placeStopLossOrder(params: PlaceStopLossParams): Promise<PlaceStopLossResult> {
+    const trig = Number(params.triggerPx);
+    const lim = Number(params.limitPx);
+    if (params.isBuy && lim < trig) {
+      throw new Error(`空头止损保护限价(${lim})不能低于触发价(${trig})`);
+    }
+    if (!params.isBuy && lim > trig) {
+      throw new Error(`多头止损保护限价(${lim})不能高于触发价(${trig})`);
+    }
+
     const operator = await this.getExchangeOperator(params.network, params.copyAccountId);
-    const res = await operator.placeStopLossOrder({
-      coin: params.coin,
-      isBuy: params.isBuy,
-      triggerPx: params.triggerPx,
-      limitPx: params.limitPx,
-      sz: params.sz,
-      isMarket: true,
-      reduceOnly: params.reduceOnly,
-      cloid: params.cloid,
-    });
+    const res = await withTransientRetry(() =>
+      operator.placeStopLossOrder({
+        coin: params.coin,
+        isBuy: params.isBuy,
+        triggerPx: params.triggerPx,
+        limitPx: params.limitPx,
+        sz: params.sz,
+        isMarket: true,
+        reduceOnly: params.reduceOnly,
+        cloid: params.cloid,
+      }),
+    );
 
     const parsed = parseOrderResponseStatus(res);
     return {
@@ -666,4 +687,23 @@ function parseOrderResponseStatus(res: OrderResponse): {
     avgPx: '0',
     errorMessage: '未知订单状态',
   };
+}
+
+/** 仅对网络超时、429、502/503/504 及 HTML 错误页做最多 2 次退避重试（绝不重试业务拒单） */
+async function withTransientRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient =
+        /502|503|504|429|timeout|timed out|ECONNRESET|ETIMEDOUT|fetch failed|<html/i.test(msg);
+      if (!isTransient || attempt >= maxRetries) {
+        throw err;
+      }
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** (attempt - 1)));
+    }
+  }
 }

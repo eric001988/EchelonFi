@@ -47,7 +47,7 @@ function toDecisionLogDto(row: DecisionRow): DecisionLogDto {
   return {
     id: row.id,
     signalId: row.signal_id,
-    whaleAddress: row.whale_address,
+    whaleAddress: row.whale_address.toLowerCase() as `0x${string}`,
     coin: row.coin,
     action: row.action,
     sizeMultiplier: row.size_multiplier,

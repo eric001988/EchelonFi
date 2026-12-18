@@ -12,11 +12,15 @@
     "infra:up": "docker compose -f infra/docker-compose.yml up -d",
     "infra:stop": "docker compose -f infra/docker-compose.yml stop",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
-    "typecheck": "yarn workspaces run typecheck",
-    "build": "yarn workspaces run build"
+    "typecheck": "yarn workspaces run typecheck && tsc --noEmit -p tsconfig.scripts.json",
+    "build": "yarn workspaces run build && tsc -p tsconfig.scripts.json",
+    "dev:all": "tsx scripts/dev-all.ts",
+    "test:e2e": "tsx scripts/e2e-0.0.1-testnet.ts",
+    "research:backtest": "tsx scripts/research-backtest.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "tsx": "^4.21.0",
     "typescript": "^5.8.3"
   },
   "packageManager": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e"

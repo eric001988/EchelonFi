@@ -177,7 +177,7 @@ export function ResearchPage() {
       const result = await researchApi.triggerTestnetReplay({
         name: replayName.trim() || `测试网回放-${shortenAddress(replayWhale)}`,
         network: 'testnet',
-        whaleAddress: replayWhale.trim(),
+        whaleAddress: replayWhale.trim().toLowerCase() as `0x${string}`,
         startTimeMs,
         endTimeMs,
         modelVersion: replayModelVersion.trim() || undefined,

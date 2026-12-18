@@ -240,7 +240,7 @@ export function FundingPage() {
 
       const res = await accountApi.withdraw(accessToken, {
         fromAccountId: withdrawAccountId,
-        destinationAddress: withdrawDest.trim(),
+        destinationAddress: withdrawDest.trim().toLowerCase() as `0x${string}`,
         amountUsdc: withdrawAmount.trim(),
         network,
         explicitUserSignature: signature,

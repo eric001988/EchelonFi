@@ -81,7 +81,7 @@ const BASELINE_MODEL_VERSION = 'v0.0.1-baseline';
 
 function toWhaleDto(row: WhaleRow): WhaleDto {
   return {
-    address: row.address,
+    address: row.address.toLowerCase() as `0x${string}`,
     source: row.source,
     status: row.status,
     tier: row.tier,

@@ -111,7 +111,7 @@ export function CopyPage() {
         userId: user.id,
         copyAccountId: targetAcc.id,
         copyAccountAddress: targetAcc.address,
-        whaleAddress: whaleAddress.trim(),
+        whaleAddress: whaleAddress.trim().toLowerCase() as `0x${string}`,
         network,
         copyMode,
         fixedMarginUsdc: fixedMarginUsdc.trim(),

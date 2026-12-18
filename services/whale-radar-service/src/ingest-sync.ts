@@ -23,7 +23,7 @@ export async function syncWhitelistToIngest(params: {
 }): Promise<IngestSyncResult> {
   const endpoint = `${params.ingestServiceUrl.replace(/\/$/, '')}/v1/subscriptions`;
   const payload: SyncWhitelistSubscriptionRequest = {
-    whales: params.whales,
+    whales: params.whales.map((w) => w.toLowerCase() as `0x${string}`),
   };
 
   try {

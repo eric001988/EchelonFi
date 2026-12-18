@@ -26,7 +26,7 @@ export function LogsPage() {
     setError(null);
     const coin = coinFilter.trim().toUpperCase() || undefined;
     const whaleAddress = /^0x[a-fA-F0-9]{40}$/.test(whaleFilter.trim())
-      ? whaleFilter.trim()
+      ? (whaleFilter.trim().toLowerCase() as `0x${string}`)
       : undefined;
 
     try {

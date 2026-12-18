@@ -5,7 +5,7 @@ import {
   type IngestProviderType,
   type NetworkMode,
 } from '@echelonfi/contracts';
-import { getOptionalEnv, getServiceInfraConfig } from '@echelonfi/service-kit';
+import { getOptionalEnv } from '@echelonfi/service-kit';
 
 export interface IngestServiceConfig {
   port: number;
@@ -34,8 +34,6 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
  * 加载 ingest-service 运行配置（默认监听 4101 端口，默认接入 HL 主网公开 WS）
  */
 export function loadIngestConfig(): IngestServiceConfig {
-  const infra = getServiceInfraConfig();
-
   const networkRaw = getOptionalEnv('INGEST_NETWORK', 'mainnet');
   const network = NetworkModeSchema.parse(networkRaw);
 
@@ -55,11 +53,11 @@ export function loadIngestConfig(): IngestServiceConfig {
   const allowTestInject =
     explicitTestInject !== undefined
       ? explicitTestInject === 'true'
-      : nodeEnv !== 'production' || infra.network === 'testnet';
+      : nodeEnv !== 'production';
 
   return {
     port: parsePositiveInt(getOptionalEnv('INGEST_PORT'), SERVICE_PORTS.ingest),
-    host: getOptionalEnv('INGEST_HOST', '0.0.0.0')!,
+    host: getOptionalEnv('INGEST_HOST', '127.0.0.1')!,
     network,
     providerType,
     topCoinsLimit: parsePositiveInt(getOptionalEnv('INGEST_TOP_COINS_LIMIT'), 50),

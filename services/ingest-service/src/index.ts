@@ -144,6 +144,6 @@ async function bootstrap(): Promise<void> {
 }
 
 bootstrap().catch((err) => {
-  console.error('ingest-service 启动失败:', err);
+  console.error('ingest-service 启动失败:', err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

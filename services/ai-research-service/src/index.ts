@@ -6,6 +6,7 @@ import {
   createServiceApp,
 } from '@echelonfi/service-kit';
 import { loadAiResearchConfig } from './config.js';
+import { redactErrorText } from './security.js';
 import { ResearchRepository } from './db.js';
 import { HistoryLoader } from './history-loader.js';
 import { ResearchAgentOrchestrator } from './research-agents.js';
@@ -91,6 +92,7 @@ async function bootstrap(): Promise<void> {
 }
 
 bootstrap().catch((err) => {
-  console.error('ai-research-service 启动失败:', err instanceof Error ? err.message : String(err));
+  const safeMsg = redactErrorText(err instanceof Error ? err.message : String(err));
+  console.error('ai-research-service 启动失败:', safeMsg);
   process.exit(1);
 });

@@ -123,6 +123,8 @@ interface PositionState {
   followerAvgPx: number;
   openedAtMs: number;
   lastUpdatedAtMs: number;
+  accumulatedEntryCostUsdc: number;
+  accumulatedFundingCostUsdc: number;
 }
 
 function median(values: number[]): number {
@@ -224,6 +226,8 @@ function simulateWhaleAtDelay(
       followerAvgPx: followerExecPx,
       openedAtMs: f.timeMs,
       lastUpdatedAtMs: f.timeMs,
+      accumulatedEntryCostUsdc: 0,
+      accumulatedFundingCostUsdc: 0,
     };
 
     const followerOrderSz = f.sz * scaleFactor;
@@ -255,11 +259,17 @@ function simulateWhaleAtDelay(
       }
       pos.qty += signedDelta;
       pos.lastUpdatedAtMs = f.timeMs;
+      pos.accumulatedEntryCostUsdc += orderCosts;
+      pos.accumulatedFundingCostUsdc += fundingCost;
       positions.set(f.coin, pos);
     } else {
       // 减仓、平仓或反手
       const prevAbs = Math.abs(pos.qty);
-      const closeAbs = Math.min(prevAbs, Math.abs(signedDelta));
+      const deltaAbs = Math.abs(signedDelta);
+      const closeAbs = Math.min(prevAbs, deltaAbs);
+      const closePosRatio = prevAbs > 0 ? closeAbs / prevAbs : 1;
+      const closeOrderCostShare = deltaAbs > 0 ? orderCosts * (closeAbs / deltaAbs) : orderCosts;
+      const newFlipEntryCost = orderCosts - closeOrderCostShare;
       const directionSign = pos.qty > 0 ? 1 : -1;
 
       const rawRealized = directionSign * (f.px - pos.rawAvgPx) * closeAbs * scaleFactor;
@@ -269,7 +279,17 @@ function simulateWhaleAtDelay(
       rawPnlUsdc += rawRealized;
       followerNetPnlUsdc += followerRealized;
 
-      const netRoundTrip = followerRealized - orderCosts - fundingCost;
+      const allocatedEntryCost = pos.accumulatedEntryCostUsdc * closePosRatio;
+      const allocatedFundingCost = (pos.accumulatedFundingCostUsdc + fundingCost) * closePosRatio;
+      pos.accumulatedEntryCostUsdc = Math.max(0, pos.accumulatedEntryCostUsdc - allocatedEntryCost);
+      pos.accumulatedFundingCostUsdc = Math.max(
+        0,
+        pos.accumulatedFundingCostUsdc + fundingCost - allocatedFundingCost,
+      );
+
+      // 单回合净盈亏全口径扣减：平仓滑点后已实现毛利 - 按比例摊销的开仓手续费/Builder费 - 平仓手续费/Builder费 - 资金费
+      const netRoundTrip =
+        followerRealized - closeOrderCostShare - allocatedEntryCost - allocatedFundingCost;
       roundTripFollowerPnls.push(netRoundTrip);
       holdDurationsMin.push(Math.max(0, (f.timeMs - pos.openedAtMs) / 60_000));
 
@@ -277,13 +297,15 @@ function simulateWhaleAtDelay(
       if (Math.abs(remaining) < 1e-10) {
         positions.delete(f.coin);
       } else if ((remaining > 0 && pos.qty < 0) || (remaining < 0 && pos.qty > 0)) {
-        // 反手：剩余部分作为反向新开仓
+        // 反手：剩余部分作为反向新开仓，并携带反手开仓分摊成本
         positions.set(f.coin, {
           qty: remaining,
           rawAvgPx: f.px,
           followerAvgPx: followerExecPx,
           openedAtMs: f.timeMs,
           lastUpdatedAtMs: f.timeMs,
+          accumulatedEntryCostUsdc: newFlipEntryCost,
+          accumulatedFundingCostUsdc: 0,
         });
       } else {
         pos.qty = remaining;
@@ -304,10 +326,28 @@ function simulateWhaleAtDelay(
     equityCurve.push(costs.followerCapitalUsdc + followerNetPnlUsdc);
   }
 
-  // 对窗口结束仍持有的未平仓位按分区期末 K 线市价结算（Mark-to-Market）
+  // 对窗口结束仍持有的未平仓位按分区期末（严格 <= partition.endTimeMs）最后一根可达 K 线市价结算（Mark-to-Market）
   for (const [coin, pos] of positions.entries()) {
     const candles = partition.candlesByCoin.get(coin);
-    const lastCandle = candles && candles.length > 0 ? candles[candles.length - 1] : undefined;
+    let lastCandle = undefined;
+    if (candles && candles.length > 0) {
+      for (let i = candles.length - 1; i >= 0; i -= 1) {
+        const c = candles[i]!;
+        if (c.T <= partition.endTimeMs) {
+          lastCandle = c;
+          break;
+        }
+      }
+      if (!lastCandle) {
+        for (let i = candles.length - 1; i >= 0; i -= 1) {
+          const c = candles[i]!;
+          if (c.t <= partition.endTimeMs) {
+            lastCandle = c;
+            break;
+          }
+        }
+      }
+    }
     const markPx = lastCandle ? lastCandle.c : pos.rawAvgPx;
     const directionSign = pos.qty > 0 ? 1 : -1;
     const absQty = Math.abs(pos.qty);
@@ -317,7 +357,9 @@ function simulateWhaleAtDelay(
 
     rawPnlUsdc += rawMtm;
     followerNetPnlUsdc += followerMtm;
-    roundTripFollowerPnls.push(followerMtm);
+    roundTripFollowerPnls.push(
+      followerMtm - pos.accumulatedEntryCostUsdc - pos.accumulatedFundingCostUsdc,
+    );
     holdDurationsMin.push(Math.max(0, (partition.endTimeMs - pos.openedAtMs) / 60_000));
     equityCurve.push(costs.followerCapitalUsdc + followerNetPnlUsdc);
   }

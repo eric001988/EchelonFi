@@ -20,6 +20,7 @@ import {
   DEFAULT_SIMULATOR_COSTS,
   runPartitionBacktest,
 } from './backtest-simulator.js';
+import { redactErrorText } from './security.js';
 import {
   buildResearcherSandboxSummary,
   ResearchAgentOrchestrator,
@@ -276,7 +277,10 @@ export function registerResearchRoutes(params: {
         dataSourceStats: dataset.dataSourceStats,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactErrorText(err instanceof Error ? err.message : String(err), [
+        config.geminiApiKey,
+        config.radarAdminToken,
+      ]);
       await repo.failBacktestRun(run.id, msg).catch(() => undefined);
       throw new AppError('UPSTREAM_ERROR', `历史回测研究执行失败: ${msg}`, 502);
     }
@@ -380,9 +384,13 @@ export function registerResearchRoutes(params: {
 
     let downstreamSync: Record<string, unknown>;
     try {
+      const applyHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (config.radarAdminToken) {
+        applyHeaders['x-admin-token'] = config.radarAdminToken;
+      }
       const res = await fetch(`${config.whaleRadarUrl}/v1/models/apply`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: applyHeaders,
         body: JSON.stringify(applyPayload),
         signal: AbortSignal.timeout(8_000),
       });
@@ -411,11 +419,15 @@ export function registerResearchRoutes(params: {
         };
       }
     } catch (err) {
+      const safeDetail = redactErrorText(err instanceof Error ? err.message : String(err), [
+        config.geminiApiKey,
+        config.radarAdminToken,
+      ]);
       downstreamSync = {
         target: 'whale-radar-service',
         endpoint: `${config.whaleRadarUrl}/v1/models/apply`,
         status: 'deferred_offline',
-        detail: err instanceof Error ? err.message : String(err),
+        detail: safeDetail,
       };
     }
 
@@ -504,16 +516,25 @@ export function registerResearchRoutes(params: {
       if (fills.length === 0) {
         fills = await mainnetReader.getUserFills(whaleAddress, false);
       }
+      const ingestedAtMs = Date.now();
       const sampledFills = fills.slice(0, 50).map((f) => ({
+        eventId: `replay-${whaleAddress}-${f.coin}-${f.tid}-${f.time}`,
+        source: 'rest_reconcile' as const,
+        network: body.network,
+        whaleAddress: whaleAddress.toLowerCase(),
         coin: f.coin,
         side: f.side,
-        px: f.px,
-        sz: f.sz,
-        time: f.time,
-        tid: f.tid,
         dir: f.dir,
-        startPosition: f.startPosition,
-        closedPnl: f.closedPnl,
+        px: String(f.px),
+        sz: String(f.sz),
+        tid: f.tid,
+        oid: f.oid,
+        hash: f.hash,
+        closedPnl: String(f.closedPnl),
+        fee: String(f.fee),
+        crossed: f.crossed,
+        fillTimeMs: f.time,
+        ingestedAtMs,
       }));
 
       const engineRes = await fetch(`${config.copyEngineUrl}/v1/replay/run`, {
@@ -521,7 +542,7 @@ export function registerResearchRoutes(params: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           network: body.network,
-          whaleAddress,
+          whaleAddress: whaleAddress.toLowerCase(),
           startTimeMs: effectiveStartMs,
           endTimeMs: effectiveEndMs,
           dryRun: body.dryRun,
@@ -531,7 +552,10 @@ export function registerResearchRoutes(params: {
       });
 
       if (!engineRes.ok) {
-        const errText = await engineRes.text().catch(() => '');
+        const errText = redactErrorText(await engineRes.text().catch(() => ''), [
+          config.geminiApiKey,
+          config.radarAdminToken,
+        ]);
         const failed = await repo.completeTestnetReplayRun({
           id: replayRow.id,
           status: 'failed',
@@ -550,18 +574,31 @@ export function registerResearchRoutes(params: {
 
       const rawJson: unknown = await engineRes.json();
       const parsed = ReplayResultDtoSchema.safeParse(rawJson);
+      const rawRecord =
+        rawJson && typeof rawJson === 'object' ? (rawJson as Record<string, unknown>) : {};
 
       const processedSignals = parsed.success
         ? parsed.data.processedSignals
-        : sampledFills.length;
-      const generatedOrders = parsed.success ? parsed.data.generatedOrders : 0;
+        : typeof rawRecord.processedSignals === 'number'
+          ? rawRecord.processedSignals
+          : sampledFills.length;
+      const matchedActions =
+        typeof rawRecord.matchedActions === 'number'
+          ? rawRecord.matchedActions
+          : parsed.success
+            ? parsed.data.generatedOrders
+            : 0;
+      const reconciliationDiffUsdc =
+        typeof rawRecord.reconciliationDiffUsdc === 'string'
+          ? rawRecord.reconciliationDiffUsdc
+          : null;
 
       const completed = await repo.completeTestnetReplayRun({
         id: replayRow.id,
         status: 'completed',
         totalSignals: processedSignals,
-        matchedActions: generatedOrders,
-        reconciliationDiffUsdc: '0.000000',
+        matchedActions,
+        reconciliationDiffUsdc,
         reportSummary: {
           copyEngineUrl: `${config.copyEngineUrl}/v1/replay/run`,
           dryRun: body.dryRun,
@@ -572,7 +609,10 @@ export function registerResearchRoutes(params: {
 
       return reply.status(201).send({ replay: completed });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactErrorText(err instanceof Error ? err.message : String(err), [
+        config.geminiApiKey,
+        config.radarAdminToken,
+      ]);
       const failed = await repo.completeTestnetReplayRun({
         id: replayRow.id,
         status: 'failed',

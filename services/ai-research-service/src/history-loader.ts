@@ -168,14 +168,15 @@ export function lookupDelayedPrice(
 
   if (foundIdx >= 0) {
     const c = candles[foundIdx]!;
-    return { px: (c.o + c.c) / 2, matchedCandle: true };
+    // 严格无前视：targetTimeMs 落入 [c.t, c.T] 时只取该 K 线最终可达收盘价 c.c，绝不混入信号发生前开盘价 c.o
+    return { px: c.c, matchedCandle: true };
   }
 
-  const nearestIdx = Math.min(Math.max(lo, 0), candles.length - 1);
-  const nearest = candles[nearestIdx]!;
-  const distMs = Math.min(Math.abs(targetTimeMs - nearest.t), Math.abs(targetTimeMs - nearest.T));
-  if (distMs <= 15 * 60 * 1000) {
-    return { px: nearest.c, matchedCandle: false };
+  // 若目标时刻落在 K 线边界/微缺口处，仅向后查找首个 c.T >= targetTimeMs 的可达收盘价（15 分钟容差内）
+  const nextIdx = Math.min(Math.max(lo, 0), candles.length - 1);
+  const nextCandle = candles[nextIdx]!;
+  if (nextCandle.T >= targetTimeMs && nextCandle.t - targetTimeMs <= 15 * 60 * 1000) {
+    return { px: nextCandle.c, matchedCandle: false };
   }
   return null;
 }
@@ -381,7 +382,7 @@ export class HistoryLoader {
     let cursorStart = startTimeMs;
     const minWindowStart = endTimeMs - MAX_LOOKBACK_MS;
 
-    for (let page = 0; page < 2; page += 1) {
+    for (let page = 0; page < 5; page += 1) {
       let batch: Awaited<ReturnType<HlInfoReader['getUserFillsByTime']>> = [];
       try {
         batch = await this.callHlThrottled(() =>
@@ -643,7 +644,7 @@ export class HistoryLoader {
    */
   async loadDataset(params: LoadHistoricalDatasetParams): Promise<LoadedHistoricalDataset> {
     const candidateLimit = Math.min(30, Math.max(5, params.candidateLimit ?? 25));
-    const maxCandleCoins = params.maxCandleCoins ?? 8;
+    const maxCandleCoins = params.maxCandleCoins ?? 16;
 
     const candidates = await this.selectCandidates(candidateLimit, params.whaleAddresses);
     const addresses = candidates.map((c) => c.address);

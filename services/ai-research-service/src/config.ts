@@ -20,6 +20,7 @@ export interface AiResearchConfig {
   geminiResearchModel: string;
   geminiDecisionModel: string;
   whaleRadarUrl: string;
+  radarAdminToken: string | undefined;
   copyEngineUrl: string;
   defaultLookbackDays: number;
   defaultCandidateLimit: number;
@@ -47,6 +48,7 @@ export function loadAiResearchConfig(): AiResearchConfig {
     geminiResearchModel: getOptionalEnv('GEMINI_RESEARCH_MODEL', 'gemini-3.5-flash-lite')!,
     geminiDecisionModel: getOptionalEnv('GEMINI_DECISION_MODEL', 'gemini-decision-2')!,
     whaleRadarUrl: getOptionalEnv('WHALE_RADAR_URL', `http://127.0.0.1:${SERVICE_PORTS.whaleRadar}`)!,
+    radarAdminToken: getOptionalEnv('RADAR_ADMIN_TOKEN'),
     copyEngineUrl: getOptionalEnv('COPY_ENGINE_URL', `http://127.0.0.1:${SERVICE_PORTS.copyEngine}`)!,
     defaultLookbackDays: Math.min(
       30,

@@ -7,6 +7,7 @@ import {
   type ScoringModelConfig,
   type SimulatorCostParams,
 } from './backtest-simulator.js';
+import { redactErrorText, sanitizeReportMarkdown } from './security.js';
 import {
   IMMUTABLE_EVALUATION_METRICS,
   type ResearcherSandboxSummary,
@@ -19,8 +20,8 @@ const ResearcherSuggestionSchema = z.object({
   hypothesis: z.string().min(5).max(1500),
   rationaleSummary: z.string().min(5).max(4000).optional(),
   proposedParameters: z.object({
-    minMedianHoldMinutes: z.number().min(5).max(240),
-    maxAvgLeverage: z.number().min(3).max(25),
+    minMedianHoldMinutes: z.number().min(15).max(240),
+    maxAvgLeverage: z.number().min(3).max(20),
     minRetentionRate60s: z.number().min(0.25).max(0.85),
     maxAllowedDrawdown: z.number().min(0.08).max(0.45),
     maxMakerRatio: z.number().min(0.3).max(0.85),
@@ -150,9 +151,9 @@ function buildDeterministicProposedConfig(
   const valScalpElim = sandbox.validationStats.eliminatedByRule['高频剥头皮'] ?? 0;
   const valRetElim = sandbox.validationStats.eliminatedByRule['延迟收益保留率过低'] ?? 0;
 
-  // 根据 Train + Val 数据分布自适应收紧或微调筛选阈值（保持在安全护栏内）
+  // 根据 Train + Val 数据分布自适应收紧或微调筛选阈值（严格守住 1.0 硬性底线：持仓>=15分钟，杠杆<=20x）
   const targetRetention = valQualified.length < 3 ? 0.3 : 0.4;
-  const targetMinHold = valScalpElim > 6 ? 12 : 15;
+  const targetMinHold = valScalpElim > 6 ? 15 : 18;
   const targetMaxLeverage = 18;
   const targetMaxDrawdown = valQualified.length < 2 ? 0.35 : 0.3;
   const targetMakerRatio = valMakerElim > 5 ? 0.65 : 0.7;
@@ -347,15 +348,13 @@ export class ResearchAgentOrchestrator {
 
           const p = parsed.proposedParameters;
           const versionTag = `v1.1.${params.experimentIndex}-gemini`;
-          const sanitizedMarkdown = parsed.reportMarkdown
-            .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-            .replace(/on\w+\s*=/gi, 'data-blocked-attr=');
+          const sanitizedMarkdown = sanitizeReportMarkdown(parsed.reportMarkdown, [this.apiKey]);
           proposedConfig = {
             version: versionTag,
             eliminationRules: {
               ...BASELINE_MODEL_CONFIG.eliminationRules,
-              minMedianHoldMinutes: clamp(p.minMedianHoldMinutes, 5, 120),
-              maxAvgLeverage: clamp(p.maxAvgLeverage, 5, 25),
+              minMedianHoldMinutes: clamp(p.minMedianHoldMinutes, 15, 240),
+              maxAvgLeverage: clamp(p.maxAvgLeverage, 3, 20),
               minRetentionRate60s: clamp(p.minRetentionRate60s, 0.25, 0.8),
               maxAllowedDrawdown: clamp(p.maxAllowedDrawdown, 0.1, 0.45),
               maxMakerRatio: clamp(p.maxMakerRatio, 0.4, 0.8),
@@ -374,13 +373,14 @@ export class ResearchAgentOrchestrator {
           errors.length = 0;
           break;
         } catch (err) {
-          errors.push(`${modelName}: ${err instanceof Error ? err.message : String(err)}`);
+          const safeMsg = redactErrorText(err instanceof Error ? err.message : String(err), [this.apiKey]);
+          errors.push(`${modelName}: ${safeMsg}`);
         } finally {
           clearTimeout(timer);
         }
       }
       if (errors.length > 0) {
-        fallbackReason = errors.join(' | ');
+        fallbackReason = redactErrorText(errors.join(' | '), [this.apiKey]);
         this.logger?.warn(`Gemini 研究员调用降级为确定性统计规则: ${fallbackReason}`);
       }
     } else {
@@ -428,11 +428,11 @@ export class ResearchAgentOrchestrator {
     if (rules.minRetentionRate60s < 0.25) {
       guardrailFailures.push(`收益保留率门槛过低(${rules.minRetentionRate60s})，疑似放宽标准刷合格数`);
     }
-    if (rules.maxAvgLeverage > 25) {
-      guardrailFailures.push(`平均杠杆上限过高(${rules.maxAvgLeverage}x)，违背风控硬限制`);
+    if (rules.maxAvgLeverage > 20) {
+      guardrailFailures.push(`平均杠杆上限过高(${rules.maxAvgLeverage}x)，违背 1.0 风控硬限制(<=20x)`);
     }
-    if (rules.minMedianHoldMinutes < 5) {
-      guardrailFailures.push(`最小持仓中位数过低(${rules.minMedianHoldMinutes}分钟)，会引入高频剥头皮`);
+    if (rules.minMedianHoldMinutes < 15) {
+      guardrailFailures.push(`最小持仓中位数过低(${rules.minMedianHoldMinutes}分钟)，违背 1.0 硬性底线(>=15分钟)`);
     }
     if (rules.maxAllowedDrawdown > 0.45) {
       guardrailFailures.push(`最大回撤上限过宽(${rules.maxAllowedDrawdown})`);
@@ -540,9 +540,8 @@ export class ResearchAgentOrchestrator {
           modelReviewNote = `gemini-decision-2 概率输出: overfit=${overfitRiskNoul?.toFixed(3)}, leakage=${leakageRiskNoul?.toFixed(3)}, survivorship=${survivorshipBiasNoul?.toFixed(3)}, approve=${approveForHoldoutNoul?.toFixed(3)}`;
         }
       } catch (err) {
-        modelReviewNote = `gemini-decision-2 调用超时或限额回退至静态护栏 (${
-          err instanceof Error ? err.message : String(err)
-        })`;
+        const safeErr = redactErrorText(err instanceof Error ? err.message : String(err), [this.apiKey]);
+        modelReviewNote = `gemini-decision-2 调用超时或限额回退至静态护栏 (${safeErr})`;
         this.logger?.warn(modelReviewNote);
       } finally {
         clearTimeout(timer);
@@ -570,13 +569,16 @@ export class ResearchAgentOrchestrator {
       survivorshipCheckPassed &&
       (approveForHoldoutNoul === null || approveForHoldoutNoul >= 0.15);
 
-    const reviewerNotes = [
-      `静态护栏: ${staticGuardrailsPassed ? '通过' : `拒绝(${guardrailFailures.join('; ')})`}`,
-      `过拟合检查: ${overfitCheckPassed ? '通过' : '未通过'}`,
-      `未来信息泄漏检查: ${leakageCheckPassed ? '通过' : '未通过'}`,
-      `幸存者偏差检查: ${survivorshipCheckPassed ? '通过' : '未通过'}`,
-      modelReviewNote,
-    ].join(' | ');
+    const reviewerNotes = redactErrorText(
+      [
+        `静态护栏: ${staticGuardrailsPassed ? '通过' : `拒绝(${guardrailFailures.join('; ')})`}`,
+        `过拟合检查: ${overfitCheckPassed ? '通过' : '未通过'}`,
+        `未来信息泄漏检查: ${leakageCheckPassed ? '通过' : '未通过'}`,
+        `幸存者偏差检查: ${survivorshipCheckPassed ? '通过' : '未通过'}`,
+        modelReviewNote,
+      ].join(' | '),
+      [this.apiKey],
+    );
 
     return {
       overfitCheckPassed,
@@ -686,32 +688,35 @@ export class ResearchAgentOrchestrator {
           )
         : ['- 本次 Holdout 窗口暂无全部达标鲸鱼，已保留观测基线记录。'];
 
-    const finalProposalReportMarkdown = [
-      params.researcherOutcome.researcherReportMarkdown,
-      '',
-      '---',
-      '',
-      '## 评审 AI 审核结论（gemini-decision-2 + 静态护栏）',
-      `- **审查来源**：\`${params.reviewerOutcome.decisionModelSource}\`（耗时 ${params.reviewerOutcome.decisionLatencyMs} ms）`,
-      `- **过拟合检查**：${params.reviewerOutcome.overfitCheckPassed ? '通过' : '未通过'}`,
-      `- **未来信息泄漏检查**：${params.reviewerOutcome.leakageCheckPassed ? '通过' : '未通过'}`,
-      `- **幸存者偏差检查**：${params.reviewerOutcome.survivorshipCheckPassed ? '通过' : '未通过'}`,
-      `- **审核摘要**：${params.reviewerOutcome.reviewerNotes}`,
-      '',
-      '---',
-      '',
-      '## Sealed Holdout（20% 封存测试集）一次性验收成绩',
-      `| 指标 (60s 延迟扣费视角) | 基准版本 (${BASELINE_MODEL_CONFIG.version}) | 提案版本 (${params.researcherOutcome.proposedConfig.version}) |`,
-      '| :--- | :---: | :---: |',
-      `| 合格鲸鱼数 (S/A/B) | ${baselineHoldoutSummary.qualifiedCount} (${baselineHoldoutSummary.sTierCount}/${baselineHoldoutSummary.aTierCount}/${baselineHoldoutSummary.bTierCount}) | ${holdoutSummary.qualifiedCount} (${holdoutSummary.sTierCount}/${holdoutSummary.aTierCount}/${holdoutSummary.bTierCount}) |`,
-      `| 平均跟单净收益 (USDC) | ${baselineHoldoutSummary.avgFollowerNetPnlUsdc60s.toFixed(2)} | ${holdoutSummary.avgFollowerNetPnlUsdc60s.toFixed(2)} |`,
-      `| 平均收益保留率 | ${(baselineHoldoutSummary.avgRetentionRate60s * 100).toFixed(2)}% | ${(holdoutSummary.avgRetentionRate60s * 100).toFixed(2)}% |`,
-      `| 平均最大回撤 | ${(baselineHoldoutSummary.avgMaxDrawdown60s * 100).toFixed(2)}% | ${(holdoutSummary.avgMaxDrawdown60s * 100).toFixed(2)}% |`,
-      `| 平均胜率 | ${(baselineHoldoutSummary.avgWinRate60s * 100).toFixed(2)}% | ${(holdoutSummary.avgWinRate60s * 100).toFixed(2)}% |`,
-      '',
-      '### Holdout 优胜候选鲸鱼（Top 8）',
-      ...topWhalesLines,
-    ].join('\n');
+    const finalProposalReportMarkdown = sanitizeReportMarkdown(
+      [
+        params.researcherOutcome.researcherReportMarkdown,
+        '',
+        '---',
+        '',
+        '## 评审 AI 审核结论（gemini-decision-2 + 静态护栏）',
+        `- **审查来源**：\`${params.reviewerOutcome.decisionModelSource}\`（耗时 ${params.reviewerOutcome.decisionLatencyMs} ms）`,
+        `- **过拟合检查**：${params.reviewerOutcome.overfitCheckPassed ? '通过' : '未通过'}`,
+        `- **未来信息泄漏检查**：${params.reviewerOutcome.leakageCheckPassed ? '通过' : '未通过'}`,
+        `- **幸存者偏差检查**：${params.reviewerOutcome.survivorshipCheckPassed ? '通过' : '未通过'}`,
+        `- **审核摘要**：${params.reviewerOutcome.reviewerNotes}`,
+        '',
+        '---',
+        '',
+        '## Sealed Holdout（20% 封存测试集）一次性验收成绩',
+        `| 指标 (60s 延迟扣费视角) | 基准版本 (${BASELINE_MODEL_CONFIG.version}) | 提案版本 (${params.researcherOutcome.proposedConfig.version}) |`,
+        '| :--- | :---: | :---: |',
+        `| 合格鲸鱼数 (S/A/B) | ${baselineHoldoutSummary.qualifiedCount} (${baselineHoldoutSummary.sTierCount}/${baselineHoldoutSummary.aTierCount}/${baselineHoldoutSummary.bTierCount}) | ${holdoutSummary.qualifiedCount} (${holdoutSummary.sTierCount}/${holdoutSummary.aTierCount}/${holdoutSummary.bTierCount}) |`,
+        `| 平均跟单净收益 (USDC) | ${baselineHoldoutSummary.avgFollowerNetPnlUsdc60s.toFixed(2)} | ${holdoutSummary.avgFollowerNetPnlUsdc60s.toFixed(2)} |`,
+        `| 平均收益保留率 | ${(baselineHoldoutSummary.avgRetentionRate60s * 100).toFixed(2)}% | ${(holdoutSummary.avgRetentionRate60s * 100).toFixed(2)}% |`,
+        `| 平均最大回撤 | ${(baselineHoldoutSummary.avgMaxDrawdown60s * 100).toFixed(2)}% | ${(holdoutSummary.avgMaxDrawdown60s * 100).toFixed(2)}% |`,
+        `| 平均胜率 | ${(baselineHoldoutSummary.avgWinRate60s * 100).toFixed(2)}% | ${(holdoutSummary.avgWinRate60s * 100).toFixed(2)}% |`,
+        '',
+        '### Holdout 优胜候选鲸鱼（Top 8）',
+        ...topWhalesLines,
+      ].join('\n'),
+      [this.apiKey],
+    );
 
     return {
       holdoutSummary,

@@ -47,12 +47,14 @@ export interface InitializeCopyAccountResult {
 export interface InternalAccountSignerResult {
   accountId: string;
   userId: string;
+  copyAccountAddress: EvmAddress;
   accountAddress: EvmAddress;
   network: NetworkMode;
   agentId: string;
   agentAddress: EvmAddress;
   agentName: string;
   validUntil: string;
+  agentPrivateKey: `0x${string}`;
   privateKey: `0x${string}`;
 }
 
@@ -722,15 +724,18 @@ export class AccountService {
       decryptedKey.startsWith('0x') ? decryptedKey : `0x${decryptedKey}`
     ) as `0x${string}`;
 
+    const normalizedAddr = toLowerAddress(account.address);
     return {
       accountId: account.id,
       userId: account.userId,
-      accountAddress: toLowerAddress(account.address),
+      copyAccountAddress: normalizedAddr,
+      accountAddress: normalizedAddr,
       network: account.network,
       agentId: activeAgent.dto.id,
       agentAddress: toLowerAddress(activeAgent.dto.agentAddress),
       agentName: activeAgent.dto.agentName,
       validUntil: activeAgent.dto.validUntil,
+      agentPrivateKey: normalizedKey,
       privateKey: normalizedKey,
     };
   }

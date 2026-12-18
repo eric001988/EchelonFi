@@ -43,17 +43,28 @@ export function loadAccountServiceConfig(): AccountServiceConfig {
   loadEnvFile();
   const infra = getServiceInfraConfig();
   const nodeEnv = getOptionalEnv('NODE_ENV', 'development')!;
+  const isProd = nodeEnv === 'production';
 
   const envJwtPath = getOptionalEnv('JWT_PRIVATE_KEY_PATH');
+  const envJwtInline = getOptionalEnv('JWT_PRIVATE_KEY_PEM');
+  if (isProd && !envJwtPath && !envJwtInline) {
+    throw new Error('生产环境必须显式配置 JWT_PRIVATE_KEY_PATH 或 JWT_PRIVATE_KEY_PEM');
+  }
+
   const jwtPrivateKeyPemPath = envJwtPath
     ? path.resolve(envJwtPath)
-    : fs.existsSync(SPIKE1_JWT_PRIVATE_PEM)
+    : !isProd && fs.existsSync(SPIKE1_JWT_PRIVATE_PEM)
       ? SPIKE1_JWT_PRIVATE_PEM
       : path.join(TMP_RUNTIME_DIR, '.tmp-jwt-private.pem');
 
   const apiAgentEncryptionKey = getOptionalEnv('API_AGENT_ENCRYPTION_KEY');
-  if (!apiAgentEncryptionKey && nodeEnv === 'production') {
+  if (!apiAgentEncryptionKey && isProd) {
     throw new Error('生产环境必须显式配置 API_AGENT_ENCRYPTION_KEY');
+  }
+
+  const internalServiceToken = getOptionalEnv('INTERNAL_SERVICE_TOKEN');
+  if (!internalServiceToken && isProd) {
+    throw new Error('生产环境必须显式配置 INTERNAL_SERVICE_TOKEN');
   }
 
   const rawBuilderAddress = getOptionalEnv('HL_BUILDER_ADDRESS');
@@ -71,7 +82,7 @@ export function loadAccountServiceConfig(): AccountServiceConfig {
     jwtKid: getOptionalEnv('JWT_KID', 'echelon-account-rs256-1')!,
     jwtExpiresInSec: Number(getOptionalEnv('JWT_EXPIRES_IN_SEC', '86400')),
     jwtPrivateKeyPemPath,
-    jwtPrivateKeyPemInline: getOptionalEnv('JWT_PRIVATE_KEY_PEM'),
+    jwtPrivateKeyPemInline: envJwtInline,
     apiAgentEncryptionKey:
       apiAgentEncryptionKey ?? 'echelonfi-dev-only-api-agent-master-key-change-in-prod',
     privyAppId: getOptionalEnv('PRIVY_APP_ID') ?? getOptionalEnv('privy_app_id'),
@@ -82,10 +93,7 @@ export function loadAccountServiceConfig(): AccountServiceConfig {
     privyCopyPolicyId: getOptionalEnv('PRIVY_COPY_POLICY_ID'),
     privyAuthKeyPath:
       getOptionalEnv('PRIVY_AUTH_KEY_PATH') ?? path.join(TMP_RUNTIME_DIR, 'privy-auth-key.json'),
-    internalServiceToken: getOptionalEnv(
-      'INTERNAL_SERVICE_TOKEN',
-      'echelonfi-internal-dev-token',
-    )!,
+    internalServiceToken: internalServiceToken ?? 'echelonfi-internal-dev-token',
     hlBuilderAddress,
     maxCopyAccountsPerUser: 5,
   };

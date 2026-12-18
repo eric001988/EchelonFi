@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
@@ -67,18 +68,30 @@ async function requireAuthUser(
   }
 }
 
+function safeTokenEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function requireInternalToken(request: FastifyRequest, expectedToken: string): void {
-  const headerToken = request.headers['x-internal-token'];
+  const rawHeader = request.headers['x-internal-token'];
+  const headerToken =
+    typeof rawHeader === 'string' && rawHeader.trim().length > 0 ? rawHeader.trim() : undefined;
+
   const authHeader = request.headers.authorization;
-  const bearerToken =
+  const rawBearer =
     typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
       ? authHeader.slice('Bearer '.length).trim()
       : undefined;
+  const bearerToken = rawBearer && rawBearer.length > 0 ? rawBearer : undefined;
 
-  const provided =
-    (typeof headerToken === 'string' ? headerToken.trim() : undefined) ?? bearerToken;
+  const provided = headerToken ?? bearerToken;
 
-  if (!provided || provided !== expectedToken) {
+  if (!provided || !expectedToken || !safeTokenEquals(provided, expectedToken)) {
     throw new AppError('FORBIDDEN', '内部服务访问令牌无效或缺失', 403);
   }
 }

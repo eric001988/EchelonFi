@@ -16,7 +16,7 @@ import type {
   UserDto,
 } from '@echelonfi/contracts';
 import { buildAccountServiceApp } from '../src/app.js';
-import type { AccountServiceConfig } from '../src/config.js';
+import { loadAccountServiceConfig, type AccountServiceConfig } from '../src/config.js';
 import { AesGcmCipher } from '../src/crypto/aes-gcm.js';
 import { JwtKeyManager } from '../src/crypto/jwt.js';
 import type {
@@ -643,12 +643,22 @@ describe('account-service 核心安全与业务闭环测试', () => {
       assert.equal(summaryText.includes('encryptedPrivateKey'), false);
       assert.equal(summaryText.includes('privateKey'), false);
 
-      // 5. 内部接口校验：无 token 拒绝 403，正确 token 返回解密后的匹配私钥
+      // 5. 内部接口校验：无 token 拒绝 403，空 x-internal-token 不覆盖合法 Bearer，正确 token 返回对齐字段
       const unauthInternal = await app.inject({
         method: 'GET',
         url: `/v1/internal/accounts/${targetCopy.id}/signer`,
       });
       assert.equal(unauthInternal.statusCode, 403);
+
+      const emptyHeaderWithValidBearer = await app.inject({
+        method: 'GET',
+        url: `/v1/internal/accounts/${targetCopy.id}/signer`,
+        headers: {
+          'x-internal-token': '   ',
+          authorization: `Bearer ${ctx.config.internalServiceToken}`,
+        },
+      });
+      assert.equal(emptyHeaderWithValidBearer.statusCode, 200);
 
       const authInternal = await app.inject({
         method: 'GET',
@@ -657,13 +667,17 @@ describe('account-service 核心安全与业务闭环测试', () => {
       });
       assert.equal(authInternal.statusCode, 200);
       const signerBody = authInternal.json<{
+        copyAccountAddress: string;
         accountAddress: string;
         agentAddress: string;
+        agentPrivateKey: `0x${string}`;
         privateKey: `0x${string}`;
       }>();
+      assert.equal(signerBody.copyAccountAddress, targetCopy.address.toLowerCase());
       assert.equal(signerBody.accountAddress, targetCopy.address.toLowerCase());
+      assert.equal(signerBody.agentPrivateKey, signerBody.privateKey);
       assert.equal(
-        privateKeyToAccount(signerBody.privateKey).address.toLowerCase(),
+        privateKeyToAccount(signerBody.agentPrivateKey).address.toLowerCase(),
         signerBody.agentAddress,
       );
 
@@ -823,6 +837,45 @@ describe('account-service 核心安全与业务闭环测试', () => {
       assert.equal(transfersRes.json<{ total: number }>().total, 3);
     } finally {
       await app.close();
+    }
+  });
+
+  it('生产环境禁止缺省 INTERNAL_SERVICE_TOKEN / API_AGENT_ENCRYPTION_KEY / JWT 私钥配置', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevJwtPath = process.env.JWT_PRIVATE_KEY_PATH;
+    const prevJwtInline = process.env.JWT_PRIVATE_KEY_PEM;
+    const prevEncKey = process.env.API_AGENT_ENCRYPTION_KEY;
+    const prevIntToken = process.env.INTERNAL_SERVICE_TOKEN;
+
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.JWT_PRIVATE_KEY_PATH;
+      delete process.env.JWT_PRIVATE_KEY_PEM;
+      delete process.env.API_AGENT_ENCRYPTION_KEY;
+      delete process.env.INTERNAL_SERVICE_TOKEN;
+
+      assert.throws(() => loadAccountServiceConfig(), /JWT_PRIVATE_KEY/);
+
+      process.env.JWT_PRIVATE_KEY_PATH = tmpPemPath;
+      assert.throws(() => loadAccountServiceConfig(), /API_AGENT_ENCRYPTION_KEY/);
+
+      process.env.API_AGENT_ENCRYPTION_KEY = 'prod-master-key';
+      assert.throws(() => loadAccountServiceConfig(), /INTERNAL_SERVICE_TOKEN/);
+
+      process.env.INTERNAL_SERVICE_TOKEN = 'prod-internal-token';
+      const prodConfig = loadAccountServiceConfig();
+      assert.equal(prodConfig.internalServiceToken, 'prod-internal-token');
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevJwtPath === undefined) delete process.env.JWT_PRIVATE_KEY_PATH;
+      else process.env.JWT_PRIVATE_KEY_PATH = prevJwtPath;
+      if (prevJwtInline === undefined) delete process.env.JWT_PRIVATE_KEY_PEM;
+      else process.env.JWT_PRIVATE_KEY_PEM = prevJwtInline;
+      if (prevEncKey === undefined) delete process.env.API_AGENT_ENCRYPTION_KEY;
+      else process.env.API_AGENT_ENCRYPTION_KEY = prevEncKey;
+      if (prevIntToken === undefined) delete process.env.INTERNAL_SERVICE_TOKEN;
+      else process.env.INTERNAL_SERVICE_TOKEN = prevIntToken;
     }
   });
 });

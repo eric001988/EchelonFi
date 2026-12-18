@@ -1,0 +1,56 @@
+{
+  "executedAt": "2026-12-18T09:41:35.348Z",
+  "network": "hyperliquid-testnet",
+  "masterAddress": "0xac53...7d1f",
+  "masterAbstraction": "unifiedAccount",
+  "asset": {
+    "coin": "ETH",
+    "assetIndex": 4,
+    "szDecimals": 4,
+    "btcAssetIndex": 3
+  },
+  "accounts": {
+    "builder": "0x6A52...238e",
+    "copyA": "0xB0f5...AdEf",
+    "copyB": "0x8115...4a8b"
+  },
+  "openOrdersResult": {
+    "copyA": "filled(oid=67375066527, sz=0.0139, avgPx=1434.7)",
+    "copyB": "filled(oid=67375066528, sz=0.0139, avgPx=1433.9)"
+  },
+  "positionsBeforeClose": {
+    "copyA": "0.0139",
+    "copyB": "-0.0139"
+  },
+  "stopLossOrder": {
+    "oid": 67375068847,
+    "triggerPx": "1319.6",
+    "cancelStatus": [
+      "success"
+    ],
+    "remainingOpenOrders": 0
+  },
+  "builderFeeVerification": {
+    "configuredTenthsBps": 50,
+    "billedNotionalUsdc": 39.87354,
+    "userFillsBuilderFeeSumUsdc": 0.019936,
+    "effectiveRatePercent": 0.049998,
+    "builderPerpAccountDeltaUsdc": 0,
+    "builderReferralRewardsDeltaUsdc": 0.019936,
+    "builderUnclaimedRewardsDeltaUsdc": 0.019936
+  },
+  "agentRotation": {
+    "oldAgentAddress": "0x4cAA...EbD3",
+    "newAgentAddress": "0xEa00...3600",
+    "oldAgentRejected": true,
+    "oldAgentRejectionMsg": "Must deposit before performing actions. User: 0xb0f554ddecd2cb58bb27e6b08dd7d0ac868cadef",
+    "newAgentOrderVerified": true
+  },
+  "finalBalances": {
+    "masterSpotUsdc": 995.844747,
+    "masterPerpUsdc": 0,
+    "builderPerpUsdc": 0,
+    "copyAPerpUsdc": 0,
+    "copyBPerpUsdc": 0
+  }
+}

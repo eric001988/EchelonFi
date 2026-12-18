@@ -1,0 +1,20 @@
+{
+  "name": "02-hl-testnet-copy-flow",
+  "private": true,
+  "type": "module",
+  "packageManager": "yarn@4.4.1",
+  "scripts": {
+    "verify": "tsx src/verify-copy-flow.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@nktkas/hyperliquid": "^0.33.3",
+    "dotenv": "^18.0.10",
+    "viem": "^2.58.14"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

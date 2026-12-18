@@ -1,0 +1,33 @@
+# 构建产物与依赖
+node_modules
+**/node_modules
+dist
+**/dist
+apps/panel/dist
+*.tsbuildinfo
+
+# 环境变量与密钥凭证
+env
+.env
+.env.*
+*.pem
+**/*.pem
+*.key
+**/*.key
+
+# 临时文件与测试产物
+.tmp*
+**/.tmp*
+*.log
+.DS_Store
+
+# 工具与编辑器缓存
+PRODUCT.md
+.vite-https
+.vscode
+.idea
+.impeccable
+.codegraph
+spikes/v0.0.0/**/.yarn/*
+!spikes/v0.0.0/**/.yarn/releases
+!spikes/v0.0.0/**/.yarnrc.yml

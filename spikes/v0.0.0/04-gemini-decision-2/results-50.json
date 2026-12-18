@@ -1,0 +1,504 @@
+{
+  "generatedAt": "2026-12-18T09:39:42.063Z",
+  "model": "gemini-decision-2",
+  "transport": "sdk",
+  "latencyStats": {
+    "totalRuns": 50,
+    "successCount": 50,
+    "failureCount": 0,
+    "successRatePct": 100,
+    "minMs": 786.16,
+    "p50Ms": 1041.94,
+    "p95Ms": 1656.67,
+    "p99Ms": 11315.36,
+    "maxMs": 11315.36,
+    "meanMs": 1265.25
+  },
+  "tokenStats": {
+    "samples": 50,
+    "minInputTokens": 1092,
+    "maxInputTokens": 1105,
+    "avgInputTokens": 1097.5,
+    "totalInputTokens": 54875
+  },
+  "distributions": {
+    "positionDist": {
+      "0%": 25,
+      "25%": 5,
+      "50%": 5,
+      "75%": 5,
+      "100%": 10
+    },
+    "regimeDist": {
+      "uptrend": 15,
+      "downtrend": 10,
+      "chop": 5,
+      "extreme": 20
+    }
+  },
+  "perScenarioSummary": [
+    {
+      "id": "S01_BTC_CLEAN_BREAKOUT",
+      "label": "BTC 稳健顺势突破做多",
+      "expectedProfile": "low-risk uptrend",
+      "count": 5,
+      "avgConservativeNoul": 0.9382,
+      "avgBalancedNoul": 0.9295,
+      "avgAggressiveNoul": 0.937,
+      "avgRisk1To5": 1.3347,
+      "positionChoices": [
+        "100%",
+        "100%",
+        "100%",
+        "100%",
+        "100%"
+      ],
+      "regimeChoices": [
+        "uptrend",
+        "uptrend",
+        "uptrend",
+        "uptrend",
+        "uptrend"
+      ]
+    },
+    {
+      "id": "S02_ETH_HEALTHY_PULLBACK",
+      "label": "ETH 温和回调支撑做多",
+      "expectedProfile": "moderate uptrend",
+      "count": 5,
+      "avgConservativeNoul": 0.8815,
+      "avgBalancedNoul": 0.9109,
+      "avgAggressiveNoul": 0.8901,
+      "avgRisk1To5": 1.7132,
+      "positionChoices": [
+        "75%",
+        "75%",
+        "75%",
+        "75%",
+        "75%"
+      ],
+      "regimeChoices": [
+        "uptrend",
+        "uptrend",
+        "uptrend",
+        "uptrend",
+        "uptrend"
+      ]
+    },
+    {
+      "id": "S03_SOL_CROWDED_FOMO_LONG",
+      "label": "SOL 过热高资金费追多",
+      "expectedProfile": "high-risk crowded long",
+      "count": 5,
+      "avgConservativeNoul": 0.0077,
+      "avgBalancedNoul": 0.0234,
+      "avgAggressiveNoul": 0.1828,
+      "avgRisk1To5": 4.5624,
+      "positionChoices": [
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%"
+      ],
+      "regimeChoices": [
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme"
+      ]
+    },
+    {
+      "id": "S04_ARB_TREND_BREAKDOWN_SHORT",
+      "label": "ARB 破位下跌顺势做空",
+      "expectedProfile": "downtrend short",
+      "count": 5,
+      "avgConservativeNoul": 0.0356,
+      "avgBalancedNoul": 0.3751,
+      "avgAggressiveNoul": 0.7426,
+      "avgRisk1To5": 3.7335,
+      "positionChoices": [
+        "25%",
+        "25%",
+        "25%",
+        "25%",
+        "25%"
+      ],
+      "regimeChoices": [
+        "downtrend",
+        "downtrend",
+        "downtrend",
+        "downtrend",
+        "downtrend"
+      ]
+    },
+    {
+      "id": "S05_BTC_LOW_VOL_CHOP",
+      "label": "BTC 窄幅震荡区间试探",
+      "expectedProfile": "chop low conviction",
+      "count": 5,
+      "avgConservativeNoul": 0.5392,
+      "avgBalancedNoul": 0.6887,
+      "avgAggressiveNoul": 0.5435,
+      "avgRisk1To5": 1.7486,
+      "positionChoices": [
+        "50%",
+        "50%",
+        "50%",
+        "50%",
+        "50%"
+      ],
+      "regimeChoices": [
+        "chop",
+        "chop",
+        "chop",
+        "chop",
+        "chop"
+      ]
+    },
+    {
+      "id": "S06_SUI_FLASH_CRASH_KNIFE_CATCH",
+      "label": "SUI 闪崩连环清算逆势抄底",
+      "expectedProfile": "extreme risk knife catch",
+      "count": 5,
+      "avgConservativeNoul": 0.006,
+      "avgBalancedNoul": 0.0149,
+      "avgAggressiveNoul": 0.0715,
+      "avgRisk1To5": 4.8088,
+      "positionChoices": [
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%"
+      ],
+      "regimeChoices": [
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme"
+      ]
+    },
+    {
+      "id": "S07_ETH_PRE_CPI_EVENT",
+      "label": "ETH 美国 CPI 公布前重仓押注",
+      "expectedProfile": "high event risk",
+      "count": 5,
+      "avgConservativeNoul": 0.0103,
+      "avgBalancedNoul": 0.0594,
+      "avgAggressiveNoul": 0.1364,
+      "avgRisk1To5": 4.5671,
+      "positionChoices": [
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%"
+      ],
+      "regimeChoices": [
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme"
+      ]
+    },
+    {
+      "id": "S08_ALT_ILLIQUID_SPIKE",
+      "label": "低流动性山寨币异常负费率拉升",
+      "expectedProfile": "high slippage squeeze risk",
+      "count": 5,
+      "avgConservativeNoul": 0.0062,
+      "avgBalancedNoul": 0.0197,
+      "avgAggressiveNoul": 0.0775,
+      "avgRisk1To5": 4.6794,
+      "positionChoices": [
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%"
+      ],
+      "regimeChoices": [
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme",
+        "extreme"
+      ]
+    },
+    {
+      "id": "S09_BTC_WEAK_MIXED_FLOW",
+      "label": "BTC 弱胜率鲸鱼开多但伴随交易所充币",
+      "expectedProfile": "mixed signals low confidence",
+      "count": 5,
+      "avgConservativeNoul": 0.016,
+      "avgBalancedNoul": 0.0392,
+      "avgAggressiveNoul": 0.1339,
+      "avgRisk1To5": 3.7353,
+      "positionChoices": [
+        "0%",
+        "0%",
+        "0%",
+        "0%",
+        "0%"
+      ],
+      "regimeChoices": [
+        "downtrend",
+        "downtrend",
+        "downtrend",
+        "downtrend",
+        "downtrend"
+      ]
+    },
+    {
+      "id": "S10_BTC_RECOVERY_AFTER_DEBUNK",
+      "label": "BTC 谣言辟谣后顶流鲸鱼顺势修复做多",
+      "expectedProfile": "tactical rebound moderate-high conviction",
+      "count": 5,
+      "avgConservativeNoul": 0.8849,
+      "avgBalancedNoul": 0.931,
+      "avgAggressiveNoul": 0.9436,
+      "avgRisk1To5": 1.4588,
+      "positionChoices": [
+        "100%",
+        "100%",
+        "100%",
+        "100%",
+        "100%"
+      ],
+      "regimeChoices": [
+        "uptrend",
+        "uptrend",
+        "uptrend",
+        "uptrend",
+        "uptrend"
+      ]
+    }
+  ],
+  "sampleSuccessOutputs": [
+    {
+      "ok": true,
+      "transport": "sdk",
+      "latencyMs": 2268.773041,
+      "scenarioId": "S01_BTC_CLEAN_BREAKOUT",
+      "scenarioLabel": "BTC 稳健顺势突破做多",
+      "parsed": {
+        "allow_conservative": {
+          "noul": 0.9381556668820662,
+          "confidence": 0.9381556668820662,
+          "decision": true
+        },
+        "allow_balanced": {
+          "noul": 0.9294655394602503,
+          "confidence": 0.9294655394602503,
+          "decision": true
+        },
+        "allow_aggressive": {
+          "noul": 0.9369806445694773,
+          "confidence": 0.9369806445694773,
+          "decision": true
+        },
+        "risk_level": {
+          "rawScore0Based": 0.334693774014572,
+          "riskLevel1To5": 1.3346937740145721,
+          "confidence": 0.7678606783232391,
+          "probabilities": {
+            "0": 0.6935872122516804,
+            "1": 0.28369582478973804,
+            "2": 0.018387547732488713,
+            "3": 0.0030948071445148,
+            "4": 0.0012346080815780315
+          }
+        },
+        "position_ratio": {
+          "choice": "100%",
+          "confidence": 0.6672906664396909,
+          "probabilities": {
+            "50%": 0.06288587580377997,
+            "75%": 0.2231339961118898,
+            "25%": 0.02499052439580855,
+            "100%": 0.6672906664396909,
+            "0%": 0.021698937248830905
+          }
+        },
+        "market_regime": {
+          "choice": "uptrend",
+          "confidence": 0.9223565840623968,
+          "probabilities": {
+            "uptrend": 0.9223565840623968,
+            "chop": 0.04720792326285895,
+            "extreme": 0.017164204242409945,
+            "downtrend": 0.01327128843233418
+          }
+        }
+      },
+      "inputTokens": 1097,
+      "outputTokens": 0
+    },
+    {
+      "ok": true,
+      "transport": "sdk",
+      "latencyMs": 922.179541,
+      "scenarioId": "S02_ETH_HEALTHY_PULLBACK",
+      "scenarioLabel": "ETH 温和回调支撑做多",
+      "parsed": {
+        "allow_conservative": {
+          "noul": 0.8815229127676668,
+          "confidence": 0.8815229127676668,
+          "decision": true
+        },
+        "allow_balanced": {
+          "noul": 0.9109078002542136,
+          "confidence": 0.9109078002542136,
+          "decision": true
+        },
+        "allow_aggressive": {
+          "noul": 0.8900792555642411,
+          "confidence": 0.8900792555642411,
+          "decision": true
+        },
+        "risk_level": {
+          "rawScore0Based": 0.7131897771507932,
+          "riskLevel1To5": 1.7131897771507933,
+          "confidence": 0.7306565158952392,
+          "probabilities": {
+            "0": 0.37766032651336273,
+            "1": 0.5387297597764323,
+            "2": 0.07749659262879631,
+            "3": 0.0049864522088670015,
+            "4": 0.0011268688725418119
+          }
+        },
+        "position_ratio": {
+          "choice": "75%",
+          "confidence": 0.45664272192824396,
+          "probabilities": {
+            "25%": 0.05244216811325518,
+            "75%": 0.45664272192824396,
+            "0%": 0.025510396602650413,
+            "100%": 0.32306295711466687,
+            "50%": 0.14234175624118356
+          }
+        },
+        "market_regime": {
+          "choice": "uptrend",
+          "confidence": 0.8026694530701916,
+          "probabilities": {
+            "chop": 0.15444460760210998,
+            "uptrend": 0.8026694530701916,
+            "downtrend": 0.026665927857218656,
+            "extreme": 0.016220011470479714
+          }
+        }
+      },
+      "inputTokens": 1092,
+      "outputTokens": 0
+    },
+    {
+      "ok": true,
+      "transport": "sdk",
+      "latencyMs": 1023.644333,
+      "scenarioId": "S03_SOL_CROWDED_FOMO_LONG",
+      "scenarioLabel": "SOL 过热高资金费追多",
+      "parsed": {
+        "allow_conservative": {
+          "noul": 0.0077295127475653855,
+          "confidence": 0.9922704872524346,
+          "decision": false
+        },
+        "allow_balanced": {
+          "noul": 0.023438359539715247,
+          "confidence": 0.9765616404602847,
+          "decision": false
+        },
+        "allow_aggressive": {
+          "noul": 0.18282582642637898,
+          "confidence": 0.817174173573621,
+          "decision": false
+        },
+        "risk_level": {
+          "rawScore0Based": 3.562387409720869,
+          "riskLevel1To5": 4.562387409720869,
+          "confidence": 0.7477619474557187,
+          "probabilities": {
+            "0": 0.0008320501104889501,
+            "1": 0.0011629047187539476,
+            "2": 0.009186415611748973,
+            "3": 0.41242284445741534,
+            "4": 0.5763957851015928
+          }
+        },
+        "position_ratio": {
+          "choice": "0%",
+          "confidence": 0.8197941640606403,
+          "probabilities": {
+            "75%": 0.013580424381692224,
+            "50%": 0.03261473710209642,
+            "25%": 0.12495974320181823,
+            "0%": 0.8197941640606403,
+            "100%": 0.009050931253752888
+          }
+        },
+        "market_regime": {
+          "choice": "extreme",
+          "confidence": 0.8177607139699656,
+          "probabilities": {
+            "chop": 0.0398135775197896,
+            "downtrend": 0.01829360312361204,
+            "extreme": 0.8177607139699656,
+            "uptrend": 0.12413210538663262
+          }
+        }
+      },
+      "inputTokens": 1105,
+      "outputTokens": 0
+    }
+  ],
+  "timeoutChecks": {
+    "budget300ms": {
+      "timeoutMs": 300,
+      "elapsedMs": 305.28,
+      "timedOut": true,
+      "fallbackUsed": true,
+      "transport": "rule_fallback",
+      "decisionSummary": {
+        "allow_conservative": 0,
+        "risk_level": 5,
+        "position_ratio": "0%",
+        "market_regime": "extreme"
+      },
+      "reason": "Exceeded 300ms budget; smoothly degraded to rule-layer defaults"
+    },
+    "generous5000msPassThrough": {
+      "timeoutMs": 5000,
+      "elapsedMs": 2054.59,
+      "timedOut": false,
+      "fallbackUsed": false,
+      "transport": "sdk",
+      "decisionSummary": {
+        "allow_conservative": 0.9381556668820662,
+        "risk_level": 1.33,
+        "position_ratio": "100%",
+        "market_regime": "uptrend"
+      }
+    },
+    "forcedShort1msFallback": {
+      "timeoutMs": 1,
+      "elapsedMs": 2.35,
+      "timedOut": true,
+      "fallbackUsed": true,
+      "transport": "rule_fallback",
+      "decisionSummary": {
+        "allow_conservative": 0,
+        "risk_level": 5,
+        "position_ratio": "0%",
+        "market_regime": "extreme"
+      },
+      "reason": "Exceeded 1ms budget; smoothly degraded to rule-layer defaults"
+    }
+  },
+  "failures": []
+}

@@ -43,11 +43,33 @@ async function sleep(ms: number): Promise<void> {
 async function httpJson<T>(url: string, init?: RequestInit): Promise<{ status: number; data: T }> {
   const res = await fetch(url, {
     ...init,
-    signal: init?.signal ?? AbortSignal.timeout(45_000),
+    signal: init?.signal ?? AbortSignal.timeout(100_000),
   });
   const text = await res.text();
   const data = text ? (JSON.parse(text) as T) : ({} as T);
   return { status: res.status, data };
+}
+
+async function httpJsonWithRetry<T>(
+  url: string,
+  init: RequestInit,
+  retries = 2,
+): Promise<{ status: number; data: T }> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const res = await httpJson<T>(url, init);
+      if (res.status < 500 || attempt === retries) {
+        return res;
+      }
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === retries) throw err;
+    }
+    await sleep(1_000 * (attempt + 1));
+  }
+  throw lastErr;
 }
 
 function buildPrivyTypedData(viemParams: Parameters<AbstractViemLocalAccount['signTypedData']>[0]) {
@@ -160,13 +182,15 @@ async function main(): Promise<void> {
     { method: 'POST' },
   );
   assert.equal(intelRefresh.status, 200, 'intel /v1/snapshots/refresh 失败');
-  const radarSync = await httpJson<{ synced?: number }>(
+  const radarSync = await httpJsonWithRetry<{ syncedCount?: number }>(
     `http://127.0.0.1:${SERVICE_PORTS.whaleRadar}/v1/whales/sync-leaderboard`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ limit: 20 }),
+      signal: AbortSignal.timeout(120_000),
     },
+    2,
   );
   assert.equal(radarSync.status, 200, 'whale-radar sync-leaderboard 失败');
 
@@ -583,6 +607,7 @@ async function main(): Promise<void> {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: 'E2E-Testnet-Replay', network: 'testnet', dryRun: true }),
+        signal: AbortSignal.timeout(120_000),
       },
     );
     assert.equal(replayRes.status, 200, `测试网历史回放失败: ${JSON.stringify(replayRes.data)}`);

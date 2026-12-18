@@ -482,25 +482,35 @@ async function main(): Promise<void> {
     });
     assert.equal(injectOpenB.status, 200, '注入 whaleB 开空信号失败');
 
-    // 等待引擎消费并完成 HL 测试网下单与挂止损
+    // 等待引擎消费并完成 HL 测试网下单与异步挂止损
     let posAVal = 0;
     let posBVal = 0;
-    for (let i = 0; i < 20; i += 1) {
+    let ordersA: Awaited<ReturnType<typeof hlInfo.getFrontendOpenOrders>> = [];
+    let ordersB: Awaited<ReturnType<typeof hlInfo.getFrontendOpenOrders>> = [];
+    for (let i = 0; i < 25; i += 1) {
       await sleep(1_000);
-      const [stA, stB] = await Promise.all([
-        hlInfo.getClearinghouseState(copyA.address),
-        hlInfo.getClearinghouseState(copyB.address),
-      ]);
-      posAVal = Number(stA.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
-      posBVal = Number(stB.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
-      if (posAVal > 0 && posBVal < 0) break;
+      try {
+        const [stA, stB, oA, oB] = await Promise.all([
+          hlInfo.getClearinghouseState(copyA.address),
+          hlInfo.getClearinghouseState(copyB.address),
+          hlInfo.getFrontendOpenOrders(copyA.address),
+          hlInfo.getFrontendOpenOrders(copyB.address),
+        ]);
+        posAVal = Number(stA.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
+        posBVal = Number(stB.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
+        ordersA = oA;
+        ordersB = oB;
+        const hasSlA = ordersA.some((o) => o.isTrigger && o.reduceOnly);
+        const hasSlB = ordersB.some((o) => o.isTrigger && o.reduceOnly);
+        if (posAVal > 0 && posBVal < 0 && hasSlA && hasSlB) break;
+      } catch {
+        // 容忍 HL 测试网轮询瞬时抖动，继续等待下一轮
+      }
     }
     assert(posAVal > 0, `CopyA 未成功建立 ETH 多头持仓 (szi=${posAVal})`);
     assert(posBVal < 0, `CopyB 未成功建立 ETH 空头持仓 (szi=${posBVal})`);
 
-    const [ordersA, ordersB, referralAfterOpen, decisionsBeforeClose] = await Promise.all([
-      hlInfo.getFrontendOpenOrders(copyA.address),
-      hlInfo.getFrontendOpenOrders(copyB.address),
+    const [referralAfterOpen, decisionsBeforeClose] = await Promise.all([
       hlInfo.getReferral(builderAccount.address),
       httpJson<{ total: number }>(`http://127.0.0.1:${SERVICE_PORTS.decision}/v1/decisions?limit=5`),
     ]);
@@ -543,15 +553,19 @@ async function main(): Promise<void> {
       }),
     });
 
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 25; i += 1) {
       await sleep(1_000);
-      const [stA, stB] = await Promise.all([
-        hlInfo.getClearinghouseState(copyA.address),
-        hlInfo.getClearinghouseState(copyB.address),
-      ]);
-      posAVal = Number(stA.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
-      posBVal = Number(stB.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
-      if (posAVal === 0 && posBVal === 0) break;
+      try {
+        const [stA, stB] = await Promise.all([
+          hlInfo.getClearinghouseState(copyA.address),
+          hlInfo.getClearinghouseState(copyB.address),
+        ]);
+        posAVal = Number(stA.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
+        posBVal = Number(stB.assetPositions.find((p) => p.position.coin === 'ETH')?.position.szi ?? '0');
+        if (posAVal === 0 && posBVal === 0) break;
+      } catch {
+        // 容忍 HL 测试网轮询瞬时抖动
+      }
     }
     assert.equal(posAVal, 0, `CopyA 平仓后仍有残余持仓 (${posAVal})`);
     assert.equal(posBVal, 0, `CopyB 平仓后仍有残余持仓 (${posBVal})`);

@@ -103,9 +103,9 @@ function buildShadowInput(params: {
   const whaleAddrLabel = sanitizeField(request.whaleAddress).toLowerCase();
   const snapshotLines = snapshot
     ? [
-        `Mark Price: $${snapshot.markPx} | Mid: ${snapshot.midPx ?? 'N/A'} | Funding: ${snapshot.fundingRate}`,
-        `Open Interest: ${snapshot.openInterest} | 24h Notional Volume: $${snapshot.dayNtlVlm}`,
-        `1h Volatility: ${snapshot.volatility1h ?? 'N/A'} | HL-CEX Spread(bps): ${snapshot.hlCexSpreadBps ?? 'N/A'} | Regime: ${snapshot.regime}`,
+        `Mark Price: $${sanitizeField(snapshot.markPx)} | Mid: ${snapshot.midPx ? sanitizeField(snapshot.midPx) : 'N/A'} | Funding: ${sanitizeField(snapshot.fundingRate)}`,
+        `Open Interest: ${sanitizeField(snapshot.openInterest)} | 24h Notional Volume: $${sanitizeField(snapshot.dayNtlVlm)}`,
+        `1h Volatility: ${snapshot.volatility1h !== null && Number.isFinite(snapshot.volatility1h) ? snapshot.volatility1h : 'N/A'} | HL-CEX Spread(bps): ${snapshot.hlCexSpreadBps !== null && Number.isFinite(snapshot.hlCexSpreadBps) ? snapshot.hlCexSpreadBps : 'N/A'} | Regime: ${sanitizeField(snapshot.regime)}`,
       ]
     : ['Market Snapshot unavailable (intel-service fallback mode)'];
 
@@ -185,8 +185,13 @@ export class GeminiShadowClient {
   }
 
   private redactError(msg: string): string {
-    if (!this.apiKey) return msg;
-    return msg.split(this.apiKey).join('***');
+    let redacted = msg;
+    if (this.apiKey) {
+      redacted = redacted.split(this.apiKey).join('***');
+    }
+    redacted = redacted.replace(/AIza[0-9A-Za-z_-]{20,}/g, 'AIza***');
+    redacted = redacted.replace(/([?&]key=)[^&\s]+/gi, '$1***');
+    return redacted;
   }
 
   /**

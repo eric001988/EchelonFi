@@ -70,6 +70,13 @@ export interface ApplyModelInput {
   recommendations: ModelWhaleRecommendation[];
 }
 
+interface WhaleVersionSnapshotEntry {
+  address: string;
+  status: WhaleStatus;
+  tier: WhaleTier;
+  score: number | null;
+}
+
 const BASELINE_MODEL_VERSION = 'v0.0.1-baseline';
 
 function toWhaleDto(row: WhaleRow): WhaleDto {
@@ -333,7 +340,7 @@ export class WhaleRadarRepository {
     return { items, activeVersion: active };
   }
 
-  /** 应用审批通过的模型版本并更新推荐白名单 */
+  /** 应用审批通过的模型版本并更新推荐白名单（同时保存版本对应的白名单与分级快照） */
   async applyModelVersion(input: ApplyModelInput): Promise<{
     model: WhaleModelVersionDto;
     updatedWhalesCount: number;
@@ -345,12 +352,24 @@ export class WhaleRadarRepository {
       await client.query('BEGIN');
 
       if (input.activate) {
-        await client.query(
-          `UPDATE radar.whale_model_versions
-           SET status = 'archived'
-           WHERE status = 'active' AND version <> $1`,
+        const prevActiveRes = await client.query<{ version: string }>(
+          `SELECT version FROM radar.whale_model_versions WHERE status = 'active' AND version <> $1 LIMIT 1`,
           [input.version],
         );
+        const prevVersion = prevActiveRes.rows[0]?.version;
+        if (prevVersion) {
+          const prevSnapRes = await client.query<WhaleVersionSnapshotEntry>(
+            `SELECT address, status, tier, score FROM radar.whales WHERE status = 'whitelisted' OR model_version = $1`,
+            [prevVersion],
+          );
+          await client.query(
+            `UPDATE radar.whale_model_versions
+             SET status = 'archived',
+                 rules_config = rules_config || $2::jsonb
+             WHERE version = $1`,
+            [prevVersion, JSON.stringify({ _whitelistSnapshot: prevSnapRes.rows })],
+          );
+        }
       }
 
       const modelRes = await client.query<WhaleModelVersionRow>(
@@ -392,13 +411,25 @@ export class WhaleRadarRepository {
         updatedWhalesCount += 1;
       }
 
+      const newSnapRes = await client.query<WhaleVersionSnapshotEntry>(
+        `SELECT address, status, tier, score FROM radar.whales WHERE status = 'whitelisted' OR model_version = $1`,
+        [input.version],
+      );
+      const updatedModelRes = await client.query<WhaleModelVersionRow>(
+        `UPDATE radar.whale_model_versions
+         SET rules_config = rules_config || $2::jsonb
+         WHERE version = $1
+         RETURNING *`,
+        [input.version, JSON.stringify({ _whitelistSnapshot: newSnapRes.rows })],
+      );
+
       const wlRes = await client.query<{ address: string }>(
         `SELECT address FROM radar.whales WHERE status = 'whitelisted' ORDER BY COALESCE(score, 0) DESC`,
       );
 
       await client.query('COMMIT');
       return {
-        model: toModelDto(modelRes.rows[0]!),
+        model: toModelDto((updatedModelRes.rows[0] ?? modelRes.rows[0])!),
         updatedWhalesCount,
         whitelistedCount: wlRes.rows.length,
         whitelistedAddresses: wlRes.rows.map((r) => r.address),
@@ -460,10 +491,11 @@ export class WhaleRadarRepository {
     );
   }
 
-  /** 一键回滚到指定历史模型版本 */
+  /** 一键回滚到指定历史模型版本并记录操作人审计 */
   async rollbackModelVersion(
     targetVersion: string,
-    _operator: string,
+    operator: string,
+    reason?: string,
   ): Promise<{
     rolledBackTo: WhaleModelVersionDto;
     previousActiveVersion: string | null;
@@ -493,12 +525,68 @@ export class WhaleRadarRepository {
         );
       }
 
+      const targetRow = targetCheck.rows[0];
+      const rawSnapshot = targetRow.rules_config?._whitelistSnapshot;
+      if (Array.isArray(rawSnapshot)) {
+        const entries = rawSnapshot as WhaleVersionSnapshotEntry[];
+        const whitelistedInTarget = entries
+          .filter((e) => e.status === 'whitelisted')
+          .map((e) => e.address.toLowerCase());
+
+        // 先将不在目标版本白名单中的当前 whitelisted 鲸鱼退回 candidate
+        if (whitelistedInTarget.length > 0) {
+          await client.query(
+            `UPDATE radar.whales
+             SET status = 'candidate',
+                 model_version = $1,
+                 updated_at = NOW()
+             WHERE status = 'whitelisted' AND NOT (address = ANY($2::text[]))`,
+            [targetVersion, whitelistedInTarget],
+          );
+        } else {
+          await client.query(
+            `UPDATE radar.whales
+             SET status = 'candidate',
+                 model_version = $1,
+                 updated_at = NOW()
+             WHERE status = 'whitelisted'`,
+            [targetVersion],
+          );
+        }
+
+        // 逐条恢复目标版本快照中的鲸鱼状态与分级
+        for (const entry of entries) {
+          await client.query(
+            `UPDATE radar.whales
+             SET status = $2,
+                 tier = $3,
+                 score = COALESCE($4, score),
+                 model_version = $5,
+                 updated_at = NOW()
+             WHERE address = $1`,
+            [entry.address.toLowerCase(), entry.status, entry.tier, entry.score ?? null, targetVersion],
+          );
+        }
+      }
+
+      const rollbackAudit = {
+        lastRollback: {
+          operator,
+          reason: reason ?? null,
+          previousActiveVersion,
+          rolledBackAt: new Date().toISOString(),
+        },
+      };
+
       const activatedRes = await client.query<WhaleModelVersionRow>(
         `UPDATE radar.whale_model_versions
-         SET status = 'active', activated_at = NOW()
+         SET status = 'active',
+             approved_by = $2,
+             rules_config = rules_config || $3::jsonb,
+             activated_at = NOW()
          WHERE version = $1
          RETURNING *`,
-        [targetVersion],
+        [targetVersion, operator, JSON.stringify(rollbackAudit)],
       );
 
       const wlRes = await client.query<{ address: string }>(

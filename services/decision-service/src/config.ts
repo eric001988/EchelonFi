@@ -58,7 +58,7 @@ export function loadDecisionConfig(): DecisionConfig {
       'INTEL_SERVICE_URL',
       `http://127.0.0.1:${SERVICE_PORTS.intel}`,
     )!,
-    intelFetchTimeoutMs: Number(getOptionalEnv('INTEL_FETCH_TIMEOUT_MS', '1500')),
+    intelFetchTimeoutMs: Number(getOptionalEnv('INTEL_FETCH_TIMEOUT_MS', '300')),
     geminiApiKey: geminiKey,
     geminiTimeoutMs: Number(getOptionalEnv('DECISION_TIMEOUT_MS', '300')),
     modelVersion: getOptionalEnv('DECISION_MODEL_VERSION', 'rule-v0.0.1+gemini-decision-2-shadow')!,

@@ -8,6 +8,7 @@ export interface WhaleRadarConfig {
   leaderboardNetwork: NetworkMode;
   ingestServiceUrl: string;
   ingestSyncTimeoutMs: number;
+  adminToken: string | null;
 }
 
 /** 加载鲸鱼雷达服务配置 */
@@ -27,5 +28,6 @@ export function loadWhaleRadarConfig(): WhaleRadarConfig {
       `http://127.0.0.1:${SERVICE_PORTS.ingest}`,
     )!,
     ingestSyncTimeoutMs: Number(getOptionalEnv('INGEST_SYNC_TIMEOUT_MS', '3000')),
+    adminToken: getOptionalEnv('RADAR_ADMIN_TOKEN') ?? null,
   };
 }

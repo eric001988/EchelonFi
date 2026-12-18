@@ -38,30 +38,41 @@ function redisLatestListKey(network: NetworkMode): string {
   return `echelon:intel:snapshots:${network}:latest`;
 }
 
-/** 根据价格历史窗口与 24h 基准估算 1h 波动率 */
+interface PriceSample {
+  ts: number;
+  px: number;
+}
+
+const MIN_VOL_SAMPLE_INTERVAL_MS = 10_000;
+
+/** 根据时间序列对数收益率二次变差与 24h 基准估算 1h 实现波动率 */
 function estimateVolatility1h(params: {
-  history: number[];
+  history: PriceSample[];
   markPx: number;
   prevDayPx: number;
-  pollIntervalMs: number;
 }): number {
-  const { history, markPx, prevDayPx, pollIntervalMs } = params;
+  const { history, markPx, prevDayPx } = params;
   if (history.length >= 3) {
-    const returns: number[] = [];
-    for (let i = 1; i < history.length; i += 1) {
-      const prev = history[i - 1]!;
-      const curr = history[i]!;
-      if (prev > 0 && curr > 0) {
-        returns.push(Math.log(curr / prev));
+    const first = history[0]!;
+    const last = history[history.length - 1]!;
+    const totalDtSec = (last.ts - first.ts) / 1000;
+
+    if (totalDtSec >= 60) {
+      let sumSqReturns = 0;
+      let validSteps = 0;
+      for (let i = 1; i < history.length; i += 1) {
+        const prev = history[i - 1]!;
+        const curr = history[i]!;
+        if (prev.px > 0 && curr.px > 0 && curr.ts > prev.ts) {
+          const logRet = Math.log(curr.px / prev.px);
+          sumSqReturns += logRet * logRet;
+          validSteps += 1;
+        }
       }
-    }
-    if (returns.length >= 2) {
-      const mean = returns.reduce((acc, v) => acc + v, 0) / returns.length;
-      const variance =
-        returns.reduce((acc, v) => acc + (v - mean) ** 2, 0) / Math.max(1, returns.length - 1);
-      const stepStd = Math.sqrt(variance);
-      const samplesPerHour = Math.max(1, 3_600_000 / Math.max(1000, pollIntervalMs));
-      return Number((stepStd * Math.sqrt(samplesPerHour)).toFixed(6));
+      if (validSteps >= 2) {
+        const vol1h = Math.sqrt(sumSqReturns * (3600 / totalDtSec));
+        return Number(vol1h.toFixed(6));
+      }
     }
   }
 
@@ -101,7 +112,7 @@ export class IntelCollector {
   private readonly clickhouse: ClickHouseClient;
   private readonly redis: Redis;
   private readonly config: IntelConfig;
-  private readonly priceHistory = new Map<string, number[]>();
+  private readonly priceHistory = new Map<string, PriceSample[]>();
 
   constructor(clickhouse: ClickHouseClient, redis: Redis, config: IntelConfig) {
     this.clickhouse = clickhouse;
@@ -166,21 +177,25 @@ export class IntelCollector {
 
       const histKey = `${network}:${coin}`;
       const history = this.priceHistory.get(histKey) ?? [];
+      const nowMs = now.getTime();
       if (Number.isFinite(markPxNum) && markPxNum > 0) {
-        history.push(markPxNum);
-        if (history.length > 60) {
-          history.shift();
+        const lastSample = history[history.length - 1];
+        if (!lastSample || nowMs - lastSample.ts >= MIN_VOL_SAMPLE_INTERVAL_MS) {
+          history.push({ ts: nowMs, px: markPxNum });
+          if (history.length > 120) {
+            history.shift();
+          }
+          this.priceHistory.set(histKey, history);
         }
-        this.priceHistory.set(histKey, history);
       }
 
       const volatility1h = estimateVolatility1h({
         history,
         markPx: markPxNum,
         prevDayPx: prevDayPxNum,
-        pollIntervalMs: this.config.pollIntervalMs,
       });
 
+      // HL Mark-Oracle Proxy Basis (bps)；待 0.2.0 接入外部 CEX 现货行情后切换为真实 HL-CEX 价差
       const hlCexSpreadBps =
         Number.isFinite(oraclePxNum) && oraclePxNum > 0 && Number.isFinite(markPxNum)
           ? Number((((markPxNum - oraclePxNum) / oraclePxNum) * 10_000).toFixed(4))

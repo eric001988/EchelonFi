@@ -590,7 +590,10 @@ async function main(): Promise<void> {
       body: JSON.stringify({ name: 'E2E-Research-Run', lookbackDays: 7, candidateLimit: 20 }),
       signal: AbortSignal.timeout(180_000),
     });
-    assert.equal(researchRes.status, 200, `AI 研究回测失败: ${JSON.stringify(researchRes.data)}`);
+    assert(
+      researchRes.status === 200 || researchRes.status === 201,
+      `AI 研究回测失败 (status=${researchRes.status}): ${JSON.stringify(researchRes.data)}`,
+    );
     assert(researchRes.data.run.totalWhalesEvaluated > 0, '历史回测鲸鱼数为 0');
 
     if (researchRes.data.proposal?.id) {
@@ -615,7 +618,9 @@ async function main(): Promise<void> {
       assert.equal(rollbackRes.status, 200, '模型一键回滚失败');
     }
 
-    const replayRes = await httpJson<{ status: string; processedSignals: number }>(
+    const replayRes = await httpJson<{
+      replay: { status: string; totalSignals: number; matchedActions: number };
+    }>(
       `http://127.0.0.1:${SERVICE_PORTS.aiResearch}/v1/research/replay-testnet`,
       {
         method: 'POST',
@@ -624,9 +629,13 @@ async function main(): Promise<void> {
         signal: AbortSignal.timeout(120_000),
       },
     );
-    assert.equal(replayRes.status, 200, `测试网历史回放失败: ${JSON.stringify(replayRes.data)}`);
+    assert(
+      replayRes.status === 200 || replayRes.status === 201,
+      `测试网历史回放失败 (status=${replayRes.status}): ${JSON.stringify(replayRes.data)}`,
+    );
+    assert.equal(replayRes.data.replay.status, 'completed', '测试网历史回放未完成');
     console.log(
-      `AI 研究中心全链路通过 -> 回测鲸鱼=${researchRes.data.run.totalWhalesEvaluated}, 回放信号=${replayRes.data.processedSignals}`,
+      `AI 研究中心全链路通过 -> 回测鲸鱼=${researchRes.data.run.totalWhalesEvaluated}, 回放信号=${replayRes.data.replay.totalSignals}, 匹配动作=${replayRes.data.replay.matchedActions}`,
     );
   } finally {
     console.log('\n=== 7. 回收所有测试网剩余 USDC 回主测试地址并核对残余归零 ===');

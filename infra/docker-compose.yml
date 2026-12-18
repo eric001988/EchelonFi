@@ -4,7 +4,7 @@ services:
     container_name: echelonfi-postgres
     restart: unless-stopped
     ports:
-      - "15432:5432"
+      - "127.0.0.1:15432:5432"
     environment:
       POSTGRES_DB: ${PG_DATABASE:-echelonfi}
       POSTGRES_USER: ${PG_USER:-echelonfi}
@@ -23,8 +23,8 @@ services:
     container_name: echelonfi-clickhouse
     restart: unless-stopped
     ports:
-      - "18123:8123"
-      - "19000:9000"
+      - "127.0.0.1:18123:8123"
+      - "127.0.0.1:19000:9000"
     environment:
       CLICKHOUSE_DB: ${CH_DATABASE:-echelonfi}
       CLICKHOUSE_USER: ${CH_USER:-default}
@@ -45,7 +45,7 @@ services:
     container_name: echelonfi-redis
     restart: unless-stopped
     ports:
-      - "16379:6379"
+      - "127.0.0.1:16379:6379"
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - echelonfi_redis_data:/data

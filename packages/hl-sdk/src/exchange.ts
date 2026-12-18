@@ -5,9 +5,11 @@ import type {
   CancelResponse,
   OrderResponse,
   SendAssetResponse,
+  UpdateLeverageResponse,
 } from '@nktkas/hyperliquid/api/exchange';
 import { formatPrice, formatSize } from '@nktkas/hyperliquid/utils';
 import type { HlMetaResolver } from './config.js';
+import { withHlRetry } from './retry.js';
 
 /** 1.0 固定 Builder Fee：50 * 0.1 bps = 5 bps = 0.05% */
 export const BUILDER_FEE_TENTHS_BPS = 50 as const;
@@ -72,7 +74,33 @@ export interface CancelOrderItem {
   oid: number;
 }
 
-/** Hyperliquid 交易与授权封装（动态元数据 + unifiedAccount 兼容） */
+export interface UpdateLeverageParams {
+  coin: string;
+  isCross: boolean;
+  leverage: number;
+}
+
+export interface ComputeSlippageLimitPxParams {
+  coin: string;
+  isBuy: boolean;
+  referencePx: number | string;
+  slippageBps: number;
+}
+
+/** 将 USDC 金额截断规范化为最多 6 位小数，避免浮点杂数引发协议拒单 */
+export function normalizeUsdcAmount(amount: string | number): string {
+  const num = Number(amount);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error(`非法的 USDC 转账金额: ${String(amount)}`);
+  }
+  const floored = Math.floor(num * 1_000_000) / 1_000_000;
+  if (floored <= 0) {
+    throw new Error(`USDC 转账金额低于最小精度 (1e-6): ${String(amount)}`);
+  }
+  return floored.toFixed(6).replace(/\.?0+$/, '');
+}
+
+/** Hyperliquid 交易与授权封装（动态元数据 + unifiedAccount 兼容 + 瞬时故障重试） */
 export class HlExchangeOperator {
   private readonly exchange: ExchangeClient;
   private readonly info: InfoClient;
@@ -85,22 +113,59 @@ export class HlExchangeOperator {
   }
 
   /**
+   * 计算带滑点保护上限的格式化限价（买单向上加滑点，卖单向下减滑点）
+   */
+  async computeSlippageLimitPx(params: ComputeSlippageLimitPxParams): Promise<string> {
+    if (!Number.isFinite(params.slippageBps) || params.slippageBps < 0) {
+      throw new Error(`非法的滑点 bps 参数: ${params.slippageBps}`);
+    }
+    const ref = Number(params.referencePx);
+    if (!Number.isFinite(ref) || ref <= 0) {
+      throw new Error(`非法的参考价格: ${String(params.referencePx)}`);
+    }
+    const asset = await this.metaResolver.resolveAsset(params.coin);
+    const factor = params.isBuy
+      ? 1 + params.slippageBps / 10_000
+      : 1 - params.slippageBps / 10_000;
+    const rawLimit = ref * factor;
+    return formatPrice(rawLimit, asset.szDecimals, 'perp');
+  }
+
+  /**
+   * 设置或更新指定币种杠杆倍数与保证金模式（全仓/逐仓）
+   */
+  async updateLeverage(params: UpdateLeverageParams): Promise<UpdateLeverageResponse> {
+    const asset = await this.metaResolver.resolveAsset(params.coin);
+    const leverage = Math.min(Math.max(1, Math.floor(params.leverage)), asset.maxLeverage);
+    return withHlRetry(() =>
+      this.exchange.updateLeverage({
+        asset: asset.assetIndex,
+        isCross: params.isCross,
+        leverage,
+      }),
+    );
+  }
+
+  /**
    * 资产划转（统一使用 sendAsset，兼容 unifiedAccount / portfolioMargin 与普通账户）
    */
   async sendAsset(params: SendAssetParams): Promise<SendAssetResponse> {
     const token = params.token ?? (await this.metaResolver.getUsdcSpotTokenId());
-    return this.exchange.sendAsset({
-      destination: params.destination,
-      sourceDex: params.sourceDex,
-      destinationDex: params.destinationDex,
-      token,
-      amount: String(params.amount),
-      fromSubAccount: params.fromSubAccount ?? '',
-    });
+    const amount = normalizeUsdcAmount(params.amount);
+    return withHlRetry(() =>
+      this.exchange.sendAsset({
+        destination: params.destination,
+        sourceDex: params.sourceDex,
+        destinationDex: params.destinationDex,
+        token,
+        amount,
+        fromSubAccount: params.fromSubAccount ?? '',
+      }),
+    );
   }
 
   /**
-   * 通用 USDC 划转：自动检测源账户与目标账户 abstraction，统一走 sendAsset 防止 unifiedAccount 报错
+   * 通用 USDC 划转：自动检测源账户与目标账户 abstraction，统一走 sendAsset 并规范 6 位小数精度
    */
   async transferUsdcCompatible(params: {
     sourceAddress: `0x${string}`;
@@ -108,10 +173,11 @@ export class HlExchangeOperator {
     amount: string | number;
     preferSourcePerp?: boolean;
     preferDestPerp?: boolean;
+    fromSubAccount?: `0x${string}` | '';
   }): Promise<SendAssetResponse> {
     const [srcAbs, dstAbs] = await Promise.all([
-      this.info.userAbstraction({ user: params.sourceAddress }),
-      this.info.userAbstraction({ user: params.destinationAddress }),
+      withHlRetry(() => this.info.userAbstraction({ user: params.sourceAddress })),
+      withHlRetry(() => this.info.userAbstraction({ user: params.destinationAddress })),
     ]);
 
     const srcUnified = srcAbs === 'unifiedAccount' || srcAbs === 'portfolioMargin';
@@ -124,7 +190,8 @@ export class HlExchangeOperator {
       destination: params.destinationAddress,
       sourceDex,
       destinationDex,
-      amount: params.amount,
+      amount: normalizeUsdcAmount(params.amount),
+      fromSubAccount: params.fromSubAccount,
     });
   }
 
@@ -149,10 +216,12 @@ export class HlExchangeOperator {
     const baseName = (params.baseName ?? 'echelon').trim();
     const agentName = `${baseName} valid_until ${validUntilMs}`;
 
-    const response = await this.exchange.approveAgent({
-      agentAddress: params.agentAddress,
-      agentName,
-    });
+    const response = await withHlRetry(() =>
+      this.exchange.approveAgent({
+        agentAddress: params.agentAddress,
+        agentName,
+      }),
+    );
 
     return { response, agentName, validUntilMs };
   }
@@ -161,10 +230,12 @@ export class HlExchangeOperator {
    * 批准 Builder Fee（默认 0.05%）
    */
   async approveBuilderFee(params: ApproveBuilderFeeParams): Promise<ApproveBuilderFeeResponse> {
-    return this.exchange.approveBuilderFee({
-      builder: params.builder,
-      maxFeeRate: params.maxFeeRate ?? DEFAULT_MAX_BUILDER_FEE_RATE,
-    });
+    return withHlRetry(() =>
+      this.exchange.approveBuilderFee({
+        builder: params.builder,
+        maxFeeRate: params.maxFeeRate ?? DEFAULT_MAX_BUILDER_FEE_RATE,
+      }),
+    );
   }
 
   /**
@@ -175,59 +246,79 @@ export class HlExchangeOperator {
     const formattedPx = formatPrice(params.px, asset.szDecimals, 'perp');
     const formattedSz = formatSize(params.sz, asset.szDecimals);
 
-    return this.exchange.order({
-      orders: [
-        {
-          a: asset.assetIndex,
-          b: params.isBuy,
-          p: formattedPx,
-          s: formattedSz,
-          r: params.reduceOnly ?? false,
-          t: { limit: { tif: 'Ioc' } },
-          ...(params.cloid ? { c: params.cloid } : {}),
-        },
-      ],
-      grouping: 'na',
-      ...(params.builder
-        ? {
-            builder: {
-              b: params.builder.b,
-              f: params.builder.f ?? BUILDER_FEE_TENTHS_BPS,
-            },
-          }
-        : {}),
-    });
+    return withHlRetry(() =>
+      this.exchange.order({
+        orders: [
+          {
+            a: asset.assetIndex,
+            b: params.isBuy,
+            p: formattedPx,
+            s: formattedSz,
+            r: params.reduceOnly ?? false,
+            t: { limit: { tif: 'Ioc' } },
+            ...(params.cloid ? { c: params.cloid } : {}),
+          },
+        ],
+        grouping: 'na',
+        ...(params.builder
+          ? {
+              builder: {
+                b: params.builder.b,
+                f: params.builder.f ?? BUILDER_FEE_TENTHS_BPS,
+              },
+            }
+          : {}),
+      }),
+    );
   }
 
   /**
-   * 挂出原生触发止损单（Stop Loss，默认 reduceOnly=true）
+   * 挂出原生触发止损单（Stop Loss，默认 reduceOnly=true，强制校验多空触发/限价方向）
    */
   async placeStopLossOrder(params: PlaceStopLossOrderParams): Promise<OrderResponse> {
+    const triggerNum = Number(params.triggerPx);
+    const limitNum = Number(params.limitPx);
+    if (!Number.isFinite(triggerNum) || !Number.isFinite(limitNum)) {
+      throw new Error('止损触发价或保护限价非法');
+    }
+    if (!params.isBuy && limitNum > triggerNum) {
+      throw new Error(
+        `平多止损方向校验失败：卖出保护限价 (${limitNum}) 不应高于触发价 (${triggerNum})`,
+      );
+    }
+    if (params.isBuy && limitNum < triggerNum) {
+      throw new Error(
+        `平空止损方向校验失败：买入保护限价 (${limitNum}) 不应低于触发价 (${triggerNum})`,
+      );
+    }
+
     const asset = await this.metaResolver.resolveAsset(params.coin);
     const formattedTriggerPx = formatPrice(params.triggerPx, asset.szDecimals, 'perp');
     const formattedLimitPx = formatPrice(params.limitPx, asset.szDecimals, 'perp');
     const formattedSz = formatSize(params.sz, asset.szDecimals);
 
-    return this.exchange.order({
-      orders: [
-        {
-          a: asset.assetIndex,
-          b: params.isBuy,
-          p: formattedLimitPx,
-          s: formattedSz,
-          r: params.reduceOnly ?? true,
-          t: {
-            trigger: {
-              isMarket: params.isMarket ?? true,
-              triggerPx: formattedTriggerPx,
-              tpsl: 'sl',
+    return withHlRetry(() =>
+      this.exchange.order({
+        orders: [
+          {
+            a: asset.assetIndex,
+            b: params.isBuy,
+            p: formattedLimitPx,
+            s: formattedSz,
+            r: params.reduceOnly ?? true,
+            t: {
+              trigger: {
+                isMarket: params.isMarket ?? true,
+                triggerPx: formattedTriggerPx,
+                tpsl: 'sl',
+              },
             },
+            ...(params.cloid ? { c: params.cloid } : {}),
           },
-          ...(params.cloid ? { c: params.cloid } : {}),
-        },
-      ],
-      grouping: 'na',
-    });
+        ],
+        grouping: 'na',
+      }),
+    );
   }
 
   /**
@@ -243,6 +334,6 @@ export class HlExchangeOperator {
         };
       }),
     );
-    return this.exchange.cancel({ cancels });
+    return withHlRetry(() => this.exchange.cancel({ cancels }));
   }
 }

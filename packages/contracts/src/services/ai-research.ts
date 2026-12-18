@@ -12,7 +12,7 @@ export const CreateBacktestRunRequestSchema = z.object({
   startTimeMs: z.number().int().nonnegative(),
   endTimeMs: z.number().int().nonnegative(),
   delaysSec: z.array(z.number().int().positive()).min(1).default([30, 60, 180]),
-  takerFeeBps: z.number().nonnegative().default(4.5),
+  takerFeeBps: z.number().nonnegative().default(3.5),
   builderFeeBps: z.number().nonnegative().default(5),
   slippageBps: z.number().nonnegative().default(5),
   whaleAddresses: z.array(EvmAddressSchema).optional(),

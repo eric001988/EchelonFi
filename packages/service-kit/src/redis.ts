@@ -131,9 +131,15 @@ export class RedisStreamClient {
         const payloadIdx = fields.indexOf('payload');
         const payloadStr = payloadIdx >= 0 ? fields[payloadIdx + 1] : undefined;
         if (!payloadStr) continue;
-        const parsedJson: unknown = JSON.parse(payloadStr);
-        const data = params.schema ? params.schema.parse(parsedJson) : (parsedJson as T);
-        records.push({ id, data });
+        try {
+          const parsedJson: unknown = JSON.parse(payloadStr);
+          const data = params.schema ? params.schema.parse(parsedJson) : (parsedJson as T);
+          records.push({ id, data });
+        } catch (err) {
+          console.warn(
+            `[RedisStreamClient] 跳过格式异常消息 stream=${params.stream} group=${params.groupName} id=${id}: ${err instanceof Error ? err.message : 'parse error'}`,
+          );
+        }
       }
     }
     return records;

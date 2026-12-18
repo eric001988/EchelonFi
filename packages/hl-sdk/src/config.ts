@@ -2,6 +2,7 @@ import { ExchangeClient, HttpTransport, InfoClient } from '@nktkas/hyperliquid';
 import type { NetworkMode } from '@echelonfi/contracts';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { LocalAccount } from 'viem';
+import { withHlRetry } from './retry.js';
 
 /** Hyperliquid 网络端点配置 */
 export interface HlNetworkConfig {
@@ -43,11 +44,30 @@ export function getHlNetworkConfig(
   };
 }
 
+/** Hyperliquid 最小订单名义价值（USDC） */
+export const MIN_ORDER_NOTIONAL_USDC = 10 as const;
+
+/** 校验订单名义价值不低于最小下限（默认 10 USDC） */
+export function assertMinOrderNotional(
+  px: number | string,
+  sz: number | string,
+  minNotionalUsdc = MIN_ORDER_NOTIONAL_USDC,
+): number {
+  const notional = Number(px) * Number(sz);
+  if (!Number.isFinite(notional) || notional < minNotionalUsdc) {
+    throw new Error(
+      `订单名义价值 ${Number.isFinite(notional) ? notional.toFixed(4) : 'NaN'} USDC 低于最小要求 ${minNotionalUsdc} USDC`,
+    );
+  }
+  return notional;
+}
+
 /** 动态解析后的永续币种元数据 */
 export interface ResolvedPerpAsset {
   coin: string;
   assetIndex: number;
   szDecimals: number;
+  pxDecimals: number;
   maxLeverage: number;
   isDelisted: boolean;
 }
@@ -77,7 +97,9 @@ export class HlMetaResolver {
       return this.inflight;
     }
     this.inflight = (async () => {
-      const [meta, spotMeta] = await Promise.all([this.info.meta(), this.info.spotMeta()]);
+      const [meta, spotMeta] = await withHlRetry(() =>
+        Promise.all([this.info.meta(), this.info.spotMeta()]),
+      );
       const assetsByCoin = new Map<string, ResolvedPerpAsset>();
       for (let i = 0; i < meta.universe.length; i += 1) {
         const item = meta.universe[i];
@@ -86,6 +108,7 @@ export class HlMetaResolver {
           coin: item.name,
           assetIndex: i,
           szDecimals: item.szDecimals,
+          pxDecimals: Math.max(6 - item.szDecimals, 0),
           maxLeverage: item.maxLeverage,
           isDelisted: Boolean(item.isDelisted),
         });
@@ -114,7 +137,10 @@ export class HlMetaResolver {
     return this.refresh();
   }
 
-  async resolveAsset(coin: string): Promise<ResolvedPerpAsset> {
+  async resolveAsset(
+    coin: string,
+    options: { allowDelisted?: boolean } = {},
+  ): Promise<ResolvedPerpAsset> {
     const normalized = coin.trim().toUpperCase();
     const cache = await this.getCache();
     let resolved = cache.assetsByCoin.get(normalized);
@@ -124,6 +150,9 @@ export class HlMetaResolver {
     }
     if (!resolved) {
       throw new Error(`Hyperliquid meta 中未找到币种: ${coin}`);
+    }
+    if (resolved.isDelisted && !options.allowDelisted) {
+      throw new Error(`币种 ${resolved.coin} 已在 Hyperliquid 下架 (isDelisted=true)`);
     }
     return resolved;
   }

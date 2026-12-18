@@ -41,14 +41,38 @@ export function parseWithSchema<T extends z.ZodTypeAny>(schema: T, input: unknow
   return schema.parse(input);
 }
 
+const PINO_REDACT_PATHS = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'req.headers["x-internal-token"]',
+  '*.authorization',
+  '*.privateKey',
+  '*.encryptedPrivateKey',
+  '*.signature',
+  '*.explicitUserSignature',
+  '*.customJwt',
+  '*.secret',
+  '*.apiKey',
+  '*.password',
+  '*.token',
+];
+
 /**
- * 构建标准化 Fastify 微服务实例（内置 CORS、Zod 错误映射、/health 与 /version）
+ * 构建标准化 Fastify 微服务实例（内置 CORS、日志脱敏、Zod 错误映射、/health 与 /version）
  */
 export async function createServiceApp(
   options: CreateServiceAppOptions,
 ): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: options.logger ?? true,
+    logger:
+      options.logger === false
+        ? false
+        : {
+            redact: {
+              paths: PINO_REDACT_PATHS,
+              censor: '[REDACTED]',
+            },
+          },
   });
 
   await app.register(cors, {
@@ -90,7 +114,12 @@ export async function createServiceApp(
         ? ((error as { statusCode: number }).statusCode ?? 500)
         : 500;
     const code: ApiErrorCode = statusCode === 400 ? 'VALIDATION_ERROR' : 'INTERNAL_ERROR';
-    const message = error instanceof Error ? error.message : '服务内部错误';
+    let message = '服务内部错误';
+    if (statusCode >= 500) {
+      request.log.error(error, 'unhandled service error');
+    } else if (error instanceof Error) {
+      message = error.message;
+    }
 
     const payload: ApiErrorResponse = {
       error: {

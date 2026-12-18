@@ -21,10 +21,11 @@ export type ServiceName = keyof typeof SERVICE_PORTS;
 export const NetworkModeSchema = z.enum(['mainnet', 'testnet']);
 export type NetworkMode = z.infer<typeof NetworkModeSchema>;
 
-/** 通用 EVM 地址校验（40 位十六进制） */
+/** 通用 EVM 地址校验（40 位十六进制，解析后统一转小写模板字面量） */
 export const EvmAddressSchema = z
   .string()
-  .regex(/^0x[a-fA-F0-9]{40}$/, '无效的 EVM 地址格式');
+  .regex(/^0x[a-fA-F0-9]{40}$/, '无效的 EVM 地址格式')
+  .transform((v) => v.toLowerCase() as `0x${string}`);
 export type EvmAddress = z.infer<typeof EvmAddressSchema>;
 
 /** ISO8601 时间字符串 */

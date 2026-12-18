@@ -26,6 +26,8 @@ export interface ExecuteIocOrderParams {
   sz: string;
   reduceOnly: boolean;
   cloid: `0x${string}`;
+  /** 开/加仓前需同步的目标杠杆倍数（已截断） */
+  leverage?: number;
   /** 强制附带 Builder Fee（0.05% => f: 50） */
   builder: {
     b: `0x${string}`;
@@ -496,7 +498,20 @@ export class RealHlExecutionAdapter implements ExecutionAdapter {
   async placeIocOrder(params: ExecuteIocOrderParams): Promise<ExecuteIocOrderResult> {
     assertValidBuilderFee(params.builder);
 
-    const operator = await this.getExchangeOperator(params.network, params.copyAccountId);
+    const sdk = this.getNetworkSdk(params.network);
+    const signer = await this.accountSignerProvider.getCopyAccountSigner(params.copyAccountId);
+    const exchangeClient = sdk.createExchangeClientFromKey(signer.agentPrivateKey);
+    const operator = new HlExchangeOperator(exchangeClient, sdk.infoClient, sdk.metaResolver);
+
+    if (!params.reduceOnly && params.leverage) {
+      const asset = await sdk.metaResolver.resolveAsset(params.coin);
+      await exchangeClient.updateLeverage({
+        asset: asset.assetIndex,
+        isCross: true,
+        leverage: Math.max(1, Math.min(asset.maxLeverage, Math.floor(params.leverage))),
+      });
+    }
+
     const res = await operator.placeIocOrder({
       coin: params.coin,
       isBuy: params.side === 'buy',

@@ -763,6 +763,7 @@ export class CopyEngine {
       limitPxStr: protectedPx.pxStr,
       szStr: sizing.szStr,
       reduceOnly: false,
+      leverage: sizing.effectiveLeverage,
       simFillPx: String(whalePx),
     });
     generated.push(iocOrder);
@@ -947,9 +948,21 @@ export class CopyEngine {
     limitPxStr: string;
     szStr: string;
     reduceOnly: boolean;
+    leverage?: number;
     simFillPx: string;
   }): Promise<OrderDto> {
-    const { sub, signal, action, coin, side, limitPxStr, szStr, reduceOnly, simFillPx } = params;
+    const {
+      sub,
+      signal,
+      action,
+      coin,
+      side,
+      limitPxStr,
+      szStr,
+      reduceOnly,
+      leverage,
+      simFillPx,
+    } = params;
     const cloid = generateCloid();
 
     const orderRecord = await this.repo.createOrder({
@@ -979,6 +992,7 @@ export class CopyEngine {
         sz: szStr,
         reduceOnly,
         cloid,
+        leverage,
         builder: {
           b: this.config.builderAddress,
           f: this.config.builderFeeTenthsBps,

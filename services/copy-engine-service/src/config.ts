@@ -46,7 +46,7 @@ export function loadCopyEngineConfig(): CopyEngineConfig {
 
   return {
     port: Number(getOptionalEnv('COPY_ENGINE_PORT', getOptionalEnv('PORT', String(SERVICE_PORTS.copyEngine)))),
-    host: getOptionalEnv('COPY_ENGINE_HOST', '0.0.0.0')!,
+    host: getOptionalEnv('COPY_ENGINE_HOST', '127.0.0.1')!,
     network: infra.network,
     executionMode,
     builderAddress,

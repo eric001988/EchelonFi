@@ -345,7 +345,17 @@ export function WhalesPage() {
                       <StatusBadge tone={resolveTone(m.status)}>{m.status}</StatusBadge>
                     </td>
                     <td>{m.description}</td>
-                    <td className="mono" style={{ maxWidth: 320, fontSize: 11 }}>
+                    <td
+                      className="mono"
+                      style={{
+                        maxWidth: 280,
+                        minWidth: 180,
+                        fontSize: 11,
+                        whiteSpace: 'normal',
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-all',
+                      }}
+                    >
                       {JSON.stringify({ rules: m.rulesConfig, weights: m.weightsConfig }).slice(0, 120)}
                     </td>
                     <td className="mono">{m.approvedBy ?? '-'}</td>

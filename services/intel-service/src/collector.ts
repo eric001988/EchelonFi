@@ -275,13 +275,23 @@ export class IntelCollector {
     };
   }
 
-  /** 获取最新市场快照列表（优先命中 Redis 热键，未命中降级查询 ClickHouse） */
+  /** 获取最新市场快照列表（优先命中 Redis 热键，未命中降级查询 ClickHouse；testnet 无数据时自动回退 mainnet 情报） */
   async getSnapshots(params: {
     coins?: string[];
     network: NetworkMode;
   }): Promise<{ snapshots: MarketSnapshotDto[]; fetchedAt: string }> {
     const { coins, network } = params;
+    const direct = await this.readSnapshotsForNetwork(network, coins);
+    if (direct.snapshots.length > 0 || network === this.config.pollNetwork) {
+      return direct;
+    }
+    return this.readSnapshotsForNetwork(this.config.pollNetwork, coins);
+  }
 
+  private async readSnapshotsForNetwork(
+    network: NetworkMode,
+    coins?: string[],
+  ): Promise<{ snapshots: MarketSnapshotDto[]; fetchedAt: string }> {
     if (coins && coins.length > 0) {
       const normalized = [...new Set(coins.map((c) => c.trim().toUpperCase()).filter(Boolean))];
       const cachedRaw = await this.redis.mget(normalized.map((c) => redisCoinKey(network, c)));
@@ -324,8 +334,29 @@ export class IntelCollector {
     };
   }
 
-  /** 获取单个币种最新市场快照 */
+  /** 获取单个币种最新市场快照（testnet 无数据时自动回退 mainnet 情报） */
   async getSnapshotByCoin(coin: string, network: NetworkMode): Promise<MarketSnapshotDto> {
+    const found = await this.readSnapshotByCoinForNetwork(coin, network);
+    if (found) {
+      return found;
+    }
+    if (network !== this.config.pollNetwork) {
+      const fallback = await this.readSnapshotByCoinForNetwork(coin, this.config.pollNetwork);
+      if (fallback) {
+        return fallback;
+      }
+    }
+    throw new AppError(
+      'NOT_FOUND',
+      `未找到币种 ${coin.trim().toUpperCase()} (${network}) 的行情快照`,
+      404,
+    );
+  }
+
+  private async readSnapshotByCoinForNetwork(
+    coin: string,
+    network: NetworkMode,
+  ): Promise<MarketSnapshotDto | null> {
     const normalized = coin.trim().toUpperCase();
     const cached = await this.redis.get(redisCoinKey(network, normalized));
     if (cached) {
@@ -335,7 +366,7 @@ export class IntelCollector {
     const rows = await this.queryClickHouseSnapshots(network, [normalized]);
     const found = rows[0];
     if (!found) {
-      throw new AppError('NOT_FOUND', `未找到币种 ${normalized} (${network}) 的行情快照`, 404);
+      return null;
     }
 
     await this.redis.set(
@@ -345,6 +376,62 @@ export class IntelCollector {
       this.config.redisTtlSec,
     );
     return found;
+  }
+
+  /** 聚合当前全局市场风险状态 */
+  async getGlobalRisk(network: NetworkMode): Promise<{
+    riskLevel: 'normal' | 'elevated' | 'extreme';
+    globalRiskLevel: 'normal' | 'elevated' | 'extreme';
+    inMacroEventWindow: boolean;
+    activeEventSummary: string | null;
+    highVolCoins: string[];
+    extremeFundingCoins: string[];
+    totalCoins: number;
+    updatedAt: string;
+    updatedAtMs: number;
+  }> {
+    const { snapshots, fetchedAt } = await this.getSnapshots({ network });
+    const highVolCoins: string[] = [];
+    const extremeFundingCoins: string[] = [];
+
+    for (const s of snapshots) {
+      const vol = s.volatility1h ?? 0;
+      const funding = Math.abs(Number(s.fundingRate));
+      if (s.regime === 'extreme' || vol >= 0.03) {
+        highVolCoins.push(s.coin);
+      }
+      if (Number.isFinite(funding) && funding >= 0.0005) {
+        extremeFundingCoins.push(s.coin);
+      }
+    }
+
+    let riskLevel: 'normal' | 'elevated' | 'extreme' = 'normal';
+    if (extremeFundingCoins.length >= 2 || highVolCoins.length >= 3) {
+      riskLevel = 'extreme';
+    } else if (extremeFundingCoins.length >= 1 || highVolCoins.length >= 1) {
+      riskLevel = 'elevated';
+    }
+
+    const updatedAtMs = Date.parse(fetchedAt) || Date.now();
+    const summaryParts: string[] = [];
+    if (highVolCoins.length > 0) {
+      summaryParts.push(`高波动币种: ${highVolCoins.slice(0, 5).join(', ')}`);
+    }
+    if (extremeFundingCoins.length > 0) {
+      summaryParts.push(`极端资金费: ${extremeFundingCoins.slice(0, 5).join(', ')}`);
+    }
+
+    return {
+      riskLevel,
+      globalRiskLevel: riskLevel,
+      inMacroEventWindow: false,
+      activeEventSummary: summaryParts.length > 0 ? summaryParts.join('；') : null,
+      highVolCoins,
+      extremeFundingCoins,
+      totalCoins: snapshots.length,
+      updatedAt: new Date(updatedAtMs).toISOString(),
+      updatedAtMs,
+    };
   }
 
   private async queryClickHouseSnapshots(

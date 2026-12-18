@@ -71,8 +71,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 0 20px;
+  gap: 10px;
+  padding: 0 14px;
   height: 54px;
   background: rgba(15, 20, 27, 0.94);
   backdrop-filter: blur(8px);
@@ -117,7 +117,8 @@ body,
 .nav-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -125,18 +126,25 @@ body,
 .nav-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
+  gap: 4px;
+  height: 32px;
+  padding: 0 9px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+@media (max-width: 1520px) {
+  .brand-sub {
+    display: none;
+  }
 }
 
 .nav-tab:hover {
@@ -154,7 +162,7 @@ body,
 .nav-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   flex-shrink: 0;
 }
 

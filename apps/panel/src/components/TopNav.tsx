@@ -60,7 +60,7 @@ export function TopNav() {
 
         <StatusBadge tone={network === 'testnet' ? 'warn' : 'ok'}>
           <span className={`dot ${network === 'testnet' ? 'warn' : 'ok'}`} />
-          {network === 'testnet' ? 'TESTNET 测试网' : 'MAINNET 主网'}
+          {network === 'testnet' ? 'TESTNET' : 'MAINNET'}
         </StatusBadge>
 
         {user ? (

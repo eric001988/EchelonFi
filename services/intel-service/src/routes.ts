@@ -46,6 +46,13 @@ export function registerIntelRoutes(params: {
     return collector.getSnapshotByCoin(coin, network);
   });
 
+  /** 查询全局市场风险汇总状态 */
+  app.get('/v1/risk', async (request) => {
+    const query = parseWithSchema(CoinSnapshotQuerySchema, request.query ?? {});
+    const network = query.network ?? config.pollNetwork;
+    return collector.getGlobalRisk(network);
+  });
+
   /** 立即触发一次采集并写入 ClickHouse + Redis */
   app.post('/v1/snapshots/refresh', async (request) => {
     const body = parseWithSchema(RefreshSnapshotsBodySchema, request.body ?? {});

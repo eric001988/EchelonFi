@@ -1,0 +1,21 @@
+{
+  "name": "@echelonfi/intel-service",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@clickhouse/client": "^1.10.0",
+    "@echelonfi/contracts": "1.0.0",
+    "@echelonfi/hl-sdk": "1.0.0",
+    "@echelonfi/service-kit": "1.0.0",
+    "fastify": "^5.2.1",
+    "ioredis": "^5.6.0",
+    "zod": "^3.24.2"
+  }
+}

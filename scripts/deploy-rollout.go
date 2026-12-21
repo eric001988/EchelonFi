@@ -36,6 +36,8 @@ type rolloutConfig struct {
 	ComposeFile      string
 	Service          string
 	ReadyURL         string
+	ExpectedVersion  string
+	PIDFile          string
 	GraceSec         int
 	ReadyWait        time.Duration
 	DryRun           bool
@@ -65,6 +67,8 @@ func main() {
 	flag.StringVar(&cfg.ComposeFile, "file", "infra/docker-compose.yml", "Compose 编排文件路径")
 	flag.StringVar(&cfg.Service, "service", "", "待滚动升级的服务名")
 	flag.StringVar(&cfg.ReadyURL, "ready-url", "", "新实例 /readyz 探活地址")
+	flag.StringVar(&cfg.ExpectedVersion, "expected-version", "", "可选：校验新实例 /health 返回的 version 字段")
+	flag.StringVar(&cfg.PIDFile, "pid-file", "", "可选：新实例就绪后将 PID 写入该文件")
 	flag.IntVar(&cfg.GraceSec, "grace", 60, "旧实例 SIGTERM 排水宽限秒数")
 	flag.DurationVar(&cfg.ReadyWait, "ready-timeout", 60*time.Second, "等待新实例就绪超时")
 	flag.BoolVar(&cfg.DryRun, "dry-run", false, "仅打印滚动步骤，不执行真实动作")
@@ -231,6 +235,25 @@ func executeLocalProcRollout(ctx context.Context, cfg rolloutConfig) error {
 		return errors.New(reason)
 	}
 
+	if strings.TrimSpace(cfg.ExpectedVersion) != "" {
+		if err := verifyHealthVersion(ctx, cfg.ReadyURL, cfg.ExpectedVersion); err != nil {
+			reason := fmt.Sprintf("new process version check failed: %v", err)
+			fmt.Fprintf(os.Stderr, "%s；执行自动回滚，终止新进程 pid=%d 并保留旧进程 pid=%d\n", reason, newPID, cfg.OldPID)
+			stopProcessGroup(newPID, 5*time.Second)
+			if cbErr := sendRolloutCallback(ctx, cfg, "rolled_back", reason); cbErr != nil {
+				fmt.Fprintf(os.Stderr, "callback rolled_back failed: %v\n", cbErr)
+			}
+			return errors.New(reason)
+		}
+		fmt.Printf("新进程 pid=%d 版本校验通过 (version=%s)\n", newPID, cfg.ExpectedVersion)
+	}
+
+	if strings.TrimSpace(cfg.PIDFile) != "" {
+		if err := os.WriteFile(cfg.PIDFile, []byte(fmt.Sprintf("%d\n", newPID)), 0o600); err != nil {
+			return fmt.Errorf("write pid file %s: %w", cfg.PIDFile, err)
+		}
+	}
+
 	fmt.Printf("新进程 pid=%d 已就绪 (/readyz=200)\n", newPID)
 
 	if cfg.OldPID > 0 {
@@ -262,7 +285,22 @@ func stopProcessGroup(pid int, grace time.Duration) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
+func isPIDExitedOrZombie(pid int) bool {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return errors.Is(err, syscall.ESRCH)
+	}
+	out, err := exec.Command("ps", "-o", "state=", "-p", fmt.Sprintf("%d", pid)).Output()
+	if err != nil {
+		return true
+	}
+	state := strings.TrimSpace(string(out))
+	return state == "" || strings.HasPrefix(state, "Z")
+}
+
 func terminateAndWaitPID(pid int, grace time.Duration) error {
+	if isPIDExitedOrZombie(pid) {
+		return nil
+	}
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil
@@ -271,10 +309,8 @@ func terminateAndWaitPID(pid int, grace time.Duration) error {
 	}
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); err != nil {
-			if errors.Is(err, syscall.ESRCH) {
-				return nil
-			}
+		if isPIDExitedOrZombie(pid) {
+			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -416,4 +452,28 @@ func waitReadyWithExit(ctx context.Context, targetURL string, timeout time.Durat
 		time.Sleep(200 * time.Millisecond)
 	}
 	return fmt.Errorf("等待 %s 返回 200 超时（%s）", targetURL, timeout)
+}
+
+func verifyHealthVersion(ctx context.Context, readyURL, expectedVersion string) error {
+	healthURL := strings.Replace(readyURL, "/readyz", "/health", 1)
+	client := &http.Client{Timeout: 3 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, healthURL, nil)
+	if err != nil {
+		return fmt.Errorf("build health request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("get %s: %w", healthURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var payload struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return fmt.Errorf("decode health json: %w", err)
+	}
+	if strings.TrimSpace(payload.Version) != strings.TrimSpace(expectedVersion) {
+		return fmt.Errorf("version mismatch: expected %q, got %q", expectedVersion, payload.Version)
+	}
+	return nil
 }

@@ -15,6 +15,7 @@ import (
 
 	"echelonfi/internal/model"
 	"echelonfi/internal/model/envelope"
+	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/internal/platform/metrics"
 	"github.com/google/uuid"
 )
@@ -386,6 +387,7 @@ func (w *Worker) runLoop(ctx context.Context) error {
 
 	w.logger.Info("worker started",
 		slog.String("worker", "radar-worker"),
+		slog.String("version", buildinfo.Version),
 		slog.Duration("rescore_interval", w.cfg.RescoreInterval),
 		slog.Duration("config_reload_interval", w.cfg.ConfigReloadInterval),
 		slog.Int("hard_min_trades_7d", HardMinTrades7d),
@@ -417,7 +419,10 @@ func (w *Worker) runLoop(ctx context.Context) error {
 			drainCtx, cancel := context.WithTimeout(context.Background(), w.cfg.DrainTimeout)
 			defer cancel()
 			drainErr := w.Drain(drainCtx)
-			w.logger.Info("worker drained", slog.String("worker", "radar-worker"))
+			w.logger.Info("worker drained",
+				slog.String("worker", "radar-worker"),
+				slog.String("version", buildinfo.Version),
+			)
 			return drainErr
 		case <-reloadTicker.C:
 			if _, err := w.ReloadConfig(ctx); err != nil && ctx.Err() == nil {

@@ -18,6 +18,7 @@ import (
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/internal/workers/adapters"
 	"echelonfi/internal/workers/audit_logger"
 	"echelonfi/internal/workers/decision_worker"
 	"echelonfi/internal/workers/intel_scraper"
@@ -176,7 +177,7 @@ func buildBundleTasks(
 	}
 	radarCmdConsumer, err := mqClient.NewPullConsumer(ctx, mq.ConsumerConfig{
 		Stream:        radar_worker.StreamCmdWork,
-		Durable:       "radar-worker-cmd-bundle",
+		Durable:       config.String("RADAR_CMD_DURABLE", "radar-worker-cmd"),
 		FilterSubject: radar_worker.SubjectCmdRadarRescore,
 	})
 	if err != nil {
@@ -197,8 +198,8 @@ func buildBundleTasks(
 	}
 
 	intelPG := &intelPGAdapter{store: pgStore}
-	decPG := &decisionPGAdapter{store: pgStore}
-	radarPG := &radarPGAdapter{store: pgStore}
+	decPG := &adapters.DecisionPGAdapter{Store: pgStore}
+	radarPG := &adapters.RadarPGAdapter{Store: pgStore}
 
 	tasks := []bundleTask{
 		{
@@ -257,7 +258,7 @@ func buildBundleTasks(
 			name: "radar-worker",
 			run: func(wCtx context.Context, l *slog.Logger) error {
 				return radar_worker.Run(wCtx, radar_worker.Config{}, radar_worker.Deps{
-					CHReader:    &radarCHAdapter{client: chClient},
+					CHReader:    &adapters.RadarCHAdapter{Client: chClient},
 					Store:       radarPG,
 					UnitOfWork:  pgStore,
 					Publisher:   mqClient,

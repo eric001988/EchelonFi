@@ -1,5 +1,5 @@
 import { Button, Card, StatusBadge } from "@echelonfi/ui";
-import { Check, FlaskConical, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
+import { Check, FlaskConical, Plus, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
 import { useState } from "react";
 import type {
   ConfirmDialogRequest,
@@ -9,10 +9,34 @@ import type {
 } from "../lib/adminTypes.js";
 import { formatTimestamp, proposalStatusMeta, shortenHash } from "../lib/adminUtils.js";
 
+export interface ReleaseProposalInput {
+  readonly targetService: string;
+  readonly targetVersion: string;
+  readonly gitCommitSha: string;
+  readonly prevCommitSha?: string;
+  readonly title: string;
+  readonly summary?: string;
+}
+
+const RELEASE_TARGET_SERVICES = [
+  "radar-worker",
+  "decision-worker",
+  "backtest-service",
+  "trade-collector",
+  "whale-ingest",
+  "intel-scraper",
+  "copy-engine",
+  "audit-logger",
+  "outbox-relay",
+  "account-vault",
+  "ai-research-service",
+] as const;
+
 export interface ResearchModuleProps {
   readonly experiments: readonly ExperimentRoundView[];
   readonly proposals: readonly ProposalView[];
   readonly onRequestConfirm: (req: ConfirmDialogRequest) => void;
+  readonly onSubmitReleaseProposal?: (params: ReleaseProposalInput) => Promise<void>;
   readonly onApproveProposal: (params: {
     proposalId: string;
     expectedDigest: string;
@@ -35,6 +59,7 @@ export function ResearchModule({
   experiments,
   proposals,
   onRequestConfirm,
+  onSubmitReleaseProposal,
   onApproveProposal,
   onRejectProposal,
   onRollbackProposal,
@@ -43,6 +68,38 @@ export function ResearchModule({
   const [selectedProposalId, setSelectedProposalId] = useState<string>(
     proposals[0]?.proposalId ?? "",
   );
+  const [releaseOpen, setReleaseOpen] = useState(false);
+  const [targetService, setTargetService] = useState<string>("radar-worker");
+  const [targetVersion, setTargetVersion] = useState<string>("");
+  const [gitCommitSha, setGitCommitSha] = useState<string>("");
+  const [prevCommitSha, setPrevCommitSha] = useState<string>("");
+  const [releaseTitle, setReleaseTitle] = useState<string>("");
+  const [releaseSummary, setReleaseSummary] = useState<string>("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleReleaseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSubmitReleaseProposal) return;
+    setSubmitting(true);
+    try {
+      await onSubmitReleaseProposal({
+        targetService,
+        targetVersion,
+        gitCommitSha,
+        prevCommitSha: prevCommitSha || undefined,
+        title: releaseTitle,
+        summary: releaseSummary || undefined,
+      });
+      setReleaseOpen(false);
+      setTargetVersion("");
+      setGitCommitSha("");
+      setPrevCommitSha("");
+      setReleaseTitle("");
+      setReleaseSummary("");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const filtered =
     statusFilter === "all" ? proposals : proposals.filter((p) => p.status === statusFilter);
@@ -188,7 +245,13 @@ export function ResearchModule({
         <Card
           title="提案审批队列"
           action={
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {onSubmitReleaseProposal && (
+                <Button variant="primary" onClick={() => setReleaseOpen((v) => !v)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  提交版本迭代申请
+                </Button>
+              )}
               {PROPOSAL_FILTERS.map((f) => (
                 <button
                   key={f.id}
@@ -264,8 +327,11 @@ export function ResearchModule({
               <div>
                 <h3 className="text-sm font-semibold text-terminal-text">{activeProposal.title}</h3>
                 <p className="mt-1 font-mono text-[11px] text-terminal-muted">
-                  服务：{activeProposal.targetService} · 分支：{activeProposal.gitBranch} · 提交：
-                  {activeProposal.gitCommitSha}
+                  服务：{activeProposal.targetService}
+                  {activeProposal.deployedImageTag
+                    ? ` · 版本：${activeProposal.deployedImageTag}`
+                    : ""}
+                  {" · "}分支：{activeProposal.gitBranch} · 提交：{activeProposal.gitCommitSha}
                 </p>
               </div>
 
@@ -343,6 +409,100 @@ export function ResearchModule({
           )}
         </Card>
       </div>
+
+      {releaseOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={(e) => void handleReleaseSubmit(e)}
+            className="w-full max-w-lg space-y-4 rounded-xl border border-ops-border-strong bg-ops-panel p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-terminal-text">提交微服务版本迭代申请</h3>
+              <button
+                type="button"
+                onClick={() => setReleaseOpen(false)}
+                className="text-xs text-terminal-muted hover:text-terminal-text cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 text-xs">
+              <label className="space-y-1">
+                <span className="text-terminal-muted">目标微服务</span>
+                <select
+                  value={targetService}
+                  onChange={(e) => setTargetService(e.target.value)}
+                  className="w-full rounded border border-ops-border bg-ops-canvas px-2.5 py-2 font-mono text-terminal-text"
+                >
+                  {RELEASE_TARGET_SERVICES.map((svc) => (
+                    <option key={svc} value={svc}>
+                      {svc}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-terminal-muted">目标版本标签</span>
+                <input
+                  required
+                  value={targetVersion}
+                  onChange={(e) => setTargetVersion(e.target.value)}
+                  placeholder="例如：v0.2.1"
+                  className="w-full rounded border border-ops-border bg-ops-canvas px-2.5 py-2 font-mono text-terminal-text"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-terminal-muted">目标 Commit SHA</span>
+                <input
+                  required
+                  minLength={7}
+                  value={gitCommitSha}
+                  onChange={(e) => setGitCommitSha(e.target.value)}
+                  placeholder="至少 7 位提交哈希"
+                  className="w-full rounded border border-ops-border bg-ops-canvas px-2.5 py-2 font-mono text-terminal-text"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-terminal-muted">基线 Commit SHA（可选）</span>
+                <input
+                  value={prevCommitSha}
+                  onChange={(e) => setPrevCommitSha(e.target.value)}
+                  placeholder="用于一键回滚"
+                  className="w-full rounded border border-ops-border bg-ops-canvas px-2.5 py-2 font-mono text-terminal-text"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1 text-xs">
+              <span className="text-terminal-muted">迭代标题</span>
+              <input
+                required
+                value={releaseTitle}
+                onChange={(e) => setReleaseTitle(e.target.value)}
+                placeholder="例如：升级反扛单门禁与决策风险评分模型"
+                className="w-full rounded border border-ops-border bg-ops-canvas px-2.5 py-2 text-terminal-text"
+              />
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="text-terminal-muted">变更摘要（可选）</span>
+              <textarea
+                rows={3}
+                value={releaseSummary}
+                onChange={(e) => setReleaseSummary(e.target.value)}
+                placeholder="说明影响范围、回测结论与回滚策略…"
+                className="w-full rounded border border-ops-border bg-ops-canvas px-2.5 py-2 text-terminal-text"
+              />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-ops-border pt-3">
+              <Button variant="secondary" type="button" onClick={() => setReleaseOpen(false)}>
+                取消
+              </Button>
+              <Button variant="primary" type="submit" disabled={submitting}>
+                {submitting ? "提交中…" : "提交至待审批队列"}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

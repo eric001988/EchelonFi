@@ -73,12 +73,15 @@ ORDER BY created_at ASC;
 INSERT INTO research.proposals (
     round_id, target_service, proposal_type, title, status,
     target_artifact_digest, baseline_artifact_digest, git_branch,
-    pr_url, pr_number, report_markdown, diff_summary, metrics_comparison
+    pr_url, pr_number, git_commit_sha, prev_commit_sha, deployed_image_tag,
+    report_markdown, diff_summary, metrics_comparison
 )
 VALUES (
     $1, $2, $3, $4, 'pending_review',
     $5, sqlc.narg('baseline_artifact_digest'), $6,
-    sqlc.narg('pr_url'), sqlc.narg('pr_number'), $7, $8, $9
+    sqlc.narg('pr_url'), sqlc.narg('pr_number'),
+    sqlc.narg('git_commit_sha'), sqlc.narg('prev_commit_sha'), sqlc.narg('deployed_image_tag'),
+    $7, $8, $9
 )
 RETURNING *;
 

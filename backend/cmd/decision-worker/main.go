@@ -9,10 +9,16 @@ import (
 	"sync"
 	"time"
 
+	"echelonfi/internal/model/ch"
+	"echelonfi/internal/model/mq"
+	"echelonfi/internal/model/pg"
+	"echelonfi/internal/model/valkey"
+	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/internal/workers/adapters"
 	"echelonfi/internal/workers/decision_worker"
 )
 
@@ -29,19 +35,87 @@ func main() {
 		os.Exit(1)
 	}
 
-	logger := logging.NewLogger(service, cfg.LogLevel)
+	info := buildinfo.Snapshot(service)
+	logger := logging.NewLogger(service, cfg.LogLevel).With(
+		slog.String("version", info.Version),
+		slog.String("git_sha", info.GitSHA),
+	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
 	workerMetrics := decision_worker.NewMetrics(reg)
+
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
+	pgStore, err := pg.Open(initCtx, pg.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect postgres failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pgStore.Close()
+
+	chClient, err := ch.Open(initCtx, ch.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect clickhouse failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer func() {
+		if cErr := chClient.Close(); cErr != nil {
+			logger.Warn("close clickhouse client failed", slog.String("error", cErr.Error()))
+		}
+	}()
+
+	vkClient, err := valkey.Open(initCtx, valkey.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect valkey failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer vkClient.Close()
+
+	mqClient, err := mq.Open(initCtx, mq.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect nats jetstream failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer mqClient.Close()
+
+	if err = mqClient.EnsureStreams(initCtx); err != nil {
+		cancelInit()
+		logger.Error("ensure jetstream streams failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	// 共享 Durable 消费者组：双版本并行热切换时由 JetStream 自动均衡分配，旧进程 SIGTERM 后停拉排空。
+	cmdConsumer, err := mqClient.NewPullConsumer(initCtx, mq.ConsumerConfig{
+		Stream:        decision_worker.StreamCmdWork,
+		Durable:       config.String("DECISION_CMD_DURABLE", decision_worker.DurableDecisionConsumer),
+		FilterSubject: decision_worker.SubjectDecisionEvaluate,
+	})
+	cancelInit()
+	if err != nil {
+		logger.Error("create decision cmd consumer failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	decPG := &adapters.DecisionPGAdapter{Store: pgStore}
+	deps := decision_worker.Deps{
+		Consumer:     cmdConsumer,
+		Skills:       decPG,
+		Cache:        decPG,
+		Quota:        vkClient,
+		Features:     decision_worker.NewCHFeatureReader(chClient),
+		DecisionLogs: decision_worker.NewCHDecisionLogWriter(chClient),
+		Outbox:       decPG,
+		UoW:          pgStore,
+		Metrics:      workerMetrics,
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
 
 	var wg sync.WaitGroup
-	deps := decision_worker.Deps{
-		Metrics: workerMetrics,
-	}
-
 	runErr := lifecycle.Run(lifecycle.Options{
 		Service:      service,
 		Addr:         cfg.Addr,

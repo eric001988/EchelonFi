@@ -283,6 +283,7 @@ export async function fetchAdminSnapshot(accessToken?: string): Promise<Snapshot
             buildSha: String(s.buildSha ?? "—"),
             configDigest: String(s.configDigest ?? "—"),
             startedAtMs: parseNumber(s.startedAtMs),
+            version: s.version ? String(s.version) : undefined,
           }))
         : [...fallback.services];
 
@@ -626,6 +627,32 @@ export const adminMutations = {
         contentMarkdown: skill.contentMarkdown,
         activate: true,
         reason,
+      },
+      accessToken,
+    ),
+
+  submitReleaseProposal: (
+    params: {
+      targetService: string;
+      targetVersion: string;
+      gitCommitSha: string;
+      prevCommitSha?: string;
+      title: string;
+      summary?: string;
+      proposalType?: string;
+    },
+    accessToken?: string,
+  ) =>
+    callConnectJson<{ proposal?: RawRecord }>(
+      ADMIN_OPS_ROUTES.submitReleaseProposal,
+      {
+        targetService: params.targetService,
+        targetVersion: params.targetVersion.trim(),
+        gitCommitSha: params.gitCommitSha.trim(),
+        prevCommitSha: params.prevCommitSha?.trim() ?? "",
+        title: params.title.trim(),
+        summary: params.summary?.trim() ?? "",
+        proposalType: params.proposalType ?? "service_release",
       },
       accessToken,
     ),

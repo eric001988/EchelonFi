@@ -45,6 +45,9 @@ const (
 	// OpsAdminServiceListProposalsProcedure is the fully-qualified name of the OpsAdminService's
 	// ListProposals RPC.
 	OpsAdminServiceListProposalsProcedure = "/echelon.admin.OpsAdminService/ListProposals"
+	// OpsAdminServiceSubmitReleaseProposalProcedure is the fully-qualified name of the
+	// OpsAdminService's SubmitReleaseProposal RPC.
+	OpsAdminServiceSubmitReleaseProposalProcedure = "/echelon.admin.OpsAdminService/SubmitReleaseProposal"
 	// OpsAdminServiceApproveProposalProcedure is the fully-qualified name of the OpsAdminService's
 	// ApproveProposal RPC.
 	OpsAdminServiceApproveProposalProcedure = "/echelon.admin.OpsAdminService/ApproveProposal"
@@ -105,6 +108,8 @@ type OpsAdminServiceClient interface {
 	TriggerResearchRound(context.Context, *connect.Request[admin.TriggerResearchRoundRequest]) (*connect.Response[admin.TriggerResearchRoundResponse], error)
 	// 分页查询变更提案列表。
 	ListProposals(context.Context, *connect.Request[admin.ListProposalsRequest]) (*connect.Response[admin.ListProposalsResponse], error)
+	// 提交微服务版本迭代申请并进入待审批队列。
+	SubmitReleaseProposal(context.Context, *connect.Request[admin.SubmitReleaseProposalRequest]) (*connect.Response[admin.SubmitReleaseProposalResponse], error)
 	// 审批模型或策略变更提案。
 	ApproveProposal(context.Context, *connect.Request[admin.ApproveProposalRequest]) (*connect.Response[admin.ApproveProposalResponse], error)
 	// 驳回研究或策略变更提案。
@@ -172,6 +177,12 @@ func NewOpsAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			httpClient,
 			baseURL+OpsAdminServiceListProposalsProcedure,
 			connect.WithSchema(opsAdminServiceMethods.ByName("ListProposals")),
+			connect.WithClientOptions(opts...),
+		),
+		submitReleaseProposal: connect.NewClient[admin.SubmitReleaseProposalRequest, admin.SubmitReleaseProposalResponse](
+			httpClient,
+			baseURL+OpsAdminServiceSubmitReleaseProposalProcedure,
+			connect.WithSchema(opsAdminServiceMethods.ByName("SubmitReleaseProposal")),
 			connect.WithClientOptions(opts...),
 		),
 		approveProposal: connect.NewClient[admin.ApproveProposalRequest, admin.ApproveProposalResponse](
@@ -275,26 +286,27 @@ func NewOpsAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 
 // opsAdminServiceClient implements OpsAdminServiceClient.
 type opsAdminServiceClient struct {
-	listExperimentRounds *connect.Client[admin.ListExperimentRoundsRequest, admin.ListExperimentRoundsResponse]
-	getExperimentRound   *connect.Client[admin.GetExperimentRoundRequest, admin.GetExperimentRoundResponse]
-	triggerResearchRound *connect.Client[admin.TriggerResearchRoundRequest, admin.TriggerResearchRoundResponse]
-	listProposals        *connect.Client[admin.ListProposalsRequest, admin.ListProposalsResponse]
-	approveProposal      *connect.Client[admin.ApproveProposalRequest, admin.ApproveProposalResponse]
-	rejectProposal       *connect.Client[admin.RejectProposalRequest, admin.RejectProposalResponse]
-	rollbackModel        *connect.Client[admin.RollbackModelRequest, admin.RollbackModelResponse]
-	listDeadLetters      *connect.Client[admin.ListDeadLettersRequest, admin.ListDeadLettersResponse]
-	replayDeadLetter     *connect.Client[admin.ReplayDeadLetterRequest, admin.ReplayDeadLetterResponse]
-	getDataCoverage      *connect.Client[admin.GetDataCoverageRequest, admin.GetDataCoverageResponse]
-	getSyncStatus        *connect.Client[admin.GetSyncStatusRequest, admin.GetSyncStatusResponse]
-	listAsyncTasks       *connect.Client[admin.ListAsyncTasksRequest, admin.ListAsyncTasksResponse]
-	cancelAsyncTask      *connect.Client[admin.CancelAsyncTaskRequest, admin.CancelAsyncTaskResponse]
-	listRuntimeConfigs   *connect.Client[admin.ListRuntimeConfigsRequest, admin.ListRuntimeConfigsResponse]
-	updateRuntimeConfig  *connect.Client[admin.UpdateRuntimeConfigRequest, admin.UpdateRuntimeConfigResponse]
-	listAlertEvents      *connect.Client[admin.ListAlertEventsRequest, admin.ListAlertEventsResponse]
-	ackAlertEvent        *connect.Client[admin.AckAlertEventRequest, admin.AckAlertEventResponse]
-	forceRotateAgent     *connect.Client[admin.ForceRotateAgentRequest, admin.ForceRotateAgentResponse]
-	getSystemStatus      *connect.Client[admin.GetSystemStatusRequest, admin.GetSystemStatusResponse]
-	watchJobLogs         *connect.Client[admin.WatchJobLogsRequest, admin.WatchJobLogsResponse]
+	listExperimentRounds  *connect.Client[admin.ListExperimentRoundsRequest, admin.ListExperimentRoundsResponse]
+	getExperimentRound    *connect.Client[admin.GetExperimentRoundRequest, admin.GetExperimentRoundResponse]
+	triggerResearchRound  *connect.Client[admin.TriggerResearchRoundRequest, admin.TriggerResearchRoundResponse]
+	listProposals         *connect.Client[admin.ListProposalsRequest, admin.ListProposalsResponse]
+	submitReleaseProposal *connect.Client[admin.SubmitReleaseProposalRequest, admin.SubmitReleaseProposalResponse]
+	approveProposal       *connect.Client[admin.ApproveProposalRequest, admin.ApproveProposalResponse]
+	rejectProposal        *connect.Client[admin.RejectProposalRequest, admin.RejectProposalResponse]
+	rollbackModel         *connect.Client[admin.RollbackModelRequest, admin.RollbackModelResponse]
+	listDeadLetters       *connect.Client[admin.ListDeadLettersRequest, admin.ListDeadLettersResponse]
+	replayDeadLetter      *connect.Client[admin.ReplayDeadLetterRequest, admin.ReplayDeadLetterResponse]
+	getDataCoverage       *connect.Client[admin.GetDataCoverageRequest, admin.GetDataCoverageResponse]
+	getSyncStatus         *connect.Client[admin.GetSyncStatusRequest, admin.GetSyncStatusResponse]
+	listAsyncTasks        *connect.Client[admin.ListAsyncTasksRequest, admin.ListAsyncTasksResponse]
+	cancelAsyncTask       *connect.Client[admin.CancelAsyncTaskRequest, admin.CancelAsyncTaskResponse]
+	listRuntimeConfigs    *connect.Client[admin.ListRuntimeConfigsRequest, admin.ListRuntimeConfigsResponse]
+	updateRuntimeConfig   *connect.Client[admin.UpdateRuntimeConfigRequest, admin.UpdateRuntimeConfigResponse]
+	listAlertEvents       *connect.Client[admin.ListAlertEventsRequest, admin.ListAlertEventsResponse]
+	ackAlertEvent         *connect.Client[admin.AckAlertEventRequest, admin.AckAlertEventResponse]
+	forceRotateAgent      *connect.Client[admin.ForceRotateAgentRequest, admin.ForceRotateAgentResponse]
+	getSystemStatus       *connect.Client[admin.GetSystemStatusRequest, admin.GetSystemStatusResponse]
+	watchJobLogs          *connect.Client[admin.WatchJobLogsRequest, admin.WatchJobLogsResponse]
 }
 
 // ListExperimentRounds calls echelon.admin.OpsAdminService.ListExperimentRounds.
@@ -315,6 +327,11 @@ func (c *opsAdminServiceClient) TriggerResearchRound(ctx context.Context, req *c
 // ListProposals calls echelon.admin.OpsAdminService.ListProposals.
 func (c *opsAdminServiceClient) ListProposals(ctx context.Context, req *connect.Request[admin.ListProposalsRequest]) (*connect.Response[admin.ListProposalsResponse], error) {
 	return c.listProposals.CallUnary(ctx, req)
+}
+
+// SubmitReleaseProposal calls echelon.admin.OpsAdminService.SubmitReleaseProposal.
+func (c *opsAdminServiceClient) SubmitReleaseProposal(ctx context.Context, req *connect.Request[admin.SubmitReleaseProposalRequest]) (*connect.Response[admin.SubmitReleaseProposalResponse], error) {
+	return c.submitReleaseProposal.CallUnary(ctx, req)
 }
 
 // ApproveProposal calls echelon.admin.OpsAdminService.ApproveProposal.
@@ -407,6 +424,8 @@ type OpsAdminServiceHandler interface {
 	TriggerResearchRound(context.Context, *connect.Request[admin.TriggerResearchRoundRequest]) (*connect.Response[admin.TriggerResearchRoundResponse], error)
 	// 分页查询变更提案列表。
 	ListProposals(context.Context, *connect.Request[admin.ListProposalsRequest]) (*connect.Response[admin.ListProposalsResponse], error)
+	// 提交微服务版本迭代申请并进入待审批队列。
+	SubmitReleaseProposal(context.Context, *connect.Request[admin.SubmitReleaseProposalRequest]) (*connect.Response[admin.SubmitReleaseProposalResponse], error)
 	// 审批模型或策略变更提案。
 	ApproveProposal(context.Context, *connect.Request[admin.ApproveProposalRequest]) (*connect.Response[admin.ApproveProposalResponse], error)
 	// 驳回研究或策略变更提案。
@@ -470,6 +489,12 @@ func NewOpsAdminServiceHandler(svc OpsAdminServiceHandler, opts ...connect.Handl
 		OpsAdminServiceListProposalsProcedure,
 		svc.ListProposals,
 		connect.WithSchema(opsAdminServiceMethods.ByName("ListProposals")),
+		connect.WithHandlerOptions(opts...),
+	)
+	opsAdminServiceSubmitReleaseProposalHandler := connect.NewUnaryHandler(
+		OpsAdminServiceSubmitReleaseProposalProcedure,
+		svc.SubmitReleaseProposal,
+		connect.WithSchema(opsAdminServiceMethods.ByName("SubmitReleaseProposal")),
 		connect.WithHandlerOptions(opts...),
 	)
 	opsAdminServiceApproveProposalHandler := connect.NewUnaryHandler(
@@ -578,6 +603,8 @@ func NewOpsAdminServiceHandler(svc OpsAdminServiceHandler, opts ...connect.Handl
 			opsAdminServiceTriggerResearchRoundHandler.ServeHTTP(w, r)
 		case OpsAdminServiceListProposalsProcedure:
 			opsAdminServiceListProposalsHandler.ServeHTTP(w, r)
+		case OpsAdminServiceSubmitReleaseProposalProcedure:
+			opsAdminServiceSubmitReleaseProposalHandler.ServeHTTP(w, r)
 		case OpsAdminServiceApproveProposalProcedure:
 			opsAdminServiceApproveProposalHandler.ServeHTTP(w, r)
 		case OpsAdminServiceRejectProposalProcedure:
@@ -633,6 +660,10 @@ func (UnimplementedOpsAdminServiceHandler) TriggerResearchRound(context.Context,
 
 func (UnimplementedOpsAdminServiceHandler) ListProposals(context.Context, *connect.Request[admin.ListProposalsRequest]) (*connect.Response[admin.ListProposalsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.ListProposals is not implemented"))
+}
+
+func (UnimplementedOpsAdminServiceHandler) SubmitReleaseProposal(context.Context, *connect.Request[admin.SubmitReleaseProposalRequest]) (*connect.Response[admin.SubmitReleaseProposalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.SubmitReleaseProposal is not implemented"))
 }
 
 func (UnimplementedOpsAdminServiceHandler) ApproveProposal(context.Context, *connect.Request[admin.ApproveProposalRequest]) (*connect.Response[admin.ApproveProposalResponse], error) {

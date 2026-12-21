@@ -260,6 +260,26 @@ export function AdminConsole({
     showToast(session ? "ok" : "warn", `已切换活跃 Prompt Skill：${skill.title}`);
   };
 
+  const handleSubmitReleaseProposal = async (params: {
+    targetService: string;
+    targetVersion: string;
+    gitCommitSha: string;
+    prevCommitSha?: string;
+    title: string;
+    summary?: string;
+  }) => {
+    if (session) {
+      await adminMutations.submitReleaseProposal(params, session.accessToken);
+      showToast("ok", `已提交 ${params.targetService} ${params.targetVersion} 迭代申请`);
+      void refreshAll(session);
+    } else {
+      showToast(
+        "warn",
+        `演练模式：已模拟提交 ${params.targetService} ${params.targetVersion} 迭代申请`,
+      );
+    }
+  };
+
   const handleApproveProposal = async (params: {
     proposalId: string;
     expectedDigest: string;
@@ -570,6 +590,7 @@ export function AdminConsole({
               experiments={snapshot.experiments}
               proposals={snapshot.proposals}
               onRequestConfirm={setConfirmReq}
+              onSubmitReleaseProposal={handleSubmitReleaseProposal}
               onApproveProposal={handleApproveProposal}
               onRejectProposal={handleRejectProposal}
               onRollbackProposal={handleRollbackProposal}

@@ -30,6 +30,7 @@ message ServiceStatusItem {
   string build_sha = 4;
   string config_digest = 5;
   int64 started_at_ms = 6;
+  string version = 7;
 }
 
 // ClickHouse 表存储状态元数据（基于 system.parts，零 FINAL）。
@@ -270,6 +271,23 @@ message RejectProposalResponse {
   string status = 2;
 }
 
+// 提交微服务版本迭代申请请求。
+message SubmitReleaseProposalRequest {
+  string target_service = 1 [(buf.validate.field).string.min_len = 1];
+  string target_version = 2 [(buf.validate.field).string.min_len = 1];
+  string git_commit_sha = 3 [(buf.validate.field).string.min_len = 7];
+  string prev_commit_sha = 4;
+  string title = 5 [(buf.validate.field).string.min_len = 1];
+  string summary = 6;
+  string proposal_type = 7;
+  string git_branch = 8;
+}
+
+// 提交微服务版本迭代申请响应。
+message SubmitReleaseProposalResponse {
+  ProposalItem proposal = 1;
+}
+
 // 回滚已发布模型或规则集请求。
 message RollbackModelRequest {
   string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
@@ -478,6 +496,8 @@ service OpsAdminService {
   rpc TriggerResearchRound(TriggerResearchRoundRequest) returns (TriggerResearchRoundResponse);
   // 分页查询变更提案列表。
   rpc ListProposals(ListProposalsRequest) returns (ListProposalsResponse);
+  // 提交微服务版本迭代申请并进入待审批队列。
+  rpc SubmitReleaseProposal(SubmitReleaseProposalRequest) returns (SubmitReleaseProposalResponse);
   // 审批模型或策略变更提案。
   rpc ApproveProposal(ApproveProposalRequest) returns (ApproveProposalResponse);
   // 驳回研究或策略变更提案。

@@ -27,6 +27,7 @@ export interface ServiceStatusView {
   readonly buildSha: string;
   readonly configDigest: string;
   readonly startedAtMs: number;
+  readonly version?: string;
 }
 
 export interface DiskWatermarkView {

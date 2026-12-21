@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -456,8 +459,8 @@ func (h *opsAdminHandler) ListProposals(ctx context.Context, req *connect.Reques
 			BaselineArtifactDigest: r.BaselineArtifactDigest,
 			GitBranch:              r.GitBranch,
 			PrUrl:                  r.PrURL,
-			GitCommitSha:           r.GitCommitSha,
-			PrevCommitSha:          r.PrevCommitSha,
+			GitCommitSha:           strings.TrimSpace(r.GitCommitSha),
+			PrevCommitSha:          strings.TrimSpace(r.PrevCommitSha),
 			DeployedImageTag:       r.DeployedImageTag,
 			DiffSummaryJson:        string(r.DiffSummary),
 			MetricsComparisonJson:  string(r.MetricsComparison),
@@ -470,6 +473,130 @@ func (h *opsAdminHandler) ListProposals(ctx context.Context, req *connect.Reques
 	return connect.NewResponse(&admin.ListProposalsResponse{
 		Proposals:  items,
 		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+	}), nil
+}
+
+var allowedReleaseServices = map[string]struct{}{
+	"audit-logger":        {},
+	"copy-engine":         {},
+	"decision-worker":     {},
+	"intel-scraper":       {},
+	"outbox-relay":        {},
+	"radar-worker":        {},
+	"trade-collector":     {},
+	"whale-ingest":        {},
+	"account-vault":       {},
+	"ai-research-service": {},
+	"backtest-service":    {},
+}
+
+func (h *opsAdminHandler) SubmitReleaseProposal(ctx context.Context, req *connect.Request[admin.SubmitReleaseProposalRequest]) (*connect.Response[admin.SubmitReleaseProposalResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	targetService := strings.TrimSpace(req.Msg.GetTargetService())
+	if _, ok := allowedReleaseServices[targetService]; !ok {
+		return nil, NewConnectError(connect.CodeInvalidArgument, "invalid_target_service", "unsupported target_service: "+targetService, false, RequestIDFromContext(ctx))
+	}
+	targetVersion := strings.TrimSpace(req.Msg.GetTargetVersion())
+	gitCommit := strings.ToLower(strings.TrimSpace(req.Msg.GetGitCommitSha()))
+	prevCommit := strings.ToLower(strings.TrimSpace(req.Msg.GetPrevCommitSha()))
+	title := strings.TrimSpace(req.Msg.GetTitle())
+	summary := strings.TrimSpace(req.Msg.GetSummary())
+	if targetVersion == "" || len(gitCommit) < 7 || title == "" {
+		return nil, NewConnectError(connect.CodeInvalidArgument, "invalid_release_proposal", "target_version, git_commit_sha (>=7 chars) and title are required", false, RequestIDFromContext(ctx))
+	}
+	proposalType := strings.TrimSpace(req.Msg.GetProposalType())
+	if proposalType == "" {
+		proposalType = "service_release"
+	}
+	claims, _ := ClaimsFromContext(ctx)
+	actor := claims.SubjectID
+	if actor == "" {
+		actor = "admin"
+	}
+	digest := sha256Hex([]byte(fmt.Sprintf("%s|%s|%s|%s|%s", targetService, targetVersion, gitCommit, title, summary)))
+	baselineDigest := ""
+	if prevCommit != "" {
+		baselineDigest = sha256Hex([]byte(fmt.Sprintf("%s|%s", targetService, prevCommit)))
+	}
+	branch := strings.TrimSpace(req.Msg.GetGitBranch())
+	if branch == "" {
+		branch = fmt.Sprintf("release-%s-%s-%s", targetService, targetVersion, digest[:8])
+	}
+	diffJSON, err := json.Marshal(map[string]string{
+		"target_service": targetService,
+		"target_version": targetVersion,
+		"git_commit_sha": gitCommit,
+		"prev_commit":    prevCommit,
+		"summary":        summary,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	var created pg.ResearchProposal
+	if err := h.gw.deps.PG.RunInTx(ctx, func(txCtx context.Context) error {
+		round, rErr := h.gw.deps.PG.InsertExperimentRound(txCtx, pg.InsertExperimentRoundParams{
+			RoundCode:      "REL-" + digest[:16],
+			ExperimentType: "end_to_end_replay",
+			DatasetSplit:   "validation",
+			WindowStartMs:  nowMs - 60_000,
+			WindowEndMs:    nowMs,
+			GitCommitSha:   gitCommit,
+			Hypothesis:     fmt.Sprintf("%s 发布至 %s：%s", targetService, targetVersion, title),
+		})
+		if rErr != nil {
+			return fmt.Errorf("create release round: %w", rErr)
+		}
+		var pErr error
+		created, pErr = h.gw.deps.PG.InsertProposal(txCtx, pg.InsertProposalParams{
+			RoundID:                round.ID,
+			TargetService:          targetService,
+			ProposalType:           proposalType,
+			Title:                  title,
+			TargetArtifactDigest:   digest,
+			BaselineArtifactDigest: baselineDigest,
+			GitBranch:              branch,
+			GitCommitSha:           gitCommit,
+			PrevCommitSha:          prevCommit,
+			DeployedImageTag:       targetVersion,
+			ReportMarkdown:         fmt.Sprintf("# %s\n\n目标服务：`%s`\n目标版本：`%s`\n提交：`%s`\n基线：`%s`\n\n%s\n", title, targetService, targetVersion, gitCommit, prevCommit, summary),
+			DiffSummary:            diffJSON,
+			MetricsComparison:      []byte("{}"),
+		})
+		if pErr != nil {
+			return fmt.Errorf("insert release proposal: %w", pErr)
+		}
+		if _, eErr := h.gw.deps.PG.InsertProposalEvent(txCtx, created.ID, "", "pending_review", actor, diffJSON); eErr != nil {
+			return fmt.Errorf("insert release proposal event: %w", eErr)
+		}
+		return nil
+	}); err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.SubmitReleaseProposalResponse{
+		Proposal: &admin.ProposalItem{
+			ProposalId:             created.ID,
+			RoundId:                created.RoundID,
+			TargetService:          created.TargetService,
+			ProposalType:           created.ProposalType,
+			Title:                  created.Title,
+			Status:                 created.Status,
+			TargetArtifactDigest:   created.TargetArtifactDigest,
+			BaselineArtifactDigest: created.BaselineArtifactDigest,
+			GitBranch:              created.GitBranch,
+			PrUrl:                  created.PrURL,
+			GitCommitSha:           strings.TrimSpace(created.GitCommitSha),
+			PrevCommitSha:          strings.TrimSpace(created.PrevCommitSha),
+			DeployedImageTag:       created.DeployedImageTag,
+			DiffSummaryJson:        string(created.DiffSummary),
+			MetricsComparisonJson:  string(created.MetricsComparison),
+			ReviewedBy:             created.ReviewedBy,
+			ReviewComment:          created.ReviewComment,
+			CreatedAtMs:            created.CreatedAt.UTC().UnixMilli(),
+			UpdatedAtMs:            created.UpdatedAt.UTC().UnixMilli(),
+		},
 	}), nil
 }
 
@@ -858,6 +985,82 @@ func (h *opsAdminHandler) ForceRotateAgent(ctx context.Context, req *connect.Req
 	}), nil
 }
 
+const defaultServiceSlotsFile = "/Users/qwusr/.codex/process-records/echelonfi-service-slots.json"
+
+type serviceSlotEntry struct {
+	Service    string `json:"service"`
+	Slot       string `json:"slot"`
+	PID        int    `json:"pid"`
+	Port       int    `json:"port"`
+	Version    string `json:"version"`
+	GitSHA     string `json:"git_sha"`
+	HealthURL  string `json:"health_url"`
+	StartedAt  int64  `json:"started_at_ms"`
+}
+
+type probeHealthResp struct {
+	Service string `json:"service"`
+	Version string `json:"version"`
+	GitSHA  string `json:"git_sha"`
+	State   string `json:"state"`
+}
+
+func probeRegisteredServiceSlots(ctx context.Context) []*admin.ServiceStatusItem {
+	path := strings.TrimSpace(os.Getenv("SERVICE_SLOTS_FILE"))
+	if path == "" {
+		path = defaultServiceSlotsFile
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var slots map[string]serviceSlotEntry
+	if err := json.Unmarshal(raw, &slots); err != nil {
+		return nil
+	}
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	out := make([]*admin.ServiceStatusItem, 0, len(slots))
+	for svc, entry := range slots {
+		item := &admin.ServiceStatusItem{
+			ServiceName: svc,
+			InstanceId:  fmt.Sprintf("%s-%s-%d", svc, entry.Slot, entry.Port),
+			Status:      admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_UNAVAILABLE,
+			BuildSha:    entry.GitSHA,
+			Version:     entry.Version,
+			StartedAtMs: entry.StartedAt,
+		}
+		if entry.HealthURL != "" {
+			req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, entry.HealthURL, nil)
+			if rErr == nil {
+				if resp, dErr := client.Do(req); dErr == nil {
+					var payload probeHealthResp
+					if json.NewDecoder(resp.Body).Decode(&payload) == nil {
+						if payload.Version != "" {
+							item.Version = payload.Version
+						}
+						if payload.GitSHA != "" {
+							item.BuildSha = payload.GitSHA
+						}
+						switch payload.State {
+						case "running", "ready":
+							item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
+						case "draining":
+							item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_DRAINING
+						default:
+							if resp.StatusCode == http.StatusOK {
+								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
+							}
+						}
+					}
+					_ = resp.Body.Close()
+				}
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 func (h *opsAdminHandler) GetSystemStatus(ctx context.Context, _ *connect.Request[admin.GetSystemStatusRequest]) (*connect.Response[admin.GetSystemStatusResponse], error) {
 	nowMs := time.Now().UTC().UnixMilli()
 	info := buildinfo.Snapshot("gateway")
@@ -866,6 +1069,7 @@ func (h *opsAdminHandler) GetSystemStatus(ctx context.Context, _ *connect.Reques
 			ServiceName: "gateway",
 			Status:      admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY,
 			BuildSha:    info.GitSHA,
+			Version:     info.Version,
 		},
 	}
 	if h.gw.deps.PG != nil {
@@ -893,6 +1097,7 @@ func (h *opsAdminHandler) GetSystemStatus(ctx context.Context, _ *connect.Reques
 			})
 		}
 	}
+	services = append(services, probeRegisteredServiceSlots(ctx)...)
 	diskItems := make([]*admin.DiskWatermarkItem, 0)
 	if h.gw.deps.CH != nil {
 		if disks, err := h.gw.deps.CH.GetDiskWatermarks(ctx); err == nil {

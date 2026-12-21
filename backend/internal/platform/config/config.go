@@ -18,7 +18,7 @@ const (
 	DefaultAccountVaultPort      = 4202
 	DefaultRadarWorkerPort       = 4203
 	DefaultIntelScraperPort      = 4204
-	DefaultDecisionWorkerPort    = 4205
+	DefaultDecisionWorkerPort    = 4212
 	DefaultCopyEnginePort        = 4206
 	DefaultBacktestServicePort   = 4207
 	DefaultResearchBundlePort    = 4207

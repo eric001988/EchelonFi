@@ -131,6 +131,12 @@ export function OverviewModule({
                   <dt className="text-terminal-muted">实例</dt>
                   <dd className="text-terminal-text truncate">{svc.instanceId}</dd>
                 </div>
+                {svc.version && (
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-terminal-muted">版本</dt>
+                    <dd className="text-ops-ok font-semibold">{svc.version}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <dt className="text-terminal-muted">Build SHA</dt>
                   <dd className="text-ops-teal">{shortenHash(svc.buildSha, 7, 4)}</dd>

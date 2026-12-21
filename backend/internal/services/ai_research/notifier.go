@@ -26,6 +26,8 @@ type ReleaseTriggerPayload struct {
 	TargetArtifactDigest string `json:"target_artifact_digest"`
 	GitBranch            string `json:"git_branch"`
 	TargetCommitSHA      string `json:"target_commit_sha,omitempty"`
+	PrevCommitSHA        string `json:"prev_commit_sha,omitempty"`
+	DeployedImageTag     string `json:"deployed_image_tag,omitempty"`
 	Actor                string `json:"actor"`
 	Reason               string `json:"reason,omitempty"`
 	TriggeredAtMs        int64  `json:"triggered_at_ms"`

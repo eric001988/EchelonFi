@@ -383,12 +383,15 @@ const insertProposal = `-- name: InsertProposal :one
 INSERT INTO research.proposals (
     round_id, target_service, proposal_type, title, status,
     target_artifact_digest, baseline_artifact_digest, git_branch,
-    pr_url, pr_number, report_markdown, diff_summary, metrics_comparison
+    pr_url, pr_number, git_commit_sha, prev_commit_sha, deployed_image_tag,
+    report_markdown, diff_summary, metrics_comparison
 )
 VALUES (
     $1, $2, $3, $4, 'pending_review',
     $5, $10, $6,
-    $11, $12, $7, $8, $9
+    $11, $12,
+    $13, $14, $15,
+    $7, $8, $9
 )
 RETURNING id, round_id, target_service, proposal_type, title, status, target_artifact_digest, baseline_artifact_digest, git_branch, pr_url, pr_number, git_commit_sha, prev_commit_sha, deployed_image_tag, report_markdown, diff_summary, metrics_comparison, reviewed_by, review_comment, reviewed_at, deployed_at, rolled_back_at, rollback_reason, created_at, updated_at
 `
@@ -406,6 +409,9 @@ type InsertProposalParams struct {
 	BaselineArtifactDigest pgtype.Text `json:"baseline_artifact_digest"`
 	PrUrl                  pgtype.Text `json:"pr_url"`
 	PrNumber               pgtype.Int4 `json:"pr_number"`
+	GitCommitSha           pgtype.Text `json:"git_commit_sha"`
+	PrevCommitSha          pgtype.Text `json:"prev_commit_sha"`
+	DeployedImageTag       pgtype.Text `json:"deployed_image_tag"`
 }
 
 func (q *Queries) InsertProposal(ctx context.Context, arg InsertProposalParams) (ResearchProposal, error) {
@@ -422,6 +428,9 @@ func (q *Queries) InsertProposal(ctx context.Context, arg InsertProposalParams) 
 		arg.BaselineArtifactDigest,
 		arg.PrUrl,
 		arg.PrNumber,
+		arg.GitCommitSha,
+		arg.PrevCommitSha,
+		arg.DeployedImageTag,
 	)
 	var i ResearchProposal
 	err := row.Scan(

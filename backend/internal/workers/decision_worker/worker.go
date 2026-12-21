@@ -15,6 +15,7 @@ import (
 	"echelonfi/internal/model"
 	"echelonfi/internal/model/envelope"
 	"echelonfi/internal/model/mq"
+	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/pkg/copymath"
 	"github.com/google/uuid"
 )
@@ -86,6 +87,7 @@ func Run(ctx context.Context, cfg Config, deps Deps, logger *slog.Logger) error 
 
 	logger.Info("worker started",
 		slog.String("worker", WorkerName),
+		slog.String("version", buildinfo.Version),
 		slog.String("model", worker.cfg.ModelName),
 		slog.Bool("gemini_key_configured", worker.cfg.GeminiAPIKey.Len() > 0),
 	)
@@ -105,7 +107,10 @@ func Run(ctx context.Context, cfg Config, deps Deps, logger *slog.Logger) error 
 			slog.String("worker", WorkerName),
 		)
 		<-ctx.Done()
-		logger.Info("worker drained", slog.String("worker", WorkerName))
+		logger.Info("worker drained",
+			slog.String("worker", WorkerName),
+			slog.String("version", buildinfo.Version),
+		)
 		return nil
 	}
 
@@ -154,7 +159,10 @@ func (w *Worker) Drain(ctx context.Context) error {
 			return fmt.Errorf("config consumer drain: %w", err)
 		}
 	}
-	w.logger.Info("worker drained", slog.String("worker", WorkerName))
+	w.logger.Info("worker drained",
+		slog.String("worker", WorkerName),
+		slog.String("version", buildinfo.Version),
+	)
 	return nil
 }
 

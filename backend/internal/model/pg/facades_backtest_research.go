@@ -247,6 +247,9 @@ type InsertProposalParams struct {
 	GitBranch              string
 	PrURL                  string
 	PrNumber               *int32
+	GitCommitSha           string
+	PrevCommitSha          string
+	DeployedImageTag       string
 	ReportMarkdown         string
 	DiffSummary            []byte
 	MetricsComparison      []byte
@@ -614,6 +617,9 @@ func (s *Store) InsertProposal(ctx context.Context, arg InsertProposalParams) (R
 		BaselineArtifactDigest: OptionalText(arg.BaselineArtifactDigest),
 		PrUrl:                  OptionalText(arg.PrURL),
 		PrNumber:               int4FromPtr(arg.PrNumber),
+		GitCommitSha:           OptionalText(arg.GitCommitSha),
+		PrevCommitSha:          OptionalText(arg.PrevCommitSha),
+		DeployedImageTag:       OptionalText(arg.DeployedImageTag),
 	})
 	if err != nil {
 		return ResearchProposal{}, fmt.Errorf("insert proposal: %w", err)

@@ -4,6 +4,7 @@ import type { MarketSnapshotDto, NetworkMode } from '@echelonfi/contracts';
 import { createHlClients, HlInfoReader } from '@echelonfi/hl-sdk';
 import { AppError } from '@echelonfi/service-kit';
 import type { IntelConfig } from './config.js';
+import type { MediaIntelCollector } from './media-collector.js';
 
 interface ClickHouseSnapshotRow {
   coin: string;
@@ -112,12 +113,19 @@ export class IntelCollector {
   private readonly clickhouse: ClickHouseClient;
   private readonly redis: Redis;
   private readonly config: IntelConfig;
+  private readonly mediaCollector?: MediaIntelCollector;
   private readonly priceHistory = new Map<string, PriceSample[]>();
 
-  constructor(clickhouse: ClickHouseClient, redis: Redis, config: IntelConfig) {
+  constructor(
+    clickhouse: ClickHouseClient,
+    redis: Redis,
+    config: IntelConfig,
+    mediaCollector?: MediaIntelCollector,
+  ) {
     this.clickhouse = clickhouse;
     this.redis = redis;
     this.config = config;
+    this.mediaCollector = mediaCollector;
   }
 
   /** 采集 HL metaAndAssetCtxs 并写入 ClickHouse market_snapshots 与 Redis 缓存 */
@@ -421,10 +429,35 @@ export class IntelCollector {
       summaryParts.push(`极端资金费: ${extremeFundingCoins.slice(0, 5).join(', ')}`);
     }
 
+    let inMacroEventWindow = false;
+    if (this.mediaCollector) {
+      try {
+        const pit = await this.mediaCollector.queryPitAnonymizedIntel({
+          asOfMs: updatedAtMs,
+          windowMs: 6 * 3_600_000,
+          assetClass: 'major',
+          coin: 'BTC',
+        });
+        inMacroEventWindow = pit.inMacroEventWindow;
+        if (pit.maxSeverity >= 4) {
+          riskLevel = 'extreme';
+        } else if (pit.inMacroEventWindow && riskLevel === 'normal') {
+          riskLevel = 'elevated';
+        }
+        if (pit.dominantEventCategory !== 'none' && pit.maxSeverity >= 2) {
+          summaryParts.push(
+            `近6h匿名情报事件: ${pit.dominantEventCategory}(severity=${pit.maxSeverity}, count=${pit.distinctEventCount})`,
+          );
+        }
+      } catch {
+        // 匿名情报视图暂不可用时静默降级，不阻断原有风险接口
+      }
+    }
+
     return {
       riskLevel,
       globalRiskLevel: riskLevel,
-      inMacroEventWindow: false,
+      inMacroEventWindow,
       activeEventSummary: summaryParts.length > 0 ? summaryParts.join('；') : null,
       highVolCoins,
       extremeFundingCoins,

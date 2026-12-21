@@ -5,7 +5,7 @@ import { StatusBadge } from './StatusBadge';
 const NAV_ITEMS: ReadonlyArray<{ key: NavTabKey; label: string }> = [
   { key: 'login', label: '1. 登录' },
   { key: 'funding', label: '2. 资金' },
-  { key: 'whales', label: '3. 鲸鱼' },
+  { key: 'whales', label: '3. 锦鲤' },
   { key: 'copy', label: '4. 跟单' },
   { key: 'research', label: '5. AI 量化与审批' },
   { key: 'logs', label: '6. 日志' },

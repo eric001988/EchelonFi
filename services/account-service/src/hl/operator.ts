@@ -1,10 +1,22 @@
 import { ExchangeClient } from '@nktkas/hyperliquid';
 import { getAddress } from 'viem';
 import type { EvmAddress, NetworkMode } from '@echelonfi/contracts';
-import { createHlClients, HlExchangeOperator } from '@echelonfi/hl-sdk';
+import { createHlClients, HlExchangeOperator, withHlRetry } from '@echelonfi/hl-sdk';
 import type { PrivyWalletProvider } from '../privy/provider.js';
 
+export interface AccountUsdcBalance {
+  spotUsdc: number;
+  perpWithdrawable: number;
+  perpAccountValue: number;
+  transferableUsdc: number;
+}
+
 export interface HlAccountExecutor {
+  getUsdcBalance(params: {
+    network: NetworkMode;
+    address: EvmAddress;
+  }): Promise<AccountUsdcBalance>;
+
   transferBetweenAccounts(params: {
     network: NetworkMode;
     fromAddress: EvmAddress;
@@ -29,6 +41,12 @@ export interface HlAccountExecutor {
     builderAddress: EvmAddress;
     maxFeeRate?: `${string}%`;
   }): Promise<void>;
+
+  getMaxBuilderFee(params: {
+    network: NetworkMode;
+    copyAccountAddress: EvmAddress;
+    builderAddress: EvmAddress;
+  }): Promise<number>;
 
   withdrawToExternal(params: {
     network: NetworkMode;
@@ -74,6 +92,41 @@ export class SdkHlAccountExecutor implements HlAccountExecutor {
     });
     const operator = new HlExchangeOperator(exchange, clients.infoClient, clients.metaResolver);
     return { exchange, operator };
+  }
+
+  async getUsdcBalance(params: {
+    network: NetworkMode;
+    address: EvmAddress;
+  }): Promise<AccountUsdcBalance> {
+    const clients = this.getClients(params.network);
+    const user = getAddress(params.address);
+    try {
+      const [perp, spot] = await Promise.all([
+        withHlRetry(() => clients.infoClient.clearinghouseState({ user })),
+        withHlRetry(() => clients.infoClient.spotClearinghouseState({ user })),
+      ]);
+      const spotRaw = spot.balances?.find((b) => b.coin === 'USDC')?.total ?? '0';
+      const spotUsdc = Number.isFinite(Number(spotRaw)) ? Number(spotRaw) : 0;
+      const perpWithdrawable = Number.isFinite(Number(perp.withdrawable ?? '0'))
+        ? Number(perp.withdrawable ?? '0')
+        : 0;
+      const perpAccountValue = Number.isFinite(Number(perp.marginSummary?.accountValue ?? '0'))
+        ? Number(perp.marginSummary?.accountValue ?? '0')
+        : 0;
+      return {
+        spotUsdc,
+        perpWithdrawable,
+        perpAccountValue,
+        transferableUsdc: spotUsdc + perpWithdrawable,
+      };
+    } catch {
+      return {
+        spotUsdc: 0,
+        perpWithdrawable: 0,
+        perpAccountValue: 0,
+        transferableUsdc: 0,
+      };
+    }
   }
 
   async transferBetweenAccounts(params: {
@@ -136,6 +189,25 @@ export class SdkHlAccountExecutor implements HlAccountExecutor {
       builder: getAddress(params.builderAddress),
       maxFeeRate: params.maxFeeRate ?? '0.05%',
     });
+  }
+
+  async getMaxBuilderFee(params: {
+    network: NetworkMode;
+    copyAccountAddress: EvmAddress;
+    builderAddress: EvmAddress;
+  }): Promise<number> {
+    const clients = this.getClients(params.network);
+    try {
+      const fee = await withHlRetry(() =>
+        clients.infoClient.maxBuilderFee({
+          user: getAddress(params.copyAccountAddress),
+          builder: getAddress(params.builderAddress),
+        }),
+      );
+      return Number.isFinite(Number(fee)) ? Number(fee) : 0;
+    } catch {
+      return 0;
+    }
   }
 
   async withdrawToExternal(params: {

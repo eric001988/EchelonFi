@@ -64,3 +64,130 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   await navigator.clipboard.writeText(text);
   return true;
 }
+
+/** 格式化锦鲤日均操作频率 */
+export function formatWhaleFreq(tradesPerDay: number | null | undefined): string {
+  if (tradesPerDay === null || tradesPerDay === undefined || !Number.isFinite(tradesPerDay)) {
+    return '-';
+  }
+  if (tradesPerDay > 100) return '>100 次/天';
+  return `${tradesPerDay.toFixed(1)} 次/天`;
+}
+
+/** 锦鲤风险风格标签中文与徽章色调映射 */
+export const RISK_PROFILE_META: Record<
+  'conservative' | 'balanced' | 'aggressive',
+  { label: string; tone: 'ok' | 'info' | 'err' }
+> = {
+  conservative: { label: '保守', tone: 'ok' },
+  balanced: { label: '均衡', tone: 'info' },
+  aggressive: { label: '激进', tone: 'err' },
+};
+
+/** 格式化锦鲤风险风格标签 */
+export function formatRiskProfileLabel(
+  riskProfile: string | null | undefined,
+): string | null {
+  if (!riskProfile) return null;
+  if (riskProfile in RISK_PROFILE_META) {
+    return RISK_PROFILE_META[riskProfile as keyof typeof RISK_PROFILE_META].label;
+  }
+  return null;
+}
+
+/** 判定是否为异常/已淘汰/反作弊拦截账号 */
+export function isAnomalyOrEliminatedKoi(koi: {
+  status?: string | null;
+  tier?: string | null;
+  demotionReason?: string | null;
+  antiCheatStatus?: string | null;
+}): boolean {
+  return (
+    koi.status === 'eliminated' ||
+    koi.status === 'demoted' ||
+    koi.tier === 'eliminated' ||
+    Boolean(koi.demotionReason) ||
+    Boolean(koi.antiCheatStatus?.startsWith('rejected_'))
+  );
+}
+
+/** 格式化综合盈亏比 / 单笔平均盈亏比（禁止显示假 ∞） */
+export function formatProfitFactor(
+  pf: number | null | undefined,
+  noLossSample?: boolean,
+): string {
+  if (noLossSample) return '无亏样本';
+  if (pf === null || pf === undefined || !Number.isFinite(pf)) return '-';
+  if (pf >= 99) return '无亏样本';
+  return pf.toFixed(2);
+}
+
+/** 格式化锦鲤核心指标摘要（风险风格 · 操作频率 · 胜率 · 盈亏比） */
+export function formatWhaleMetricsBrief(koi: {
+  riskProfile?: string | null;
+  tradesPerDay?: number | null;
+  winRate?: number | null;
+  profitFactor?: number | null;
+  noLossSample?: boolean;
+}): string {
+  const parts: string[] = [];
+  const riskLabel = formatRiskProfileLabel(koi.riskProfile);
+  if (riskLabel) {
+    parts.push(`[${riskLabel}]`);
+  }
+  if (koi.tradesPerDay !== null && koi.tradesPerDay !== undefined) {
+    parts.push(formatWhaleFreq(koi.tradesPerDay));
+  }
+  if (koi.winRate !== null && koi.winRate !== undefined) {
+    parts.push(`胜${(koi.winRate * 100).toFixed(0)}%`);
+  }
+  if (
+    !koi.noLossSample &&
+    koi.profitFactor !== null &&
+    koi.profitFactor !== undefined &&
+    Number.isFinite(koi.profitFactor) &&
+    koi.profitFactor < 99
+  ) {
+    parts.push(`比${koi.profitFactor.toFixed(2)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : '待刷新指标';
+}
+
+const KOI_TIER_RANK: Record<string, number> = { S: 0, A: 1, B: 2, eliminated: 3 };
+
+/** 质量排序：非异常 > V2反作弊已验真 > 等级 S/A/B > 真实双边盈亏比 > 无亏样本 > 胜率 */
+export function sortKoiByQuality<
+  T extends {
+    tier: string;
+    status?: string | null;
+    demotionReason?: string | null;
+    antiCheatStatus?: string | null;
+    profitFactor?: number | null;
+    noLossSample?: boolean;
+    winRate?: number | null;
+  },
+>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const anomDiff = Number(isAnomalyOrEliminatedKoi(a)) - Number(isAnomalyOrEliminatedKoi(b));
+    if (anomDiff !== 0) return anomDiff;
+    const v2Diff =
+      Number(b.antiCheatStatus === 'passed') - Number(a.antiCheatStatus === 'passed');
+    if (v2Diff !== 0) return v2Diff;
+    const tierDiff = (KOI_TIER_RANK[a.tier] ?? 9) - (KOI_TIER_RANK[b.tier] ?? 9);
+    if (tierDiff !== 0) return tierDiff;
+    const hasRealPfA =
+      !a.noLossSample &&
+      a.profitFactor !== null &&
+      a.profitFactor !== undefined &&
+      a.profitFactor < 99;
+    const hasRealPfB =
+      !b.noLossSample &&
+      b.profitFactor !== null &&
+      b.profitFactor !== undefined &&
+      b.profitFactor < 99;
+    if (hasRealPfA !== hasRealPfB) return Number(hasRealPfB) - Number(hasRealPfA);
+    const pfDiff = (hasRealPfB ? (b.profitFactor ?? -1) : -1) - (hasRealPfA ? (a.profitFactor ?? -1) : -1);
+    if (pfDiff !== 0) return pfDiff;
+    return (b.winRate ?? -1) - (a.winRate ?? -1);
+  });
+}

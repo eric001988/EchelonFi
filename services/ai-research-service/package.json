@@ -14,6 +14,7 @@
   "dependencies": {
     "@clickhouse/client": "^1.10.0",
     "@echelonfi/contracts": "1.0.0",
+    "@echelonfi/decision-core": "1.0.0",
     "@echelonfi/hl-sdk": "1.0.0",
     "@echelonfi/service-kit": "1.0.0",
     "@google/genai": "^3.11.1",

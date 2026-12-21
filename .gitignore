@@ -22,6 +22,8 @@ env
 .DS_Store
 
 # 工具与编辑器缓存
+.cache
+**/.cache
 PRODUCT.md
 .vite-https
 .vscode

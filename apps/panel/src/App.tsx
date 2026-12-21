@@ -1,3 +1,4 @@
+import { AccountBalanceBar } from './components/AccountBalanceBar';
 import { TopNav } from './components/TopNav';
 import { CopyPage } from './pages/CopyPage';
 import { FundingPage } from './pages/FundingPage';
@@ -14,6 +15,7 @@ function TerminalWorkspace() {
   return (
     <div className="app-shell">
       <TopNav />
+      <AccountBalanceBar />
       <main className="main-content">
         {activeTab === 'login' && <LoginPage />}
         {activeTab === 'funding' && <FundingPage />}

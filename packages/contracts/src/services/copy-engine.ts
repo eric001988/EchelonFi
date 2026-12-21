@@ -41,6 +41,15 @@ export const UpdateSubscriptionRequestSchema = z.object({
 });
 export type UpdateSubscriptionRequest = z.infer<typeof UpdateSubscriptionRequestSchema>;
 
+/** 单币冲突隔离路由记录（按需在同币种冲突时派生隔离子账户） */
+export const CoinAccountRouteSchema = z.object({
+  accountId: z.string().min(1),
+  accountAddress: EvmAddressSchema,
+  isolatedAt: z.string(),
+  reason: z.string(),
+});
+export type CoinAccountRouteDto = z.infer<typeof CoinAccountRouteSchema>;
+
 /** 跟单订阅 DTO */
 export const SubscriptionDtoSchema = z.object({
   id: z.string().min(1),
@@ -62,6 +71,7 @@ export const SubscriptionDtoSchema = z.object({
   decisionEnabled: z.boolean(),
   allowEarlyReduce: z.boolean(),
   decoupledCoins: z.array(z.string()),
+  coinAccountRoutes: z.record(z.string(), CoinAccountRouteSchema).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

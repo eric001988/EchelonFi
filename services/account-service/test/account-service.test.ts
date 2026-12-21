@@ -15,6 +15,12 @@ import type {
   TransferDto,
   UserDto,
 } from '@echelonfi/contracts';
+import {
+  buildUserOperationLogRow,
+  recordUserOperationLog,
+  type RecordUserOperationLogOptions,
+  type UserOperationLogInput,
+} from '@echelonfi/service-kit';
 import { buildAccountServiceApp } from '../src/app.js';
 import { loadAccountServiceConfig, type AccountServiceConfig } from '../src/config.js';
 import { AesGcmCipher } from '../src/crypto/aes-gcm.js';
@@ -26,7 +32,7 @@ import type {
   ReplaceActiveAgentInput,
   StoredApiAgentRecord,
 } from '../src/db/repository.js';
-import type { HlAccountExecutor } from '../src/hl/operator.js';
+import type { AccountUsdcBalance, HlAccountExecutor } from '../src/hl/operator.js';
 import type { PrivyProvisionedWallet, PrivyWalletProvider } from '../src/privy/provider.js';
 import {
   AccountService,
@@ -307,10 +313,26 @@ class MockPrivyWalletProvider implements PrivyWalletProvider {
 }
 
 class MockHlAccountExecutor implements HlAccountExecutor {
+  balances = new Map<string, number>();
   transfers: Array<{ fromAddress: EvmAddress; toAddress: EvmAddress; amountUsdc: string }> = [];
   approvedAgents: Array<{ copyAccountAddress: EvmAddress; agentAddress: EvmAddress; validDays: number }> = [];
   approvedBuilders: Array<{ copyAccountAddress: EvmAddress; builderAddress: EvmAddress; maxFeeRate: string }> = [];
+  approvedBuilderFees = new Map<string, number>();
+  builderFeeError: Error | null = null;
   withdrawals: Array<{ fromAddress: EvmAddress; destinationAddress: EvmAddress; amountUsdc: string }> = [];
+
+  async getUsdcBalance(params: {
+    network: NetworkMode;
+    address: EvmAddress;
+  }): Promise<AccountUsdcBalance> {
+    const total = this.balances.get(params.address.toLowerCase()) ?? 0;
+    return {
+      spotUsdc: total,
+      perpWithdrawable: 0,
+      perpAccountValue: 0,
+      transferableUsdc: total,
+    };
+  }
 
   async transferBetweenAccounts(params: {
     network: NetworkMode;
@@ -319,6 +341,15 @@ class MockHlAccountExecutor implements HlAccountExecutor {
     toAddress: EvmAddress;
     amountUsdc: string;
   }): Promise<{ txHash: string | null }> {
+    const amt = Number(params.amountUsdc);
+    const fromKey = params.fromAddress.toLowerCase();
+    const toKey = params.toAddress.toLowerCase();
+    if (this.balances.has(fromKey)) {
+      this.balances.set(fromKey, Math.max(0, (this.balances.get(fromKey) ?? 0) - amt));
+    }
+    if (this.balances.has(fromKey) || this.balances.has(toKey)) {
+      this.balances.set(toKey, (this.balances.get(toKey) ?? 0) + amt);
+    }
     this.transfers.push({
       fromAddress: params.fromAddress,
       toAddress: params.toAddress,
@@ -354,11 +385,25 @@ class MockHlAccountExecutor implements HlAccountExecutor {
     builderAddress: EvmAddress;
     maxFeeRate?: `${string}%`;
   }): Promise<void> {
+    if (this.builderFeeError) {
+      throw this.builderFeeError;
+    }
     this.approvedBuilders.push({
       copyAccountAddress: params.copyAccountAddress,
       builderAddress: params.builderAddress,
       maxFeeRate: params.maxFeeRate ?? '0.05%',
     });
+    const key = `${params.copyAccountAddress.toLowerCase()}:${params.builderAddress.toLowerCase()}`;
+    this.approvedBuilderFees.set(key, 50);
+  }
+
+  async getMaxBuilderFee(params: {
+    network: NetworkMode;
+    copyAccountAddress: EvmAddress;
+    builderAddress: EvmAddress;
+  }): Promise<number> {
+    const key = `${params.copyAccountAddress.toLowerCase()}:${params.builderAddress.toLowerCase()}`;
+    return this.approvedBuilderFees.get(key) ?? 0;
   }
 
   async withdrawToExternal(params: {
@@ -385,7 +430,10 @@ describe('account-service 核心安全与业务闭环测试', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function createTestContext() {
+  function createTestContext(overrides?: {
+    operationLogRecorder?: (input: UserOperationLogInput) => Promise<boolean> | boolean;
+    onOperationLogWarn?: (message: string, meta?: Record<string, unknown>) => void;
+  }) {
     const builderAccount = privateKeyToAccount(generatePrivateKey());
     const config: AccountServiceConfig = {
       host: '127.0.0.1',
@@ -417,6 +465,20 @@ describe('account-service 核心安全与业务闭环测试', () => {
     const cipher = new AesGcmCipher(config.apiAgentEncryptionKey);
     const privyProvider = new MockPrivyWalletProvider();
     const hlExecutor = new MockHlAccountExecutor();
+    const operationLogs: UserOperationLogInput[] = [];
+    const operationLogWarns: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+    const onOperationLogWarn =
+      overrides?.onOperationLogWarn ??
+      ((message: string, meta?: Record<string, unknown>) => {
+        operationLogWarns.push({ message, meta });
+      });
+    const operationLogRecorder =
+      overrides?.operationLogRecorder ??
+      ((input: UserOperationLogInput) => {
+        operationLogs.push(input);
+        return true;
+      });
+
     const accountService = new AccountService({
       config,
       repo,
@@ -424,9 +486,21 @@ describe('account-service 核心安全与业务闭环测试', () => {
       cipher,
       privyProvider,
       hlExecutor,
+      operationLogRecorder,
+      onOperationLogWarn,
     });
 
-    return { config, repo, jwtManager, cipher, privyProvider, hlExecutor, accountService };
+    return {
+      config,
+      repo,
+      jwtManager,
+      cipher,
+      privyProvider,
+      hlExecutor,
+      accountService,
+      operationLogs,
+      operationLogWarns,
+    };
   }
 
   it('AES-256-GCM 加解密闭环与密文防篡改校验', () => {
@@ -876,6 +950,527 @@ describe('account-service 核心安全与业务闭环测试', () => {
       else process.env.API_AGENT_ENCRYPTION_KEY = prevEncKey;
       if (prevIntToken === undefined) delete process.env.INTERNAL_SERVICE_TOKEN;
       else process.env.INTERNAL_SERVICE_TOKEN = prevIntToken;
+    }
+  });
+
+  it('prepareCopyAccount 余额不足前置拦截不建钱包，充足时静默建账户/划转/授权，reclaim 自动划回', async () => {
+    const ctx = createTestContext();
+    const app = await buildAccountServiceApp({
+      config: ctx.config,
+      jwtManager: ctx.jwtManager,
+      accountService: ctx.accountService,
+      logger: false,
+    });
+
+    try {
+      const eoa = privateKeyToAccount(generatePrivateKey());
+      const nonceRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/nonce',
+        payload: { address: eoa.address, chainId: 421614 },
+      });
+      const { message } = nonceRes.json<{ message: string }>();
+      const signature = await eoa.signMessage({ message });
+      const verifyRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/verify',
+        payload: { address: eoa.address, chainId: 421614, message, signature },
+      });
+      const { accessToken } = verifyRes.json<{ accessToken: string }>();
+      const authHeaders = { authorization: `Bearer ${accessToken}` };
+
+      // 开通资金账户（余额初始为 0）
+      const fundRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/funding',
+        headers: authHeaders,
+        payload: { network: 'testnet' },
+      });
+      assert.equal(fundRes.statusCode, 200);
+      const fundingAddr = fundRes.json<{ fundingAccount: AccountDto }>().fundingAccount.address;
+      ctx.hlExecutor.balances.set(fundingAddr.toLowerCase(), 0);
+
+      // 1) 余额不足时 prepare 应返回 400 且不创建子账户
+      const lowBalRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/copy/prepare',
+        headers: authHeaders,
+        payload: { network: 'testnet', allocateUsdc: '25' },
+      });
+      assert.equal(lowBalRes.statusCode, 400);
+      assert.equal(ctx.privyProvider.walletCreateCalls.length, 1);
+
+      // 2) 给资金账户充入 100 USDC 后再次 prepare -> 自动新建、划转 25、授权代理与 Builder Fee
+      ctx.hlExecutor.balances.set(fundingAddr.toLowerCase(), 100);
+      const okRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/copy/prepare',
+        headers: authHeaders,
+        payload: { network: 'testnet', allocateUsdc: '25' },
+      });
+      assert.equal(okRes.statusCode, 200);
+      const okBody = okRes.json<{
+        copyAccount: AccountDto;
+        agent: ApiAgentDto | null;
+        reused: boolean;
+        transferredUsdc: string;
+        builderFeeApproved: boolean;
+      }>();
+      assert.equal(okBody.reused, false);
+      assert.equal(okBody.transferredUsdc, '25.00');
+      assert.equal(okBody.builderFeeApproved, true);
+      assert.ok(okBody.agent);
+      assert.equal(ctx.hlExecutor.balances.get(fundingAddr.toLowerCase()), 75);
+      assert.equal(ctx.hlExecutor.balances.get(okBody.copyAccount.address.toLowerCase()), 25);
+
+      // 3) reclaim 自动将子账户剩余 25 USDC 划回资金账户
+      const reclaimRes = await app.inject({
+        method: 'POST',
+        url: `/v1/accounts/copy/${okBody.copyAccount.id}/reclaim`,
+        headers: authHeaders,
+      });
+      assert.equal(reclaimRes.statusCode, 200);
+      assert.equal(reclaimRes.json<{ reclaimedAmountUsdc: string }>().reclaimedAmountUsdc, '25.00');
+      assert.equal(ctx.hlExecutor.balances.get(fundingAddr.toLowerCase()), 100);
+      assert.equal(ctx.hlExecutor.balances.get(okBody.copyAccount.address.toLowerCase()), 0);
+
+      // 4) 再次 prepare 应优先复用空闲子账户而非再建新的
+      const reuseRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/copy/prepare',
+        headers: authHeaders,
+        payload: { network: 'testnet', allocateUsdc: '30' },
+      });
+      assert.equal(reuseRes.statusCode, 200);
+      const reuseBody = reuseRes.json<{
+        copyAccount: AccountDto;
+        reused: boolean;
+        transferredUsdc: string;
+      }>();
+      assert.equal(reuseBody.reused, true);
+      assert.equal(reuseBody.copyAccount.id, okBody.copyAccount.id);
+      assert.equal(reuseBody.transferredUsdc, '30.00');
+      assert.equal(ctx.privyProvider.walletCreateCalls.length, 2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('Builder 余额不足返回 502 中文提示，恢复后重试自动补签 Builder Fee 且不重复轮换 Agent 或重复划转', async () => {
+    const ctx = createTestContext();
+    const app = await buildAccountServiceApp({
+      config: ctx.config,
+      jwtManager: ctx.jwtManager,
+      accountService: ctx.accountService,
+      logger: false,
+    });
+    try {
+      const eoa = privateKeyToAccount(generatePrivateKey());
+      const nonceRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/nonce',
+        payload: { address: eoa.address, chainId: 421614 },
+      });
+      const { message } = nonceRes.json<{ message: string }>();
+      const signature = await eoa.signMessage({ message });
+      const verifyRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/verify',
+        payload: { address: eoa.address, chainId: 421614, message, signature },
+      });
+      const { accessToken } = verifyRes.json<{ accessToken: string }>();
+      const authHeaders = { authorization: `Bearer ${accessToken}` };
+
+      const fundRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/funding',
+        headers: authHeaders,
+        payload: { network: 'testnet' },
+      });
+      assert.equal(fundRes.statusCode, 200);
+      const fundingAddr = fundRes.json<{ fundingAccount: AccountDto }>().fundingAccount.address;
+      ctx.hlExecutor.balances.set(fundingAddr.toLowerCase(), 50);
+
+      // 首次模拟 Builder 余额不足失败
+      ctx.hlExecutor.builderFeeError = new Error('Builder has insufficient balance to be approved.');
+      const failRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/copy/prepare',
+        headers: authHeaders,
+        payload: { network: 'testnet', allocateUsdc: '25' },
+      });
+      assert.equal(failRes.statusCode, 502);
+      const failBody = failRes.json<{ error: { code: string; message: string } }>();
+      assert.equal(failBody.error.code, 'UPSTREAM_ERROR');
+      assert.ok(failBody.error.message.includes('100 USDC'), `错误文案未包含 100 USDC: ${failBody.error.message}`);
+      assert.equal(ctx.hlExecutor.approvedAgents.length, 1);
+      assert.equal(ctx.hlExecutor.transfers.length, 1);
+
+      // Builder 恢复余额后重试 -> 复用子账户与 Agent，不重复划转，自动补签 Builder Fee
+      ctx.hlExecutor.builderFeeError = null;
+      const retryRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/copy/prepare',
+        headers: authHeaders,
+        payload: { network: 'testnet', allocateUsdc: '25' },
+      });
+      assert.equal(retryRes.statusCode, 200);
+      const retryBody = retryRes.json<{
+        reused: boolean;
+        transferredUsdc: string;
+        builderFeeApproved: boolean;
+      }>();
+      assert.equal(retryBody.reused, true);
+      assert.equal(retryBody.transferredUsdc, '0.00');
+      assert.equal(retryBody.builderFeeApproved, true);
+      assert.equal(ctx.hlExecutor.approvedAgents.length, 1);
+      assert.equal(ctx.hlExecutor.transfers.length, 1);
+      assert.equal(ctx.hlExecutor.approvedBuilders.length, 1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('关键业务全链路触发脱敏操作日志且不含私钥/JWT/签名原文', async () => {
+    const ctx = createTestContext();
+    const app = await buildAccountServiceApp({
+      config: ctx.config,
+      jwtManager: ctx.jwtManager,
+      accountService: ctx.accountService,
+      logger: false,
+    });
+
+    try {
+      const eoaPrivateKey = generatePrivateKey();
+      const eoa = privateKeyToAccount(eoaPrivateKey);
+      const nonceRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/nonce',
+        payload: { address: eoa.address, chainId: 421614 },
+      });
+      const { message } = nonceRes.json<{ message: string }>();
+      const siweSignature = await eoa.signMessage({ message });
+      const verifyRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/verify',
+        payload: { address: eoa.address, chainId: 421614, message, signature: siweSignature },
+      });
+      assert.equal(verifyRes.statusCode, 200);
+      const { accessToken, user } = verifyRes.json<{ accessToken: string; user: UserDto }>();
+      const authHeaders = { authorization: `Bearer ${accessToken}` };
+
+      // 开通资金账户
+      const fundRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/funding',
+        headers: authHeaders,
+        payload: { network: 'testnet' },
+      });
+      assert.equal(fundRes.statusCode, 200);
+      const fundingAccount = fundRes.json<{ fundingAccount: AccountDto }>().fundingAccount;
+      ctx.hlExecutor.balances.set(fundingAccount.address.toLowerCase(), 200);
+
+      // 创建跟单子账户
+      const copyRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/copy',
+        headers: authHeaders,
+        payload: { network: 'testnet', initialFundUsdc: '30' },
+      });
+      assert.equal(copyRes.statusCode, 200);
+      const copyAccount = copyRes.json<{ copyAccount: AccountDto }>().copyAccount;
+
+      // 内部划转 funding -> copy (deposit) 与 copy -> funding (withdraw)
+      const depRes = await app.inject({
+        method: 'POST',
+        url: '/v1/transfers/internal',
+        headers: authHeaders,
+        payload: {
+          fromAccountId: fundingAccount.id,
+          toAccountId: copyAccount.id,
+          amountUsdc: '20',
+          network: 'testnet',
+        },
+      });
+      assert.equal(depRes.statusCode, 200);
+
+      const retRes = await app.inject({
+        method: 'POST',
+        url: '/v1/transfers/internal',
+        headers: authHeaders,
+        payload: {
+          fromAccountId: copyAccount.id,
+          toAccountId: fundingAccount.id,
+          amountUsdc: '10',
+          network: 'testnet',
+        },
+      });
+      assert.equal(retRes.statusCode, 200);
+
+      // 轮换 API Agent
+      const rotRes = await app.inject({
+        method: 'POST',
+        url: `/v1/accounts/copy/${copyAccount.id}/rotate-agent`,
+        headers: authHeaders,
+        payload: { baseName: 'echelon', validDays: 30 },
+      });
+      assert.equal(rotRes.statusCode, 200);
+
+      // 准备跟单账户（复用）+ 回收资金
+      const prepRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/copy/prepare',
+        headers: authHeaders,
+        payload: { network: 'testnet', allocateUsdc: '50' },
+      });
+      assert.equal(prepRes.statusCode, 200);
+
+      const reclaimRes = await app.inject({
+        method: 'POST',
+        url: `/v1/accounts/copy/${copyAccount.id}/reclaim`,
+        headers: authHeaders,
+      });
+      assert.equal(reclaimRes.statusCode, 200);
+
+      // 显式签名提现
+      const nonceOrTime = Date.now();
+      const withdrawMsg = buildWithdrawConfirmationMessage({
+        fromAddress: fundingAccount.address,
+        destinationAddress: eoa.address,
+        amountUsdc: '15',
+        network: 'testnet',
+        nonceOrTime,
+      });
+      const withdrawSignature = await eoa.signMessage({ message: withdrawMsg });
+      const wdRes = await app.inject({
+        method: 'POST',
+        url: '/v1/transfers/withdraw',
+        headers: authHeaders,
+        payload: {
+          fromAccountId: fundingAccount.id,
+          destinationAddress: eoa.address,
+          amountUsdc: '15',
+          network: 'testnet',
+          nonceOrTime,
+          explicitUserSignature: withdrawSignature,
+        },
+      });
+      assert.equal(wdRes.statusCode, 200);
+
+      const opTypes = ctx.operationLogs.map((l) => l.operationType);
+      assert.ok(opTypes.includes('user_login'));
+      assert.ok(opTypes.filter((t) => t === 'create_account').length >= 2);
+      assert.ok(opTypes.includes('deposit'));
+      assert.ok(opTypes.includes('withdraw'));
+      assert.ok(opTypes.includes('update_risk_params'));
+
+      // 验证每条日志都可通过正式 CH 行构造器校验，且绝不泄露任何敏感字段原文
+      const decryptedSigner = await ctx.accountService.getInternalAccountSigner(copyAccount.id);
+      const storedAgentRecords = ctx.repo.agents.get(copyAccount.id) ?? [];
+      const forbiddenSecrets = [
+        accessToken,
+        siweSignature,
+        withdrawSignature,
+        eoaPrivateKey,
+        decryptedSigner.agentPrivateKey,
+        ...storedAgentRecords.map((r) => r.encryptedPrivateKey),
+      ];
+
+      for (const item of ctx.operationLogs) {
+        assert.equal(item.userId, user.id);
+        const row = buildUserOperationLogRow(item);
+        const serialized = JSON.stringify(row);
+        for (const secret of forbiddenSecrets) {
+          assert.equal(
+            serialized.includes(secret),
+            false,
+            `操作日志 ${row.operation_type} 不得包含敏感原文`,
+          );
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('操作日志 ClickHouse 写盘失败时仅打 warn 告警，绝不阻断登录与资金业务主链路', async () => {
+    const warns: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+    const failingChClient = {
+      insert: async () => {
+        throw new Error('CH_DOWN_SIMULATED');
+      },
+    } as unknown as NonNullable<RecordUserOperationLogOptions['clickhouse']>;
+
+    let callIndex = 0;
+    const ctx = createTestContext({
+      onOperationLogWarn: (message, meta) => {
+        warns.push({ message, meta });
+      },
+      operationLogRecorder: (input) => {
+        callIndex += 1;
+        // 第 1 次经真实 recordUserOperationLog 触发 CH 写入失败；第 2 次模拟同步 throw
+        if (callIndex === 2) {
+          throw new Error('SYNC_RECORDER_BOOM');
+        }
+        return recordUserOperationLog(input, {
+          clickhouse: failingChClient,
+          onWarn: (message, meta) => warns.push({ message, meta }),
+        });
+      },
+    });
+
+    const app = await buildAccountServiceApp({
+      config: ctx.config,
+      jwtManager: ctx.jwtManager,
+      accountService: ctx.accountService,
+      logger: false,
+    });
+
+    try {
+      const eoa = privateKeyToAccount(generatePrivateKey());
+      const nonceRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/nonce',
+        payload: { address: eoa.address, chainId: 421614 },
+      });
+      const { message } = nonceRes.json<{ message: string }>();
+      const signature = await eoa.signMessage({ message });
+
+      // 1) SIWE 登录：底层 CH 报错，业务仍 200 返回有效 JWT
+      const verifyRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/verify',
+        payload: { address: eoa.address, chainId: 421614, message, signature },
+      });
+      assert.equal(verifyRes.statusCode, 200);
+      const { accessToken } = verifyRes.json<{ accessToken: string }>();
+
+      // 2) 开通资金账户：recorder 同步抛错，业务仍 200 返回新账户
+      const fundRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/funding',
+        headers: { authorization: `Bearer ${accessToken}` },
+        payload: { network: 'testnet' },
+      });
+      assert.equal(fundRes.statusCode, 200);
+      assert.equal(fundRes.json<{ created: boolean }>().created, true);
+
+      // 等待异步 CH 写入兜底完成
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(warns.length >= 2, `期望至少记录 2 条告警，实际 ${warns.length}`);
+      assert.ok(warns.some((w) => String(w.meta?.err ?? '').includes('CH_DOWN_SIMULATED')));
+      assert.ok(warns.some((w) => String(w.meta?.err ?? '').includes('SYNC_RECORDER_BOOM')));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('主资金账户直连交易授权 (prepare-trading)：0 新建子账户、0 划转、可直接获取 internal signer', async () => {
+    const ctx = createTestContext({ operationLogRecorder: () => true });
+    const app = await buildAccountServiceApp({
+      config: ctx.config,
+      jwtManager: ctx.jwtManager,
+      accountService: ctx.accountService,
+      logger: false,
+    });
+
+    try {
+      const eoa = privateKeyToAccount(generatePrivateKey());
+      const nonceRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/nonce',
+        payload: { address: eoa.address, chainId: 421614 },
+      });
+      const { message } = nonceRes.json<{ message: string }>();
+      const signature = await eoa.signMessage({ message });
+      const verifyRes = await app.inject({
+        method: 'POST',
+        url: '/v1/auth/siwe/verify',
+        payload: { address: eoa.address, chainId: 421614, message, signature },
+      });
+      const { accessToken, user } = verifyRes.json<{ accessToken: string; user: UserDto }>();
+
+      // 先开通 funding 账户并预置余额 100 USDC
+      const fundRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/funding',
+        headers: { authorization: `Bearer ${accessToken}` },
+        payload: { network: 'testnet' },
+      });
+      const { fundingAccount } = fundRes.json<{ fundingAccount: AccountDto }>();
+      ctx.hlExecutor.balances.set(fundingAccount.address.toLowerCase(), 100);
+
+      const prepRes = await app.inject({
+        method: 'POST',
+        url: '/v1/accounts/funding/prepare-trading',
+        headers: { authorization: `Bearer ${accessToken}` },
+        payload: { network: 'testnet', minBalanceUsdc: '10' },
+      });
+      assert.equal(prepRes.statusCode, 200);
+      const prepBody = prepRes.json<{
+        fundingAccount: AccountDto;
+        agent: ApiAgentDto | null;
+        builderFeeApproved: boolean;
+      }>();
+      assert.equal(prepBody.fundingAccount.id, fundingAccount.id);
+      assert.ok(prepBody.agent, '应为 funding 账户静默签发 30 天 API Agent');
+      assert.equal(prepBody.builderFeeApproved, true);
+      assert.equal(ctx.hlExecutor.transfers.length, 0, '主资金账户直连模式不得产生任何划转');
+
+      // 确认 getAccountSummary 同时返回 funding 的有效 Agent，且无子账户
+      const summary = await ctx.accountService.getAccountSummary(user.id, 'testnet');
+      assert.equal(summary.copyAccounts.length, 0, '不得提前创建任何跟单子账户');
+      assert.equal(summary.activeAgents.length, 1);
+      assert.equal(summary.activeAgents[0]?.accountId, fundingAccount.id);
+
+      // 内部 signer 接口支持 funding 账户直接下单
+      const signerRes = await app.inject({
+        method: 'GET',
+        url: `/v1/internal/accounts/${fundingAccount.id}/signer`,
+        headers: { 'x-internal-token': ctx.config.internalServiceToken },
+      });
+      assert.equal(signerRes.statusCode, 200);
+      assert.equal(
+        signerRes.json<{ copyAccountAddress: string }>().copyAccountAddress.toLowerCase(),
+        fundingAccount.address.toLowerCase(),
+      );
+
+      // 运行时冲突隔离：首次按需新建 1 个隔离子账户并划转缺口；二次排除首个后才新建，不排除则复用
+      const iso1Res = await app.inject({
+        method: 'POST',
+        url: '/v1/internal/accounts/conflict-isolate',
+        headers: { 'x-internal-token': ctx.config.internalServiceToken },
+        payload: {
+          userId: user.id,
+          network: 'testnet',
+          coin: 'ETH',
+          neededMarginUsdc: 20,
+          excludeAccountIds: [fundingAccount.id],
+        },
+      });
+      assert.equal(iso1Res.statusCode, 200);
+      const iso1 = iso1Res.json<{ copyAccount: AccountDto; reused: boolean; transferredUsdc: string }>();
+      assert.equal(iso1.reused, false);
+      assert.ok(Number(iso1.transferredUsdc) > 0, '首次按需隔离应划转缺口保证金');
+
+      const iso2Res = await app.inject({
+        method: 'POST',
+        url: '/v1/internal/accounts/conflict-isolate',
+        headers: { 'x-internal-token': ctx.config.internalServiceToken },
+        payload: {
+          userId: user.id,
+          network: 'testnet',
+          coin: 'BTC',
+          neededMarginUsdc: 20,
+          excludeAccountIds: [fundingAccount.id],
+        },
+      });
+      assert.equal(iso2Res.statusCode, 200);
+      const iso2 = iso2Res.json<{ copyAccount: AccountDto; reused: boolean }>();
+      assert.equal(iso2.reused, true, '无冲突空闲隔离子账户应被优先复用');
+      assert.equal(iso2.copyAccount.id, iso1.copyAccount.id);
+    } finally {
+      await app.close();
     }
   });
 });

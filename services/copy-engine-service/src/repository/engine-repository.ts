@@ -67,6 +67,10 @@ export interface EngineRepository {
   countNonStoppedSubscriptionsByUser(userId: string, network: NetworkMode): Promise<number>;
   updateSubscription(id: string, patch: UpdateSubscriptionRequest): Promise<SubscriptionDto | null>;
   addDecoupledCoin(id: string, coin: string): Promise<SubscriptionDto | null>;
+  updateSubscriptionCoinRoutes(
+    id: string,
+    coinAccountRoutes: NonNullable<SubscriptionDto['coinAccountRoutes']>,
+  ): Promise<SubscriptionDto | null>;
 
   insertSignalIdempotent(input: InsertSignalInput): Promise<InsertSignalResult>;
   listSignals(filter: SignalFilter): Promise<{ items: SignalDto[]; total: number }>;

@@ -2,13 +2,23 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BacktestRunDto,
   DatasetSplit,
+  PromptSkillDto,
   ResearchExperimentDto,
   ResearchProposalDto,
   TestnetReplayRunDto,
   WhaleBacktestMetricDto,
 } from '@echelonfi/contracts';
-import { researchApi, type BacktestRunDetailResponse } from '../api/services';
+import {
+  decisionApi,
+  researchApi,
+  type BacktestRunDetailResponse,
+  type ExperimentRoundSummary,
+  type ShadowSummaryResponse,
+} from '../api/services';
 import { resolveTone, StatusBadge } from '../components/StatusBadge';
+import { WikiViewer } from '../components/WikiViewer';
+
+type ResearchSubTab = 'shadow_rounds' | 'skills' | 'wiki' | 'legacy';
 import {
   formatNumber,
   formatPct,
@@ -19,12 +29,22 @@ import {
 } from '../utils/format';
 
 export function ResearchPage() {
+  const [researchTab, setResearchTab] = useState<ResearchSubTab>('shadow_rounds');
   const [runs, setRuns] = useState<BacktestRunDto[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string>('');
   const [runDetail, setRunDetail] = useState<BacktestRunDetailResponse | null>(null);
   const [proposals, setProposals] = useState<ResearchProposalDto[]>([]);
   const [selectedProposalId, setSelectedProposalId] = useState<string>('');
   const [replayRuns, setReplayRuns] = useState<TestnetReplayRunDto[]>([]);
+  const [shadowSummary, setShadowSummary] = useState<ShadowSummaryResponse | null>(null);
+  const [experimentRounds, setExperimentRounds] = useState<ExperimentRoundSummary[]>([]);
+  const [selectedRoundDetail, setSelectedRoundDetail] = useState<{
+    round: ExperimentRoundSummary;
+    decisionSamples: Array<Record<string, unknown>>;
+  } | null>(null);
+  const [skills, setSkills] = useState<PromptSkillDto[]>([]);
+  const [skillVersionFilter, setSkillVersionFilter] = useState<string>('v3.1.0-arena-fusion');
+  const [selectedSkill, setSelectedSkill] = useState<PromptSkillDto | null>(null);
 
   // 触发研究回测表单
   const [runName, setRunName] = useState(() => `实盘历史回测-${new Date().toISOString().slice(0, 10)}`);
@@ -40,7 +60,7 @@ export function ResearchPage() {
   const [reviewComment, setReviewComment] = useState('');
 
   // 测试网回放表单
-  const [replayName, setReplayName] = useState('Holdout优胜鲸鱼测试网回放');
+  const [replayName, setReplayName] = useState('Holdout优胜锦鲤测试网回放');
   const [replayWhale, setReplayWhale] = useState('');
   const [replayHours, setReplayHours] = useState('24');
   const [replayModelVersion, setReplayModelVersion] = useState('');
@@ -67,13 +87,19 @@ export function ResearchPage() {
     setLoading(true);
     setError(null);
     try {
-      const [runList, proposalList, replays] = await Promise.all([
+      const [runList, proposalList, replays, shadowRes, roundsRes, skillsRes] = await Promise.all([
         researchApi.listRuns(),
         researchApi.listProposals(),
         researchApi.listTestnetReplays().catch(() => []),
+        researchApi.getShadowSummary().catch(() => null),
+        researchApi.listExperimentRounds({ limit: 50 }).catch(() => ({ items: [], total: 0 })),
+        decisionApi.listSkills().catch(() => ({ items: [], total: 0 })),
       ]);
       setRuns(runList);
       setProposals(proposalList);
+      setShadowSummary(shadowRes);
+      setExperimentRounds(roundsRes.items);
+      setSkills(skillsRes.items);
       if (replays.length > 0) {
         setReplayRuns(replays);
       }
@@ -149,7 +175,7 @@ export function ResearchPage() {
 
       setNotice(
         decision === 'approve'
-          ? `提案「${proposal.title}」已批准并推送至鲸鱼雷达版本库 (${proposal.targetModelVersion})`
+          ? `提案「${proposal.title}」已批准并推送至锦鲤雷达版本库 (${proposal.targetModelVersion})`
           : `提案「${proposal.title}」已驳回`,
       );
       setReviewComment('');
@@ -164,7 +190,7 @@ export function ResearchPage() {
   const handleTriggerReplay = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!/^0x[a-fA-F0-9]{40}$/.test(replayWhale.trim())) {
-      setError('请填入有效的 40 位十六进制优胜鲸鱼地址以进行测试网历史信号回放');
+      setError('请填入有效的 40 位十六进制优胜锦鲤地址以进行测试网历史信号回放');
       return;
     }
     setBusyKey('trigger-replay');
@@ -224,13 +250,31 @@ export function ResearchPage() {
   const summaryMetrics = (runDetail?.run.summaryMetrics ?? {}) as Record<string, unknown>;
   const experiments: ResearchExperimentDto[] = runDetail?.experiments ?? [];
 
+  const skillVersions = useMemo(
+    () => Array.from(new Set(skills.map((s) => s.version))).sort().reverse(),
+    [skills],
+  );
+  const filteredSkills = useMemo(
+    () => (skillVersionFilter ? skills.filter((s) => s.version === skillVersionFilter) : skills),
+    [skills, skillVersionFilter],
+  );
+
+  const handleSelectRound = async (roundId: string) => {
+    try {
+      const detail = await researchApi.getExperimentRoundDetail(roundId);
+      setSelectedRoundDetail(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载实验轮次详情失败');
+    }
+  };
+
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">AI 量化研究中心 & 审批台</h1>
+          <h1 className="page-title">AI 量化研究中心 · Shadow 观察、Skill 库与 LLM Wiki</h1>
           <p className="page-desc">
-            对接 ai-research-service (4107)：严格 Train (60%) / Validation (20%) / Sealed Holdout (20%) 三分区反泄漏沙箱，30s/60s/180s 延迟扣费回测、双 AI 研究与评审、负责人审批及测试网信号回放。
+            对接 ai-research-service (4107) 与 decision-service (4105)：追踪 v3.1.0-arena-fusion 前向 Shadow 观察窗、审查 PG 实验轮次与 Promotion Gate、查阅匿名化 LLM Wiki 与审批提案。
           </p>
         </div>
         <div className="header-actions">
@@ -238,6 +282,38 @@ export function ResearchPage() {
             {loading ? '刷新中...' : '刷新研究与提案'}
           </button>
         </div>
+      </div>
+
+      {/* 顶部子标签页切换 */}
+      <div className="sub-tabs" role="tablist" aria-label="研究中心子模块" style={{ marginBottom: 14 }}>
+        <button
+          type="button"
+          className={`sub-tab ${researchTab === 'shadow_rounds' ? 'active' : ''}`}
+          onClick={() => setResearchTab('shadow_rounds')}
+        >
+          1. 前向 Shadow (v3.1.0) 与实验轮次
+        </button>
+        <button
+          type="button"
+          className={`sub-tab ${researchTab === 'skills' ? 'active' : ''}`}
+          onClick={() => setResearchTab('skills')}
+        >
+          2. 决策 Skill 版本库 ({skills.length})
+        </button>
+        <button
+          type="button"
+          className={`sub-tab ${researchTab === 'wiki' ? 'active' : ''}`}
+          onClick={() => setResearchTab('wiki')}
+        >
+          3. LLM Wiki 知识库
+        </button>
+        <button
+          type="button"
+          className={`sub-tab ${researchTab === 'legacy' ? 'active' : ''}`}
+          onClick={() => setResearchTab('legacy')}
+        >
+          4. 历史审批台与测试网回放
+        </button>
       </div>
 
       {error && (
@@ -257,6 +333,225 @@ export function ResearchPage() {
         </div>
       )}
 
+      {researchTab === 'shadow_rounds' && (
+        <>
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">前向 Shadow 观察窗看板（Zero-Overlap Forward Window）</h2>
+                <div className="card-subtitle">
+                  观察起点：{formatTime(shadowSummary?.sinceMs ?? 1797670800000)}（与已消耗 Sealed Holdout 20d 零毫秒重叠）
+                </div>
+              </div>
+              <StatusBadge tone="purple">严禁跨信号缓存 · 真实 gemini-decision-2</StatusBadge>
+            </div>
+            {shadowSummary && shadowSummary.versions.length > 0 ? (
+              <>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>版本</th>
+                        <th>样本数 / 模型成功</th>
+                        <th>follow / reduce / skip</th>
+                        <th>增仓次数</th>
+                        <th>平均耗时</th>
+                        <th>已归因 / 正负 Alpha</th>
+                        <th>累计 Alpha (U)</th>
+                        <th>时间范围</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shadowSummary.versions.map((v) => (
+                        <tr key={v.assemblerVersion}>
+                          <td className="mono" style={{ fontWeight: 700 }}>{v.assemblerVersion}</td>
+                          <td className="mono">{String(v.totalSignals)} / {String(v.modelOkCount)}</td>
+                          <td className="mono">{String(v.followCount)} / {String(v.reduceCount)} / {String(v.skipCount)}</td>
+                          <td className="mono">{String(v.boostedCount)}</td>
+                          <td className="mono">{String(v.avgLatencyMs)} ms</td>
+                          <td className="mono">{String(v.outcomeCount)} ({String(v.positiveAlphaCount)}+ / {String(v.negativeAlphaCount)}-)</td>
+                          <td className={`mono ${pnlClassName(Number(v.totalAlphaUsdc))}`}>
+                            {formatSignedUsdc(Number(v.totalAlphaUsdc))}
+                          </td>
+                          <td className="mono" style={{ fontSize: 11 }}>
+                            {formatTime(Number(v.firstAsOfMs))} ~ {formatTime(Number(v.lastAsOfMs))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="grid-2" style={{ marginTop: 12 }}>
+                  <div>
+                    <div className="field-label" style={{ marginBottom: 6 }}>Skill 命中分布</div>
+                    <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+                      {shadowSummary.skillHits.map((sh) => (
+                        <StatusBadge key={sh.skillId} tone="info">
+                          {sh.skillId}: {String(sh.hitCount)} (skip {String(sh.skipCount)} / follow {String(sh.followCount)})
+                        </StatusBadge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="text-muted" style={{ fontSize: 12 }}>
+                    当前线上 <code>decision.prompt_skills</code> 活跃基线仍锁死 <code>v2.0.0</code>；
+                    <code>v3.1.0-arena-fusion</code>（精修深 V 早期顺势启动浪）仅在 <code>validation</code> 状态积累前向 Shadow 样本。
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="empty-box">暂无前向 Shadow 样本，可运行 scripts/register-v31-and-shadow.ts 或开启实盘 Shadow 观测</div>
+            )}
+          </section>
+
+          <section className="card">
+            <div className="card-header">
+              <h2 className="card-title">PG 实验轮次与 Promotion Gate 台账 (research.experiment_rounds)</h2>
+              <StatusBadge tone="info">{experimentRounds.length} 轮</StatusBadge>
+            </div>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>轮次编码</th>
+                    <th>切分 / 物理锁</th>
+                    <th>状态</th>
+                    <th>零前视审计</th>
+                    <th>研究假设</th>
+                    <th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {experimentRounds.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="empty-box">暂无实验轮次记录</td>
+                    </tr>
+                  ) : (
+                    experimentRounds.map((r) => (
+                      <tr
+                        key={r.id}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => void handleSelectRound(r.id)}
+                      >
+                        <td className="mono" style={{ fontWeight: 600 }}>{r.roundCode}</td>
+                        <td>
+                          <StatusBadge tone={r.datasetSplit === 'sealed_holdout' ? 'warn' : 'info'}>
+                            {r.datasetSplit}
+                          </StatusBadge>{' '}
+                          {r.holdoutConsumed && <StatusBadge tone="err">已锁定消费</StatusBadge>}
+                        </td>
+                        <td><StatusBadge tone={resolveTone(r.status)}>{r.status}</StatusBadge></td>
+                        <td>
+                          <StatusBadge tone={r.leakageAuditPassed ? 'ok' : 'warn'}>
+                            {r.leakageAuditPassed ? 'PASS' : '待核验'}
+                          </StatusBadge>
+                        </td>
+                        <td style={{ maxWidth: 320, fontSize: 12 }}>{r.hypothesis}</td>
+                        <td className="mono">{formatTime(r.createdAt)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {selectedRoundDetail && (
+              <pre className="code-box" style={{ maxHeight: 280, overflow: 'auto', marginTop: 10 }}>
+                {JSON.stringify(
+                  {
+                    roundCode: selectedRoundDetail.round.roundCode,
+                    deltaVsBlind: selectedRoundDetail.round.deltaVsBlind,
+                    conclusion: selectedRoundDetail.round.conclusion,
+                    chSampleCount: selectedRoundDetail.decisionSamples.length,
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+            )}
+          </section>
+        </>
+      )}
+
+      {researchTab === 'skills' && (
+        <section className="card">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <h2 className="card-title">决策 Skill 模板版本库 (decision.prompt_skills)</h2>
+              <div className="card-subtitle">只读审查全部版本 Trigger DSL、匿名化 Prompt 与反例约束</div>
+            </div>
+            <select
+              aria-label="筛选 Skill 版本"
+              className="select"
+              style={{ width: 220 }}
+              value={skillVersionFilter}
+              onChange={(e) => setSkillVersionFilter(e.target.value)}
+            >
+              <option value="">全部版本</option>
+              {skillVersions.map((ver) => (
+                <option key={ver} value={ver}>{ver}</option>
+              ))}
+            </select>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>优先级</th>
+                  <th>Skill ID / 名称</th>
+                  <th>版本</th>
+                  <th>状态</th>
+                  <th>分类</th>
+                  <th>父版本</th>
+                  <th>详情</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSkills.map((sk) => (
+                  <tr key={sk.id}>
+                    <td className="mono">{sk.priority}</td>
+                    <td>
+                      <div className="mono" style={{ fontWeight: 600 }}>{sk.skillId}</div>
+                      <div className="text-muted" style={{ fontSize: 11 }}>{sk.name}</div>
+                    </td>
+                    <td className="mono">{sk.version}</td>
+                    <td><StatusBadge tone={resolveTone(sk.status)}>{sk.status}</StatusBadge></td>
+                    <td className="mono">{sk.category}</td>
+                    <td className="mono">{sk.parentVersion ?? '-'}</td>
+                    <td>
+                      <button type="button" className="btn btn-sm" onClick={() => setSelectedSkill(sk)}>
+                        查看 DSL / Prompt
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {selectedSkill && (
+            <div style={{ marginTop: 12, padding: 12, borderRadius: 6, border: '1px solid var(--border-subtle)', background: 'var(--bg-input)' }}>
+              <div className="row-between">
+                <strong>{selectedSkill.skillId} @ {selectedSkill.version}</strong>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedSkill(null)}>收起</button>
+              </div>
+              {selectedSkill.changeNotes && (
+                <div className="text-muted" style={{ fontSize: 12, marginTop: 4 }}>{selectedSkill.changeNotes}</div>
+              )}
+              <div className="grid-2" style={{ marginTop: 8, gap: 10 }}>
+                <pre className="code-box" style={{ maxHeight: 260, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
+                  {`${selectedSkill.promptBlockEn}\n\n${selectedSkill.counterExamplesEn}`}
+                </pre>
+                <pre className="code-box" style={{ maxHeight: 260, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
+                  {JSON.stringify(selectedSkill.triggerDsl, null, 2)}
+                </pre>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {researchTab === 'wiki' && <WikiViewer />}
+
+      {researchTab === 'legacy' && (
+      <>
       {/* 触发真实历史回测研究 */}
       <section className="card">
         <div className="card-header">
@@ -365,7 +660,7 @@ export function ResearchPage() {
                   <th>任务名称</th>
                   <th>分区</th>
                   <th>状态</th>
-                  <th>评估 / 合格鲸鱼</th>
+                  <th>评估 / 合格锦鲤</th>
                   <th>创建时间</th>
                 </tr>
               </thead>
@@ -479,7 +774,7 @@ export function ResearchPage() {
           <table className="table">
             <thead>
               <tr>
-                <th>鲸鱼地址</th>
+                <th>锦鲤地址</th>
                 <th>延迟档位</th>
                 <th>原始收益</th>
                 <th>跟单者净收益</th>
@@ -522,7 +817,7 @@ export function ResearchPage() {
                         className="btn btn-sm"
                         onClick={() => {
                           setReplayWhale(m.whaleAddress);
-                          setNotice(`已填入鲸鱼 ${shortenAddress(m.whaleAddress)} 至测试网回放面板`);
+                          setNotice(`已填入锦鲤 ${shortenAddress(m.whaleAddress)} 至测试网回放面板`);
                         }}
                       >
                         选为回放标的
@@ -738,7 +1033,7 @@ export function ResearchPage() {
           </div>
           <div className="field">
             <label className="field-label" htmlFor="rp-whale">
-              优胜鲸鱼地址 (EVM)
+              优胜锦鲤地址 (EVM)
             </label>
             <input
               id="rp-whale"
@@ -787,7 +1082,7 @@ export function ResearchPage() {
             <thead>
               <tr>
                 <th>回放任务</th>
-                <th>鲸鱼地址</th>
+                <th>锦鲤地址</th>
                 <th>状态</th>
                 <th>总信号 / 匹配动作</th>
                 <th>对账差异 (USDC)</th>
@@ -799,7 +1094,7 @@ export function ResearchPage() {
               {replayRuns.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="empty-box">
-                    暂无测试网回放记录，可通过上方表单选择优胜鲸鱼发起回放
+                    暂无测试网回放记录，可通过上方表单选择优胜锦鲤发起回放
                   </td>
                 </tr>
               ) : (
@@ -825,6 +1120,8 @@ export function ResearchPage() {
           </table>
         </div>
       </section>
+      </>
+      )}
     </>
   );
 }

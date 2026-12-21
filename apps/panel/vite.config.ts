@@ -33,6 +33,7 @@ export default defineConfig({
       '/api/decision': createServiceProxy('/api/decision', 4105),
       '/api/engine': createServiceProxy('/api/engine', 4106),
       '/api/research': createServiceProxy('/api/research', 4107),
+      '/api/datacenter': createServiceProxy('/api/datacenter', 4108),
     },
   },
   preview: {

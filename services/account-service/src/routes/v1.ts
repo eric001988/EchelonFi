@@ -40,6 +40,29 @@ const InitializeCopyBodySchema = z.object({
   approveBuilderFee: z.boolean().optional(),
 });
 
+const PrepareCopyAccountBodySchema = z.object({
+  network: NetworkModeSchema.default('testnet'),
+  allocateUsdc: z.string().regex(/^\d+(\.\d+)?$/),
+  excludeAccountIds: z.array(z.string().min(1)).optional(),
+});
+
+const PrepareFundingTradingBodySchema = z.object({
+  network: NetworkModeSchema.default('testnet'),
+  minBalanceUsdc: z.string().regex(/^\d+(\.\d+)?$/).optional(),
+});
+
+const InternalConflictIsolateBodySchema = z.object({
+  userId: z.string().min(1),
+  network: NetworkModeSchema.default('testnet'),
+  coin: z.string().min(1),
+  neededMarginUsdc: z.number().finite().positive().default(20),
+  excludeAccountIds: z.array(z.string().min(1)).optional(),
+});
+
+const InternalReclaimBodySchema = z.object({
+  userId: z.string().min(1),
+});
+
 const WithdrawRawBodySchema = z.object({
   fromAccountId: z.string().min(1),
   destinationAddress: EvmAddressSchema,
@@ -140,6 +163,27 @@ export function registerV1Routes(app: FastifyInstance, deps: RegisterRoutesDeps)
     return accountService.createCopyAccount(claims.userId, body);
   });
 
+  // 2a. 主资金账户直连跟单准备（默认模式：零子账户、零划转、零额外 1U 激活费）
+  app.post('/v1/accounts/funding/prepare-trading', async (request) => {
+    const claims = await requireAuthUser(request, jwtManager);
+    const body = parseWithSchema(PrepareFundingTradingBodySchema, request.body ?? {});
+    return accountService.prepareFundingTrading(claims.userId, body);
+  });
+
+  // 2b. 极简静默编排（向后兼容）：自动校验余额 -> 复用/新建子账户 -> 划转 -> 授权 API 代理与 Builder Fee
+  app.post('/v1/accounts/copy/prepare', async (request) => {
+    const claims = await requireAuthUser(request, jwtManager);
+    const body = parseWithSchema(PrepareCopyAccountBodySchema, request.body ?? {});
+    return accountService.prepareCopyAccount(claims.userId, body);
+  });
+
+  // 2c. 停止跟单后静默将子账户可用资金划回资金账户
+  app.post('/v1/accounts/copy/:id/reclaim', async (request) => {
+    const claims = await requireAuthUser(request, jwtManager);
+    const params = parseWithSchema(AccountIdParamSchema, request.params);
+    return accountService.reclaimCopyAccountFunds(claims.userId, params.id);
+  });
+
   // 3. 一键初始化跟单账户 & API 钱包轮换
   app.post('/v1/accounts/copy/:id/initialize', async (request) => {
     const claims = await requireAuthUser(request, jwtManager);
@@ -233,5 +277,20 @@ export function registerV1Routes(app: FastifyInstance, deps: RegisterRoutesDeps)
     requireInternalToken(request, config.internalServiceToken);
     const params = parseWithSchema(AccountIdParamSchema, request.params);
     return accountService.getInternalAccountSigner(params.id);
+  });
+
+  // 6b. 内部服务接口：同币种持仓冲突时按需复用/创建隔离子账户并按缺口划转授权
+  app.post('/v1/internal/accounts/conflict-isolate', async (request) => {
+    requireInternalToken(request, config.internalServiceToken);
+    const body = parseWithSchema(InternalConflictIsolateBodySchema, request.body);
+    return accountService.isolateConflictAccount(body);
+  });
+
+  // 6c. 内部服务接口：隔离子账户全平空仓后自动将闲置余额划回主资金账户
+  app.post('/v1/internal/accounts/:id/reclaim', async (request) => {
+    requireInternalToken(request, config.internalServiceToken);
+    const params = parseWithSchema(AccountIdParamSchema, request.params);
+    const body = parseWithSchema(InternalReclaimBodySchema, request.body);
+    return accountService.reclaimCopyAccountFunds(body.userId, params.id);
   });
 }

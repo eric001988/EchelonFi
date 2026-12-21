@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   checkClickHouseHealth,
   checkPgHealth,
@@ -5,7 +6,11 @@ import {
   createPgPool,
   createServiceApp,
 } from '@echelonfi/service-kit';
+import { ClickHouseDecisionAuditWriter } from './attribution.js';
+import { ChDatasetLoader } from './ch-dataset-loader.js';
 import { loadAiResearchConfig } from './config.js';
+import { OfflineGeminiDecisionCache } from './gemini-cache.js';
+import { ExperimentRoundRepository } from './promotion-gate.js';
 import { redactErrorText } from './security.js';
 import { ResearchRepository } from './db.js';
 import { HistoryLoader } from './history-loader.js';
@@ -31,6 +36,11 @@ async function bootstrap(): Promise<void> {
     password: config.infra.clickhouse.roPassword,
     requestTimeoutMs: 20_000,
   });
+  // 专用于落盘离线研究决策对话 (model_decisions 37列) 与事后归因 (model_decision_outcomes 21列)
+  const chAuditWrite = createClickHouseClient({
+    mode: 'rw',
+    requestTimeoutMs: 20_000,
+  });
 
   const app = await createServiceApp({
     serviceName: config.serviceName,
@@ -46,6 +56,21 @@ async function bootstrap(): Promise<void> {
   });
 
   const repo = new ResearchRepository(pgPool);
+  const roundRepo = new ExperimentRoundRepository(pgPool);
+  const chDatasetLoader = new ChDatasetLoader({
+    url: config.infra.clickhouse.url,
+    database: config.infra.clickhouse.database,
+    username: chReadOnlyUser,
+    password: config.infra.clickhouse.roPassword,
+    network: config.historyNetwork,
+    pgPool,
+  });
+  const geminiCache = new OfflineGeminiDecisionCache({
+    filePath: path.resolve(process.cwd(), '.cache', 'gemini-decision-cache.jsonl'),
+    chReadOnly,
+  });
+  const auditWriter = new ClickHouseDecisionAuditWriter(chAuditWrite);
+
   const historyLoader = new HistoryLoader({
     network: config.historyNetwork,
     chReadOnly,
@@ -71,6 +96,12 @@ async function bootstrap(): Promise<void> {
     repo,
     historyLoader,
     orchestrator,
+    pgPool,
+    chReadOnly,
+    chDatasetLoader,
+    geminiCache,
+    auditWriter,
+    roundRepo,
   });
 
   let shuttingDown = false;
@@ -78,7 +109,7 @@ async function bootstrap(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     app.log.info(`收到信号 ${signal}，开始优雅关闭 ai-research-service...`);
-    await Promise.allSettled([app.close(), pgPool.end(), chReadOnly.close()]);
+    await Promise.allSettled([app.close(), pgPool.end(), chReadOnly.close(), chAuditWrite.close()]);
     process.exit(0);
   };
 

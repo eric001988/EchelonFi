@@ -7,8 +7,15 @@ import {
 } from '@echelonfi/contracts';
 import type { RedisStreamClient } from '@echelonfi/service-kit';
 import { formatClickHouseDateTime64 } from '../providers/hl-official-ws-provider.js';
-import type { MarketFillRow, WhaleFillCandidate } from '../providers/types.js';
-import type { ClickHouseMarketFillWriter } from './clickhouse-writer.js';
+import type {
+  MarketFillRow,
+  MarketTradeSliceRow,
+  WhaleFillCandidate,
+} from '../providers/types.js';
+import type {
+  ClickHouseMarketFillWriter,
+  ClickHouseTradeSliceWriter,
+} from './clickhouse-writer.js';
 import { WhaleFillDeduplicator } from './deduplicator.js';
 
 export interface InjectFillInput {
@@ -32,6 +39,7 @@ export interface InjectFillInput {
 
 export interface IngestPipelineOptions {
   chWriter: ClickHouseMarketFillWriter;
+  chSliceWriter?: ClickHouseTradeSliceWriter;
   redisStream: RedisStreamClient;
   deduplicator?: WhaleFillDeduplicator;
   onLog: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
@@ -39,21 +47,24 @@ export interface IngestPipelineOptions {
 
 /**
  * 数据接入核心管线：
- * 1) 全网 market_fills 异步批量写入 ClickHouse
+ * 1) 全网 market_fills 与 v2 切片表 hl_market_trades_slice 异步批量写入 ClickHouse
  * 2) 白名单鲸鱼成交去重、Schema 校验并推送至 Redis Stream (echelon:stream:whale-fills)
  */
 export class IngestPipeline {
   private readonly chWriter: ClickHouseMarketFillWriter;
+  private readonly chSliceWriter: ClickHouseTradeSliceWriter | null;
   private readonly redisStream: RedisStreamClient;
   private readonly deduplicator: WhaleFillDeduplicator;
   private readonly onLog: IngestPipelineOptions['onLog'];
 
   public totalMarketFillsReceived = 0;
+  public totalTradeSliceReceived = 0;
   public totalWhaleFillsPublished = 0;
   public lastFillAt: string | null = null;
 
   constructor(options: IngestPipelineOptions) {
     this.chWriter = options.chWriter;
+    this.chSliceWriter = options.chSliceWriter ?? null;
     this.redisStream = options.redisStream;
     this.deduplicator = options.deduplicator ?? new WhaleFillDeduplicator();
     this.onLog = options.onLog;
@@ -61,16 +72,26 @@ export class IngestPipeline {
 
   public start(): void {
     this.chWriter.start();
+    this.chSliceWriter?.start();
   }
 
   public async stop(): Promise<void> {
-    await this.chWriter.stopAndFlush();
+    await Promise.all([
+      this.chWriter.stopAndFlush(),
+      this.chSliceWriter ? this.chSliceWriter.stopAndFlush() : Promise.resolve(),
+    ]);
   }
 
   public handleMarketFill(row: MarketFillRow): void {
     this.totalMarketFillsReceived += 1;
     this.lastFillAt = new Date().toISOString();
     this.chWriter.enqueue(row);
+  }
+
+  public handleMarketTradeSlice(row: MarketTradeSliceRow): void {
+    this.totalTradeSliceReceived += 1;
+    this.lastFillAt = new Date().toISOString();
+    this.chSliceWriter?.enqueue(row);
   }
 
   public async handleWhaleFill(candidate: WhaleFillCandidate): Promise<string | null> {
@@ -194,7 +215,11 @@ export class IngestPipeline {
       totalMarketFillsPersisted: this.chWriter.totalPersisted,
       totalMarketFillsFailed: this.chWriter.totalFailed,
       marketFillsBufferSize: this.chWriter.getBufferSize(),
-      lastPersistedAt: this.chWriter.lastPersistedAt,
+      totalTradeSliceReceived: this.totalTradeSliceReceived,
+      totalTradeSlicePersisted: this.chSliceWriter?.totalPersisted ?? 0,
+      totalTradeSliceFailed: this.chSliceWriter?.totalFailed ?? 0,
+      tradeSliceBufferSize: this.chSliceWriter?.getBufferSize() ?? 0,
+      lastPersistedAt: this.chSliceWriter?.lastPersistedAt ?? this.chWriter.lastPersistedAt,
       totalWhaleFillsPublished: this.totalWhaleFillsPublished,
       totalWhaleFillsDeduplicated: this.deduplicator.totalDeduplicated,
       lastFillAt: this.lastFillAt,

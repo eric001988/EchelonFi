@@ -56,7 +56,8 @@ export class WhaleFillStreamConsumer {
 
   async start(): Promise<void> {
     if (this.running) return;
-    // 使用 '0' 创建消费组，兼容服务上线前或离线期间已写入 Stream 的历史积压消息补消费
+    // 使用 '0' 创建消费组并补消费 PEL，确保重启/故障期间不漏减仓/平仓信号；
+    // 积压中的陈旧开/加仓信号由 CopyEngine 按 maxSignalAgeMs 统一跳过，不会配当前行情追单
     await this.streamClient.ensureConsumerGroup(
       REDIS_STREAMS.WHALE_FILLS,
       this.groupName,

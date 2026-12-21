@@ -113,9 +113,18 @@ export function generateCloid(): `0x${string}` {
   return `0x${crypto.randomBytes(16).toString('hex')}`;
 }
 
+interface SimPositionRecord {
+  szi: number;
+  entryPx: number;
+  leverageValue: number;
+  marginUsedUsdc?: number;
+  positionValueUsdc?: number;
+  unrealizedPnlUsdc?: number;
+}
+
 interface SimAccountState {
   equityUsdc: number;
-  positions: Map<string, { szi: number; entryPx: number }>;
+  positions: Map<string, SimPositionRecord>;
   openOrders: Map<number, OpenOrderSnapshot>;
 }
 
@@ -170,11 +179,26 @@ export class DryRunExecutionAdapter implements ExecutionAdapter {
   setSimAccountState(
     address: `0x${string}`,
     equityUsdc: number,
-    positions: Array<{ coin: string; szi: number; entryPx: number }> = [],
+    positions: Array<{
+      coin: string;
+      szi: number;
+      entryPx: number;
+      leverageValue?: number;
+      marginUsedUsdc?: number;
+      positionValueUsdc?: number;
+      unrealizedPnlUsdc?: number;
+    }> = [],
   ): void {
-    const posMap = new Map<string, { szi: number; entryPx: number }>();
+    const posMap = new Map<string, SimPositionRecord>();
     for (const p of positions) {
-      posMap.set(p.coin.toUpperCase(), { szi: p.szi, entryPx: p.entryPx });
+      posMap.set(p.coin.toUpperCase(), {
+        szi: p.szi,
+        entryPx: p.entryPx,
+        leverageValue: p.leverageValue !== undefined && p.leverageValue > 0 ? p.leverageValue : 5,
+        ...(p.marginUsedUsdc !== undefined ? { marginUsedUsdc: p.marginUsedUsdc } : {}),
+        ...(p.positionValueUsdc !== undefined ? { positionValueUsdc: p.positionValueUsdc } : {}),
+        ...(p.unrealizedPnlUsdc !== undefined ? { unrealizedPnlUsdc: p.unrealizedPnlUsdc } : {}),
+      });
     }
     this.simAccounts.set(address.toLowerCase(), {
       equityUsdc,
@@ -264,16 +288,30 @@ export class DryRunExecutionAdapter implements ExecutionAdapter {
     copyAccountAddress: `0x${string}`,
   ): Promise<AccountChainSnapshot> {
     const acc = this.getOrCreateSimAccount(copyAccountAddress);
+    let totalMarginUsedUsdc = 0;
+    const positions = [...acc.positions.entries()].map(([coin, pos]) => {
+      const lev = pos.leverageValue > 0 ? pos.leverageValue : 5;
+      const positionValueUsdc =
+        pos.positionValueUsdc !== undefined ? pos.positionValueUsdc : Math.abs(pos.szi) * pos.entryPx;
+      const marginUsedUsdc =
+        pos.marginUsedUsdc !== undefined ? pos.marginUsedUsdc : positionValueUsdc / lev;
+      totalMarginUsedUsdc += marginUsedUsdc;
+      return {
+        coin,
+        szi: pos.szi,
+        entryPx: pos.entryPx,
+        leverageValue: lev,
+        marginUsedUsdc,
+        positionValueUsdc,
+        ...(pos.unrealizedPnlUsdc !== undefined ? { unrealizedPnlUsdc: pos.unrealizedPnlUsdc } : {}),
+      };
+    });
     return {
       address: copyAccountAddress,
       accountValueUsdc: acc.equityUsdc,
       withdrawableUsdc: acc.equityUsdc,
-      positions: [...acc.positions.entries()].map(([coin, pos]) => ({
-        coin,
-        szi: pos.szi,
-        entryPx: pos.entryPx,
-        leverageValue: 5,
-      })),
+      totalMarginUsedUsdc,
+      positions,
       timeMs: Date.now(),
     };
   }
@@ -348,18 +386,27 @@ export class DryRunExecutionAdapter implements ExecutionAdapter {
     const builderFee = notional * (params.builder.f / 100_000);
     acc.equityUsdc = Math.max(0, acc.equityUsdc - takerFee - builderFee);
 
+    const effectiveLev =
+      params.leverage !== undefined && params.leverage > 0
+        ? params.leverage
+        : existing?.leverageValue ?? 5;
     if (Math.abs(nextSzi) < 1e-9) {
       acc.positions.delete(coinUpper);
     } else if (!existing || Math.sign(prevSzi) !== Math.sign(nextSzi)) {
-      acc.positions.set(coinUpper, { szi: nextSzi, entryPx: fillPx });
+      acc.positions.set(coinUpper, { szi: nextSzi, entryPx: fillPx, leverageValue: effectiveLev });
     } else if (Math.abs(nextSzi) > Math.abs(prevSzi)) {
       const totalNotional = Math.abs(prevSzi) * existing.entryPx + actualFillSz * fillPx;
       acc.positions.set(coinUpper, {
         szi: nextSzi,
         entryPx: totalNotional / Math.abs(nextSzi),
+        leverageValue: effectiveLev,
       });
     } else {
-      acc.positions.set(coinUpper, { szi: nextSzi, entryPx: existing.entryPx });
+      acc.positions.set(coinUpper, {
+        szi: nextSzi,
+        entryPx: existing.entryPx,
+        leverageValue: existing.leverageValue,
+      });
     }
 
     return {
@@ -611,17 +658,31 @@ function mapClearinghouseResponse(
   address: `0x${string}`,
   state: Awaited<ReturnType<HlInfoReader['getClearinghouseState']>>,
 ): AccountChainSnapshot {
+  const totalMarginUsedUsdc = Number(state.marginSummary.totalMarginUsed);
   return {
     address,
     accountValueUsdc: Number(state.marginSummary.accountValue),
     withdrawableUsdc: Number(state.withdrawable),
+    ...(Number.isFinite(totalMarginUsedUsdc) && totalMarginUsedUsdc >= 0
+      ? { totalMarginUsedUsdc }
+      : {}),
     positions: state.assetPositions
-      .map((ap) => ({
-        coin: ap.position.coin,
-        szi: Number(ap.position.szi),
-        entryPx: Number(ap.position.entryPx ?? 0),
-        leverageValue: Number(ap.position.leverage.value ?? 1),
-      }))
+      .map((ap) => {
+        const marginUsedUsdc = Number(ap.position.marginUsed);
+        const positionValueUsdc = Number(ap.position.positionValue);
+        const unrealizedPnlUsdc = Number(ap.position.unrealizedPnl);
+        return {
+          coin: ap.position.coin,
+          szi: Number(ap.position.szi),
+          entryPx: Number(ap.position.entryPx ?? 0),
+          leverageValue: Number(ap.position.leverage.value ?? 1),
+          ...(Number.isFinite(marginUsedUsdc) && marginUsedUsdc >= 0 ? { marginUsedUsdc } : {}),
+          ...(Number.isFinite(positionValueUsdc) && positionValueUsdc >= 0
+            ? { positionValueUsdc }
+            : {}),
+          ...(Number.isFinite(unrealizedPnlUsdc) ? { unrealizedPnlUsdc } : {}),
+        };
+      })
       .filter((p) => p.szi !== 0),
     timeMs: state.time,
   };

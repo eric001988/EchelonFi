@@ -69,6 +69,7 @@ export class InMemoryEngineRepository implements EngineRepository {
       decisionEnabled: input.decisionEnabled,
       allowEarlyReduce: input.allowEarlyReduce,
       decoupledCoins: [],
+      coinAccountRoutes: {},
       createdAt: now,
       updatedAt: now,
     };
@@ -153,6 +154,21 @@ export class InMemoryEngineRepository implements EngineRepository {
     const updated: SubscriptionDto = {
       ...existing,
       decoupledCoins: [...existing.decoupledCoins, upper],
+      updatedAt: new Date().toISOString(),
+    };
+    this.subscriptions.set(id, updated);
+    return updated;
+  }
+
+  async updateSubscriptionCoinRoutes(
+    id: string,
+    coinAccountRoutes: NonNullable<SubscriptionDto['coinAccountRoutes']>,
+  ): Promise<SubscriptionDto | null> {
+    const existing = this.subscriptions.get(id);
+    if (!existing) return null;
+    const updated: SubscriptionDto = {
+      ...existing,
+      coinAccountRoutes: { ...coinAccountRoutes },
       updatedAt: new Date().toISOString(),
     };
     this.subscriptions.set(id, updated);

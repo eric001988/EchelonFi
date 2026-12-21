@@ -228,6 +228,110 @@ body,
   background: var(--accent-red);
 }
 
+/* 全局实时资金概览条 */
+.balance-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 6px 14px;
+  min-height: 40px;
+  background: #0c1016;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.balance-bar-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.balance-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.balance-chip-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.balance-chip-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.balance-chip-val small {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.balance-chip-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.balance-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.balance-alert-btn {
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: var(--accent-amber-dim);
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* LLM Wiki 阅读器样式 */
+.wiki-inline-code {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  font-size: 11.5px;
+  color: var(--accent-cyan);
+}
+
+.wiki-link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent-cyan);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.wiki-quote {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.06);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.balance-alert-btn:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+
 /* 主体容器 */
 .main-content {
   flex: 1;
@@ -715,4 +819,117 @@ body,
   text-align: center;
   color: var(--text-muted);
   font-size: 12.5px;
+}
+
+/* 历史数据跟单模拟回测与 K 线看板 */
+.backtest-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+}
+
+.bt-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bt-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.bt-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bt-pill {
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.bt-pill:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.bt-pill.active {
+  background: var(--accent-cyan-dim);
+  color: var(--accent-cyan);
+  border-color: rgba(56, 189, 248, 0.4);
+  font-weight: 600;
+}
+
+.bt-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+.bt-coins-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bt-coin-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bt-coin-tab.active {
+  background: var(--accent-cyan-dim);
+  color: var(--text-primary);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.chart-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: #0d1117;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 12px;
+  min-height: 20px;
+}
+
+.chart-canvas {
+  width: 100%;
+  position: relative;
+}
+
+.bt-row-active {
+  background: rgba(56, 189, 248, 0.12) !important;
 }

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>EchelonFi · 现状功能模块思维导图</title>
+<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+<style>
+  body { background: var(--background, #0d1117); color: var(--foreground, #e6edf3); margin: 0; font-size: 14px; }
+  .card { background: var(--card, #161b22); border: 1px solid var(--border, #30363d); border-radius: 14px; }
+  .muted { color: var(--muted-foreground, #8b949e); }
+  .btn { background: var(--content, #0f141b); border: 1px solid var(--border, #30363d); color: var(--foreground, #e6edf3); }
+  svg text { font-family: inherit; }
+  .br, .lf, .ln { transition: opacity 160ms ease; }
+  .dim { opacity: 0.15; }
+  .br { cursor: pointer; }
+  .lf { cursor: default; }
+  #tip { position: fixed; pointer-events: none; max-width: 280px; z-index: 10; }
+</style>
+</head>
+<body>
+<div class="max-w-[1280px] mx-auto px-4 py-5 space-y-4">
+  <div class="flex flex-wrap items-end justify-between gap-3">
+    <div>
+      <h1 class="text-xl font-semibold">EchelonFi 现状功能模块</h1>
+      <p class="muted text-sm mt-1">8 个模块 · 每个模块下是已经能用的功能。点击彩色分支折叠，悬停功能看说明。</p>
+    </div>
+    <div class="flex gap-2 text-sm">
+      <button id="expand" class="btn px-3 py-1.5 rounded-lg">全部展开</button>
+      <button id="collapse" class="btn px-3 py-1.5 rounded-lg">只看模块</button>
+    </div>
+  </div>
+  <div class="card p-3 overflow-x-auto">
+    <svg id="mm" class="w-full min-w-[980px] h-auto"></svg>
+  </div>
+</div>
+<div id="tip" class="card px-3 py-2 text-sm hidden"></div>
+
+<script>
+const BR = [
+  { side: 'R', t: 'Web 终端', p: ':5180', c: '#3b82f6', L: [
+    ['钱包登录', '任意链钱包签名即可登录，不产生 Privy 费用'],
+    ['资金账户', '主资金账户余额、充值地址、显式签名提现'],
+    ['锦鲤池', '活跃锦鲤列表：风险风格标签、V2 验真、自动剔除异常'],
+    ['一键跟单', '选锦鲤组合 → 主账户直连跟单，冲突时自动隔离'],
+    ['历史回测', 'K 线看板对比盲跟与决策模型的收益'],
+    ['AI 研究台', '前向 Shadow、Skill 版本库、LLM Wiki 阅读'],
+    ['日志审计', '操作 / 交易日志 + 模型 37 列完整对话'],
+    ['系统状态', '8 个服务健康矩阵 + 采集服务实时监控'],
+  ]},
+  { side: 'R', t: '数据采集', p: ':4108 · 4104 · 4101', c: '#06b6d4', L: [
+    ['371 永续宇宙', '178 原生 + 193 HIP-3，自动跟踪上下架'],
+    ['实时成交切片', '4 分片 WebSocket 采集全网双边成交'],
+    ['K 线与资金费', '15m / 1h / 4h 已收盘 K 线 + 每小时资金费'],
+    ['三级漏斗回溯', 'L1 预筛 → L2 剪枝 → L3 拉取 90 天全量记录'],
+    ['持仓浮亏快照', '定时抓取候选人持仓，识别扛单洗白'],
+    ['情报分类脱敏', '4 线程抓 11 个源，8 类事件，原文物理隔离'],
+    ['锦鲤信号接入', '订阅被跟锦鲤实时成交，去重推入信号流'],
+  ]},
+  { side: 'R', t: '锦鲤雷达', p: ':4103', c: '#f59e0b', L: [
+    ['四大反作弊', '对冲套利 / 做市高频 / 扛单马丁 / 运气样本'],
+    ['全摩擦净期望', '计入手续费、滑点、15-60s 延迟与 Builder Fee'],
+    ['S / A / B 评级', '五维可跟单评分 + 版本化规则集'],
+    ['风险风格标签', '按杠杆、回撤、频率划分 保守 / 均衡 / 激进'],
+    ['常驻增量结算', '新回溯的交易者自动排队结算，过期自动复算'],
+  ]},
+  { side: 'L', t: '决策机器人', p: ':4105', c: '#a855f7', L: [
+    ['Skill 版本库', 'v2.0.0 线上生效，v3.0 / v3.1 验证中'],
+    ['Gemini 决策', '匿名提示词调用 gemini-decision-2'],
+    ['硬风控兜底', '风控优先否决，模型异常一律保守跳过'],
+    ['前向 Shadow', '候选版本异步陪跑，不影响实盘'],
+    ['37 列审计', '每次决策的提示词、返回与命中 Skill 全部落盘'],
+  ]},
+  { side: 'L', t: '账户体系', p: ':4102', c: '#10b981', L: [
+    ['签名登录', 'SIWE 签名 + 防重放'],
+    ['主账户直连', '签发 30 天无提币权限 Agent，0 子账户 0 划转'],
+    ['冲突按需隔离', '同币冲突才派生/复用子账户，平仓后回收'],
+    ['提现签名守卫', '提现必须原钱包显式签名'],
+  ]},
+  { side: 'L', t: '跟单引擎', p: ':4106', c: '#22c55e', L: [
+    ['信号消费', '从 Redis 信号流匹配订阅并计算仓位'],
+    ['1.0x 倍数上限', '默认锁死模型放大倍数'],
+    ['追高拦截', '价格已大幅偏离时放弃开仓；平仓永久直通'],
+    ['安全停单', '共享主账户停单只平本订阅仓位'],
+  ]},
+  { side: 'L', t: 'AI 研究中心', p: ':4107', c: '#ec4899', L: [
+    ['跟单回测', '历史数据模拟跟单，严格零未来信息'],
+    ['实验归因', '每轮实验的超额收益拆解到 Skill'],
+    ['封存锁', '盲测窗口只能使用一次，物理锁定'],
+    ['LLM Wiki', '22 份匿名研究档案，防路径穿越只读'],
+  ]},
+  { side: 'L', t: '共享底座', p: 'packages · infra', c: '#64748b', L: [
+    ['PostgreSQL', '账户、订阅、候选漏斗、锦鲤池、规则与实验'],
+    ['ClickHouse', '交易明细、K 线、决策审计、脱敏情报'],
+    ['Redis', '实时信号总线与白名单缓存'],
+    ['4 个共享包', 'contracts · decision-core · hl-sdk · service-kit'],
+  ]},
+];
+
+const NS = 'http://www.w3.org/2000/svg';
+const svg = document.getElementById('mm');
+const tip = document.getElementById('tip');
+const open = new Set(BR.map((_, i) => i));
+let hoverBr = null;
+
+const VW = 1200, CX = 600, ROW = 34, GAP = 24;
+const ROOT_W = 200;
+const BX = { R: 830, L: 370 }, BW = 176;
+const LX = { R: 960, L: 240 };
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function textW(s, size) {
+  let w = 0;
+  for (const ch of s) w += /[\u4e00-\u9fff]/.test(ch) ? size : size * 0.58;
+  return w;
+}
+function curve(x1, y1, x2, y2) {
+  const mx = (x1 + x2) / 2;
+  return `M${x1} ${y1} C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`;
+}
+
+function render() {
+  svg.innerHTML = '';
+  const sides = { R: [], L: [] };
+  BR.forEach((b, i) => sides[b.side].push(i));
+  const rows = s => sides[s].reduce((a, i) => a + (open.has(i) ? BR[i].L.length : 1), 0) * ROW + (sides[s].length - 1) * GAP;
+  const H = Math.max(rows('R'), rows('L')) + 80;
+  svg.setAttribute('viewBox', `0 0 ${VW} ${H}`);
+  const CY = H / 2;
+
+  const gLinks = el('g', {}, svg);
+  const gNodes = el('g', {}, svg);
+
+  for (const s of ['R', 'L']) {
+    let y = CY - rows(s) / 2;
+    const dir = s === 'R' ? 1 : -1;
+    sides[s].forEach(i => {
+      const b = BR[i];
+      const n = open.has(i) ? b.L.length : 1;
+      const blockH = n * ROW;
+      const by = y + blockH / 2;
+      const dimBr = hoverBr !== null && hoverBr !== i;
+
+      // 根 → 分支
+      el('path', { class: 'ln' + (dimBr ? ' dim' : ''), d: curve(CX + dir * ROOT_W / 2, CY, BX[s] - dir * BW / 2, by), fill: 'none', stroke: b.c, 'stroke-width': 3, 'stroke-linecap': 'round' }, gLinks);
+
+      // 分支节点
+      const g = el('g', { class: 'br' + (dimBr ? ' dim' : '') }, gNodes);
+      el('rect', { x: BX[s] - BW / 2, y: by - 22, width: BW, height: 44, rx: 22, fill: b.c }, g);
+      el('text', { x: BX[s], y: by - 1, 'text-anchor': 'middle', 'font-size': 15, 'font-weight': 700, fill: '#fff' }, g).textContent = b.t;
+      el('text', { x: BX[s], y: by + 15, 'text-anchor': 'middle', 'font-size': 12, fill: '#ffffffcc' }, g).textContent = b.p;
+      if (!open.has(i)) {
+        el('circle', { cx: BX[s] + dir * (BW / 2 + 14), cy: by, r: 11, fill: 'var(--card, #161b22)', stroke: b.c, 'stroke-width': 1.5 }, g);
+        el('text', { x: BX[s] + dir * (BW / 2 + 14), y: by + 4, 'text-anchor': 'middle', 'font-size': 12, fill: b.c }, g).textContent = b.L.length;
+      }
+      g.addEventListener('click', () => { open.has(i) ? open.delete(i) : open.add(i); render(); });
+      g.addEventListener('mouseenter', () => { hoverBr = i; render(); });
+      g.addEventListener('mouseleave', () => { hoverBr = null; render(); });
+
+      // 叶子
+      if (open.has(i)) {
+        b.L.forEach(([t, d], j) => {
+          const ly = y + j * ROW + ROW / 2;
+          const w = textW(t, 13) + 34;
+          const x0 = s === 'R' ? LX.R : LX.L - w;
+          const anchorX = s === 'R' ? x0 : x0 + w;
+          el('path', { class: 'ln' + (dimBr ? ' dim' : ''), d: curve(BX[s] + dir * BW / 2, by, anchorX, ly), fill: 'none', stroke: b.c, 'stroke-width': 1.6, opacity: 0.75 }, gLinks);
+          const lg = el('g', { class: 'lf' + (dimBr ? ' dim' : '') }, gNodes);
+          el('rect', { x: x0, y: ly - 13, width: w, height: 26, rx: 13, fill: 'var(--card, #161b22)', stroke: b.c, 'stroke-width': 1.2 }, lg);
+          el('circle', { cx: x0 + 13, cy: ly, r: 4, fill: b.c }, lg);
+          el('text', { x: x0 + 23, y: ly + 4.5, 'font-size': 13, fill: 'var(--foreground, #e6edf3)' }, lg).textContent = t;
+          lg.addEventListener('mousemove', ev => {
+            tip.innerHTML = `<div class="font-medium" style="color:${b.c}">${b.t} · ${t}</div><div class="muted mt-0.5">${d}</div>`;
+            tip.classList.remove('hidden');
+            tip.style.left = Math.min(ev.clientX + 14, window.innerWidth - 300) + 'px';
+            tip.style.top = (ev.clientY + 14) + 'px';
+          });
+          lg.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+        });
+      }
+      y += blockH + GAP;
+    });
+  }
+
+  // 根节点
+  const r = el('g', {}, gNodes);
+  el('rect', { x: CX - ROOT_W / 2, y: CY - 34, width: ROOT_W, height: 68, rx: 20, fill: 'var(--foreground, #e6edf3)' }, r);
+  el('text', { x: CX, y: CY - 4, 'text-anchor': 'middle', 'font-size': 18, 'font-weight': 700, fill: 'var(--background, #0d1117)' }, r).textContent = 'EchelonFi 雁阵';
+  el('text', { x: CX, y: CY + 18, 'text-anchor': 'middle', 'font-size': 12, fill: 'var(--background, #0d1117)', opacity: 0.7 }, r).textContent = '8 模块 · 现状已落地';
+}
+
+document.getElementById('expand').onclick = () => { BR.forEach((_, i) => open.add(i)); render(); };
+document.getElementById('collapse').onclick = () => { open.clear(); render(); };
+render();
+</script>
+</body>
+</html>

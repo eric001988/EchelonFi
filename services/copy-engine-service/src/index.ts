@@ -1,8 +1,10 @@
 import {
   checkPgHealth,
   checkRedisHealth,
+  createClickHouseClient,
   createPgPool,
   createRedisClient,
+  recordUserOperationLog,
 } from '@echelonfi/service-kit';
 import { createCopyEngineApp } from './app.js';
 import { HttpAccountClient } from './clients/account-client.js';
@@ -32,7 +34,6 @@ async function main(): Promise<void> {
   const repo = new PgEngineRepository(pool);
   const decisionClient = new HttpDecisionClient({
     baseUrl: config.decisionServiceUrl,
-    timeoutMs: config.decisionTimeoutMs,
   });
 
   const accountClient = new HttpAccountClient({
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
 
   const publisher = new RedisExecutionReportPublisher(redis);
   const jwtVerifier = new JwksJwtVerifier(config.accountServiceUrl);
+  const clickhouseRw = createClickHouseClient({ mode: 'rw' });
   const engine = new CopyEngine({
     config,
     repo,
@@ -60,6 +62,11 @@ async function main(): Promise<void> {
     decisionEvaluator: decisionClient,
     streamPublisher: publisher,
     accountSignerProvider: accountClient,
+    operationLogRecorder: (input) =>
+      recordUserOperationLog(input, {
+        clickhouse: clickhouseRw,
+        onWarn: (message, meta) => console.warn(`[copy-engine][operation-logger] ${message}`, meta ?? {}),
+      }),
   });
 
   // 启动时自动同步并恢复活跃订阅与持仓状态
@@ -119,7 +126,7 @@ async function main(): Promise<void> {
     reconciler.stop();
     await streamConsumer.stop();
     await app.close();
-    await Promise.allSettled([consumerRedis.quit(), redis.quit(), pool.end()]);
+    await Promise.allSettled([consumerRedis.quit(), redis.quit(), pool.end(), clickhouseRw.close()]);
     process.exit(0);
   };
 

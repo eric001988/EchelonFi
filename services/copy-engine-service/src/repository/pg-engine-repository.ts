@@ -44,6 +44,7 @@ interface SubscriptionRow {
   decision_enabled: boolean;
   allow_early_reduce: boolean;
   decoupled_coins: string[];
+  coin_account_routes?: NonNullable<SubscriptionDto['coinAccountRoutes']> | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -121,6 +122,10 @@ function mapSubscription(row: SubscriptionRow): SubscriptionDto {
     decisionEnabled: Boolean(row.decision_enabled),
     allowEarlyReduce: Boolean(row.allow_early_reduce),
     decoupledCoins: Array.isArray(row.decoupled_coins) ? row.decoupled_coins : [],
+    coinAccountRoutes:
+      row.coin_account_routes && typeof row.coin_account_routes === 'object'
+        ? row.coin_account_routes
+        : {},
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -362,6 +367,20 @@ export class PgEngineRepository implements EngineRepository {
        WHERE id = $2
        RETURNING *`,
       [JSON.stringify(updated), id],
+    );
+    return res.rows[0] ? mapSubscription(res.rows[0]) : null;
+  }
+
+  async updateSubscriptionCoinRoutes(
+    id: string,
+    coinAccountRoutes: NonNullable<SubscriptionDto['coinAccountRoutes']>,
+  ): Promise<SubscriptionDto | null> {
+    const res = await this.pool.query<SubscriptionRow>(
+      `UPDATE engine.subscriptions
+       SET coin_account_routes = $1::jsonb, updated_at = NOW()
+       WHERE id = $2
+       RETURNING *`,
+      [JSON.stringify(coinAccountRoutes), id],
     );
     return res.rows[0] ? mapSubscription(res.rows[0]) : null;
   }

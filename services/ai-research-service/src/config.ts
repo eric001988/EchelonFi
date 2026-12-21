@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { SERVICE_PORTS, type NetworkMode } from '@echelonfi/contracts';
 import {
   getOptionalEnv,
@@ -24,6 +25,8 @@ export interface AiResearchConfig {
   copyEngineUrl: string;
   defaultLookbackDays: number;
   defaultCandidateLimit: number;
+  wikiDir: string;
+  dataCenterUrl: string;
 }
 
 /**
@@ -58,5 +61,13 @@ export function loadAiResearchConfig(): AiResearchConfig {
       30,
       Math.max(20, Number(getOptionalEnv('AI_RESEARCH_CANDIDATE_LIMIT', '25'))),
     ),
+    wikiDir: getOptionalEnv(
+      'ECHELONFI_WIKI_DIR',
+      path.resolve('/Users/qwusr/Documents/EchelonFi', 'docs/llm-wiki'),
+    )!,
+    dataCenterUrl: getOptionalEnv(
+      'DATA_CENTER_URL',
+      `http://127.0.0.1:${SERVICE_PORTS.dataCenter}`,
+    )!,
   };
 }

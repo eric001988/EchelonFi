@@ -13,7 +13,6 @@ export interface CopyEngineConfig {
   builderAddress: `0x${string}`;
   builderFeeTenthsBps: typeof BUILDER_FEE_TENTHS_BPS;
   decisionServiceUrl: string;
-  decisionTimeoutMs: number;
   accountServiceUrl: string;
   internalServiceToken: string;
   streamGroup: string;
@@ -24,6 +23,10 @@ export interface CopyEngineConfig {
   stopLossLimitSlippageBps: number;
   minOrderNotionalUsdc: number;
   maxSubscriptionsPerUser: number;
+  /** 实盘开/加仓信号最大年龄（毫秒）：now − 锦鲤成交时间超过此值则跳过开/加仓，减/平仓照常 */
+  maxSignalAgeMs: number;
+  /** 实盘决策放大上限（默认 1.0，未通过前向大样本验证前锁死禁止 1.25x 放大） */
+  maxDecisionMultiplier: number;
   hlApiUrl?: string;
   enableStreamConsumer: boolean;
   enableReconciler: boolean;
@@ -70,6 +73,18 @@ export function loadCopyEngineConfig(): CopyEngineConfig {
   const requireAuth =
     rawRequireAuth !== undefined ? rawRequireAuth === 'true' : nodeEnv === 'production';
 
+  const maxSignalAgeMs = Number(getOptionalEnv('COPY_ENGINE_MAX_SIGNAL_AGE_MS', '30000'));
+  if (!Number.isFinite(maxSignalAgeMs) || maxSignalAgeMs <= 0) {
+    throw new Error('COPY_ENGINE_MAX_SIGNAL_AGE_MS 必须为正数毫秒值');
+  }
+
+  const rawMaxDecisionMultiplier = Number(
+    getOptionalEnv('COPY_ENGINE_MAX_DECISION_MULTIPLIER', '1.0'),
+  );
+  const maxDecisionMultiplier = Number.isFinite(rawMaxDecisionMultiplier)
+    ? Math.min(1.25, Math.max(0.25, rawMaxDecisionMultiplier))
+    : 1.0;
+
   return {
     port: Number(getOptionalEnv('COPY_ENGINE_PORT', getOptionalEnv('PORT', String(SERVICE_PORTS.copyEngine)))),
     host: getOptionalEnv('COPY_ENGINE_HOST', '127.0.0.1')!,
@@ -81,7 +96,6 @@ export function loadCopyEngineConfig(): CopyEngineConfig {
       'DECISION_SERVICE_URL',
       `http://127.0.0.1:${SERVICE_PORTS.decision}`,
     )!,
-    decisionTimeoutMs: Number(getOptionalEnv('DECISION_TIMEOUT_MS', '400')),
     accountServiceUrl: getOptionalEnv(
       'ACCOUNT_SERVICE_URL',
       `http://127.0.0.1:${SERVICE_PORTS.account}`,
@@ -98,6 +112,8 @@ export function loadCopyEngineConfig(): CopyEngineConfig {
     stopLossLimitSlippageBps: Number(getOptionalEnv('COPY_ENGINE_SL_SLIPPAGE_BPS', '300')),
     minOrderNotionalUsdc: Number(getOptionalEnv('COPY_ENGINE_MIN_NOTIONAL_USDC', '10')),
     maxSubscriptionsPerUser: Number(getOptionalEnv('COPY_ENGINE_MAX_SUBS_PER_USER', '5')),
+    maxSignalAgeMs,
+    maxDecisionMultiplier,
     hlApiUrl: getOptionalEnv('HL_API_URL'),
     enableStreamConsumer: getOptionalEnv('COPY_ENGINE_ENABLE_STREAM', 'true') !== 'false',
     enableReconciler: getOptionalEnv('COPY_ENGINE_ENABLE_RECONCILER', 'true') !== 'false',

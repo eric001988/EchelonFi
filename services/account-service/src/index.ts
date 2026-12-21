@@ -1,4 +1,10 @@
-import { checkPgHealth, createPgPool, maskSecret } from '@echelonfi/service-kit';
+import {
+  checkPgHealth,
+  createClickHouseClient,
+  createPgPool,
+  maskSecret,
+  recordUserOperationLog,
+} from '@echelonfi/service-kit';
 import { buildAccountServiceApp } from './app.js';
 import { loadAccountServiceConfig } from './config.js';
 import { AesGcmCipher } from './crypto/aes-gcm.js';
@@ -25,6 +31,10 @@ async function main(): Promise<void> {
   const cipher = new AesGcmCipher(config.apiAgentEncryptionKey);
   const privyProvider = new SdkPrivyWalletProvider(config);
   const hlExecutor = new SdkHlAccountExecutor(privyProvider);
+  const clickhouseRw = createClickHouseClient({ mode: 'rw' });
+  let warnLog: (message: string, meta?: Record<string, unknown>) => void = (message, meta) => {
+    console.warn(`[account-service][operation-logger] ${message}`, meta ?? {});
+  };
   const accountService = new AccountService({
     config,
     repo,
@@ -32,6 +42,12 @@ async function main(): Promise<void> {
     cipher,
     privyProvider,
     hlExecutor,
+    onOperationLogWarn: (message, meta) => warnLog(message, meta),
+    operationLogRecorder: (input) =>
+      recordUserOperationLog(input, {
+        clickhouse: clickhouseRw,
+        onWarn: (message, meta) => warnLog(message, meta),
+      }),
   });
 
   const app = await buildAccountServiceApp({
@@ -51,6 +67,7 @@ async function main(): Promise<void> {
       };
     },
   });
+  warnLog = (message, meta) => app.log.warn(meta ?? {}, message);
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -59,7 +76,7 @@ async function main(): Promise<void> {
     app.log.info({ signal }, 'account-service 开始优雅退出');
     try {
       await app.close();
-      await pool.end();
+      await Promise.allSettled([pool.end(), clickhouseRw.close()]);
       app.log.info('account-service 已释放端口与数据库连接');
       process.exit(0);
     } catch (err) {

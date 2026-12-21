@@ -53,6 +53,7 @@ export interface CreateCopyEngineAppOptions {
   config: CopyEngineConfig;
   engine: CopyEngine;
   jwtVerifier?: JwtAuthVerifier;
+  /** @deprecated 历史回放强制 dryRun，禁止真实下单，此项被忽略（保留仅为兼容调用签名） */
   realReplayAdapter?: ExecutionAdapter;
   healthCheck?: () => Promise<Record<string, DependencyHealth>>;
   logger?: boolean;
@@ -185,17 +186,17 @@ export async function createCopyEngineApp(
     return engine.repo.listExecutions(query);
   });
 
-  // 8. 测试网历史信号回放入口
+  // 8. 历史信号回放入口（强制 dryRun，禁止真实下单；按历史 asOfMs 决策、按历史成交价定价）
   app.post('/v1/replay/run', async (request) => {
     const body = parseWithSchema(ExtendedReplayRequestSchema, request.body);
     return runHistoricalReplay({
       config,
       input: {
         ...body,
+        dryRun: true,
         whaleAddress: body.whaleAddress as `0x${string}`,
       },
       decisionEvaluator: engine.decisionEvaluator,
-      realAdapter: options.realReplayAdapter,
     });
   });
 

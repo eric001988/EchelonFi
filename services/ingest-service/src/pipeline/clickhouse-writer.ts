@@ -1,5 +1,5 @@
 import type { ClickHouseClient } from '@clickhouse/client';
-import type { MarketFillRow } from '../providers/types.js';
+import type { MarketFillRow, MarketTradeSliceRow } from '../providers/types.js';
 
 export interface ClickHouseWriterOptions {
   client: ClickHouseClient;
@@ -7,19 +7,22 @@ export interface ClickHouseWriterOptions {
   flushIntervalMs: number;
   maxBufferSize: number;
   onLog: (level: 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => void;
+  /** 目标写入表名，默认兼容旧表 echelonfi.market_fills */
+  table?: string;
 }
 
 /**
- * ClickHouse market_fills 批量写入器（满足 1s 或 200 条触发批量落库，支持优雅退出全量刷盘）
+ * ClickHouse 通用异步批量写入器（默认兼容旧表 echelonfi.market_fills，支持优雅退出全量刷盘）
  */
-export class ClickHouseMarketFillWriter {
+export class ClickHouseBatchWriter<Row> {
   private readonly client: ClickHouseClient;
+  private readonly table: string;
   private readonly batchSize: number;
   private readonly flushIntervalMs: number;
   private readonly maxBufferSize: number;
   private readonly onLog: ClickHouseWriterOptions['onLog'];
 
-  private buffer: MarketFillRow[] = [];
+  private buffer: Row[] = [];
   private timer: NodeJS.Timeout | null = null;
   private activeFlush: Promise<void> | null = null;
   private stopped = false;
@@ -28,8 +31,9 @@ export class ClickHouseMarketFillWriter {
   public totalFailed = 0;
   public lastPersistedAt: string | null = null;
 
-  constructor(options: ClickHouseWriterOptions) {
+  constructor(options: ClickHouseWriterOptions & { table: string }) {
     this.client = options.client;
+    this.table = options.table;
     this.batchSize = options.batchSize;
     this.flushIntervalMs = options.flushIntervalMs;
     this.maxBufferSize = options.maxBufferSize;
@@ -44,13 +48,14 @@ export class ClickHouseMarketFillWriter {
     }, this.flushIntervalMs);
   }
 
-  public enqueue(row: MarketFillRow): void {
+  public enqueue(row: Row): void {
     if (this.stopped) return;
     if (this.buffer.length >= this.maxBufferSize) {
       const dropCount = Math.min(this.batchSize, this.buffer.length);
       this.buffer.splice(0, dropCount);
       this.totalFailed += dropCount;
-      this.onLog('warn', 'ClickHouse 缓冲队列达到上限，丢弃最旧一批数据以防止 OOM', {
+      this.onLog('warn', `ClickHouse ${this.table} 缓冲队列达到上限，丢弃最旧一批数据以防止 OOM`, {
+        table: this.table,
         dropped: dropCount,
         maxBufferSize: this.maxBufferSize,
       });
@@ -93,7 +98,7 @@ export class ClickHouseMarketFillWriter {
       const batch = this.buffer.splice(0, this.batchSize);
       try {
         await this.client.insert({
-          table: 'echelonfi.market_fills',
+          table: this.table,
           values: batch,
           format: 'JSONEachRow',
         });
@@ -101,12 +106,27 @@ export class ClickHouseMarketFillWriter {
         this.lastPersistedAt = new Date().toISOString();
       } catch (err) {
         this.totalFailed += batch.length;
-        this.onLog('error', '批量写入 ClickHouse echelonfi.market_fills 失败', {
+        this.onLog('error', `批量写入 ClickHouse ${this.table} 失败`, {
+          table: this.table,
           batchSize: batch.length,
           error: err instanceof Error ? err.message : String(err),
         });
         break;
       }
     }
+  }
+}
+
+/** 兼容旧接口：ClickHouse echelonfi.market_fills 批量写入器 */
+export class ClickHouseMarketFillWriter extends ClickHouseBatchWriter<MarketFillRow> {
+  constructor(options: ClickHouseWriterOptions) {
+    super({ ...options, table: options.table ?? 'echelonfi.market_fills' });
+  }
+}
+
+/** ClickHouse echelonfi.hl_market_trades_slice 批量写入器（ReplacingMergeTree 幂等去重） */
+export class ClickHouseTradeSliceWriter extends ClickHouseBatchWriter<MarketTradeSliceRow> {
+  constructor(options: ClickHouseWriterOptions) {
+    super({ ...options, table: options.table ?? 'echelonfi.hl_market_trades_slice' });
   }
 }

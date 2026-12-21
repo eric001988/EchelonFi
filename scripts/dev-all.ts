@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execSync, spawn, type ChildProcess } from 'node:child_process';
+import { getAddress } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { CONTRACT_VERSION, SERVICE_PORTS, type ServiceName } from '@echelonfi/contracts';
+import { createHlClients, HlExchangeOperator, normalizePrivateKey } from '@echelonfi/hl-sdk';
 import { loadEnvFile, maskSecret } from '@echelonfi/service-kit';
 
 const REPO_ROOT = '/Users/qwusr/Documents/EchelonFi';
@@ -31,6 +33,7 @@ interface ManagedProcess {
 function ensureDevBuilderAndToken(): {
   builderAddress: `0x${string}`;
   internalServiceToken: string;
+  isLocalDevBuilder: boolean;
 } {
   const envBuilder = process.env.HL_BUILDER_ADDRESS ?? process.env.BUILDER_ADDRESS;
   const envToken = process.env.INTERNAL_SERVICE_TOKEN;
@@ -78,7 +81,73 @@ function ensureDevBuilderAndToken(): {
   return {
     builderAddress: builderAddress.toLowerCase() as `0x${string}`,
     internalServiceToken,
+    isLocalDevBuilder: !envBuilder,
   };
+}
+
+/** 仅在 testnet + 本地开发 Builder 时，启动前自动保障其永续账户余额 >= 100 USDC 协议门槛 */
+async function ensureTestnetLocalBuilderBalance(params: {
+  network: string;
+  builderAddress: `0x${string}`;
+  isLocalDevBuilder: boolean;
+}): Promise<void> {
+  if (params.network !== 'testnet' || !params.isLocalDevBuilder) {
+    return;
+  }
+
+  const rawMasterKey = process.env.DEV_WALLET_PRIVATE_KEY ?? process.env.dev_wallet_private_key;
+  if (!rawMasterKey) {
+    console.warn('[dev-all] 未配置 dev_wallet_private_key，跳过本地 Testnet Builder 余额自动检查');
+    return;
+  }
+
+  try {
+    const hlTestnet = createHlClients({ network: 'testnet' });
+    const builderAddr = getAddress(params.builderAddress);
+    const builderState = await hlTestnet.infoClient.clearinghouseState({ user: builderAddr });
+    const perpVal = Number(builderState.marginSummary?.accountValue ?? 0);
+
+    if (Number.isFinite(perpVal) && perpVal >= 101) {
+      console.log(
+        `[dev-all] Testnet 开发 Builder ${params.builderAddress} 永续余额 ${perpVal.toFixed(2)} USDC（满足 >= 100 USDC 协议门槛）`,
+      );
+      return;
+    }
+
+    const safePerpVal = Number.isFinite(perpVal) ? perpVal : 0;
+    const topUp = Math.ceil(105 - safePerpVal);
+    const masterAccount = privateKeyToAccount(normalizePrivateKey(rawMasterKey));
+    const masterSpot = await hlTestnet.infoClient.spotClearinghouseState({
+      user: masterAccount.address,
+    });
+    const spotUsdc = Number(masterSpot.balances?.find((b) => b.coin === 'USDC')?.total ?? 0);
+
+    if (!Number.isFinite(spotUsdc) || spotUsdc < topUp + 1) {
+      console.warn(
+        `[dev-all] Testnet 开发 Builder ${params.builderAddress} 永续余额仅 ${safePerpVal.toFixed(2)} USDC，但测试主钱包现货余额 (${spotUsdc.toFixed(2)} USDC) 不足以自动补足 ${topUp} USDC`,
+      );
+      return;
+    }
+
+    const masterOp = new HlExchangeOperator(
+      hlTestnet.createExchangeClient(masterAccount),
+      hlTestnet.infoClient,
+      hlTestnet.metaResolver,
+    );
+    await masterOp.transferUsdcCompatible({
+      sourceAddress: masterAccount.address,
+      destinationAddress: builderAddr,
+      amount: topUp,
+      preferDestPerp: true,
+    });
+    console.log(
+      `[dev-all] Testnet 开发 Builder ${params.builderAddress} 永续余额仅 ${safePerpVal.toFixed(2)} USDC，已自动从测试主钱包向其永续账户划转 ${topUp} USDC 以满足 HL >= 100 USDC 协议门槛`,
+    );
+  } catch (err) {
+    console.warn(
+      `[dev-all] 检查/补足本地 Testnet Builder 余额失败（不阻断启动）: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 function inspectDockerContainers(): Array<Record<string, unknown>> {
@@ -113,7 +182,7 @@ function writeProcessRecord(
   fs.mkdirSync(dir, { recursive: true });
   const record = {
     project: REPO_ROOT,
-    purpose: 'EchelonFi 0.0.1 全栈开发环境（Docker 基础设施 + 7 微服务 + Web Panel）',
+    purpose: 'EchelonFi 0.0.1 全栈开发环境（Docker 基础设施 + 8 微服务 + Web Panel）',
     command: 'yarn dev:all',
     status: overallStatus,
     retained: overallStatus === 'running',
@@ -132,6 +201,18 @@ function writeProcessRecord(
     })),
   };
   fs.writeFileSync(PROCESS_RECORD_FILE, JSON.stringify(record, null, 2));
+}
+
+async function isEndpointHealthy(url: string, expectHealthContract: boolean): Promise<boolean> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(1_500) });
+    if (!res.ok) return false;
+    if (!expectHealthContract) return true;
+    const json = (await res.json()) as { contractVersion?: string; status?: string };
+    return json.contractVersion === CONTRACT_VERSION && (!json.status || json.status === 'ok');
+  } catch {
+    return false;
+  }
 }
 
 async function waitForEndpoint(url: string, expectHealthContract: boolean, timeoutMs = 45_000): Promise<void> {
@@ -165,9 +246,17 @@ async function main(): Promise<void> {
   loadEnvFile(ENV_FILE);
   fs.mkdirSync(LOG_DIR, { recursive: true });
 
-  const { builderAddress, internalServiceToken } = ensureDevBuilderAndToken();
+  const { builderAddress, internalServiceToken, isLocalDevBuilder } = ensureDevBuilderAndToken();
   const network = process.env.HL_NETWORK ?? 'testnet';
   const copyExecMode = process.env.COPY_ENGINE_EXECUTION_MODE ?? 'real_hl';
+
+  await ensureTestnetLocalBuilderBalance({
+    network,
+    builderAddress,
+    isLocalDevBuilder,
+  });
+
+  const dataCenterPort = Number(process.env.DATA_CENTER_PORT ?? '4108');
 
   const sharedEnv: NodeJS.ProcessEnv = {
     ...process.env,
@@ -178,6 +267,8 @@ async function main(): Promise<void> {
     HL_BUILDER_ADDRESS: builderAddress,
     BUILDER_ADDRESS: builderAddress,
     COPY_ENGINE_EXECUTION_MODE: copyExecMode,
+    DATA_CENTER_PORT: String(dataCenterPort),
+    DATA_CENTER_URL: `http://127.0.0.1:${dataCenterPort}`,
     INGEST_SERVICE_URL: `http://127.0.0.1:${SERVICE_PORTS.ingest}`,
     ACCOUNT_SERVICE_URL: `http://127.0.0.1:${SERVICE_PORTS.account}`,
     WHALE_RADAR_URL: `http://127.0.0.1:${SERVICE_PORTS.whaleRadar}`,
@@ -193,13 +284,21 @@ async function main(): Promise<void> {
 
   const specs: Array<{
     name: string;
-    serviceKey: ServiceName;
+    serviceKey: ServiceName | 'dataCenter';
     port: number;
     cmd: string;
     args: string[];
     cwd: string;
     isPanel?: boolean;
   }> = [
+    {
+      name: 'data-center-service',
+      serviceKey: 'dataCenter',
+      port: dataCenterPort,
+      cmd: 'node',
+      args: ['services/data-center-service/dist/index.js'],
+      cwd: REPO_ROOT,
+    },
     {
       name: 'ingest-service',
       serviceKey: 'ingest',
@@ -268,8 +367,17 @@ async function main(): Promise<void> {
   ];
 
   const managed: ManagedProcess[] = [];
+  const reusedExternal: Array<{ name: string; port: number }> = [];
 
   for (const spec of specs) {
+    if (spec.serviceKey === 'dataCenter' || spec.serviceKey === 'intel') {
+      const healthy = await isEndpointHealthy(`http://127.0.0.1:${spec.port}/health`, true);
+      if (healthy) {
+        reusedExternal.push({ name: spec.name, port: spec.port });
+        console.log(`[dev-all] 复用已常驻外部服务: ${spec.name} (port=${spec.port})`);
+        continue;
+      }
+    }
     const logPath = path.join(LOG_DIR, `${spec.name}.log`);
     const outFd = fs.openSync(logPath, 'a');
     const child = spawn(spec.cmd, spec.args, {
@@ -342,7 +450,10 @@ async function main(): Promise<void> {
   }
 
   writeProcessRecord(managed, 'running');
-  console.log('[dev-all] 全部 7 个微服务 + Web Panel (5180) 已就绪，进程记录已写入:', PROCESS_RECORD_FILE);
+  console.log('[dev-all] 全部 8 个微服务 + Web Panel (5180) 已就绪，进程记录已写入:', PROCESS_RECORD_FILE);
+  for (const r of reusedExternal) {
+    console.log(`  - ${r.name} (external/reused, port=${r.port})`);
+  }
   for (const p of managed) {
     console.log(`  - ${p.name} (pid=${p.child.pid}, port=${p.port})`);
   }

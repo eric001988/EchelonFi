@@ -5,10 +5,82 @@ import type {
   MarketDataProvider,
   MarketDataProviderHooks,
   MarketFillRow,
+  MarketTradeSliceRow,
   ProviderConnectionState,
   ProviderSubscriptionSnapshot,
   UpdateSubscriptionsResult,
 } from './types.js';
+
+const CORE_ANCHOR_COINS = [
+  'BTC',
+  'ETH',
+  'SOL',
+  'HYPE',
+  'XRP',
+  'DOGE',
+  'BNB',
+  'SUI',
+  'ADA',
+  'LTC',
+  'AVAX',
+  'LINK',
+  'AAVE',
+  'UNI',
+  'ARB',
+] as const;
+
+export function isWsTradeSnapshot(params: {
+  tradeTimeMs: number;
+  subscribedAtMs: number;
+  isFirstMessageForCoin: boolean;
+  snapshotGraceMs?: number;
+}): boolean {
+  const graceMs = params.snapshotGraceMs ?? 10_000;
+  return params.isFirstMessageForCoin || params.tradeTimeMs < params.subscribedAtMs - graceMs;
+}
+
+export function buildMarketTradeSliceRow(params: {
+  network: NetworkMode;
+  coin: string;
+  tid: number;
+  side: 'B' | 'A';
+  px: string;
+  sz: string;
+  users?: unknown;
+  hash?: string;
+  fillTimeMs: number;
+  ingestedAtMs: number;
+  isSnapshot: boolean;
+  source?: string;
+}): MarketTradeSliceRow {
+  const users = Array.isArray(params.users) ? params.users : [];
+  const buyer =
+    typeof users[0] === 'string' && EVM_ADDRESS_RE.test(users[0]) ? users[0].toLowerCase() : '';
+  const seller =
+    typeof users[1] === 'string' && EVM_ADDRESS_RE.test(users[1]) ? users[1].toLowerCase() : '';
+  const pxNum = Number(params.px);
+  const szNum = Number(params.sz);
+  const notional = Number.isFinite(pxNum * szNum) ? pxNum * szNum : 0;
+
+  return {
+    network: params.network,
+    coin: params.coin,
+    tid: Math.trunc(params.tid),
+    side: params.side,
+    px: Number.isFinite(pxNum) ? pxNum.toFixed(10) : '0.0000000000',
+    sz: Number.isFinite(szNum) ? szNum.toFixed(10) : '0.0000000000',
+    notional_usd: notional.toFixed(6),
+    buyer,
+    seller,
+    taker_address: params.side === 'B' ? buyer : seller,
+    maker_address: params.side === 'B' ? seller : buyer,
+    hash: typeof params.hash === 'string' ? params.hash : '',
+    fill_time_ms: Math.trunc(params.fillTimeMs),
+    ingested_at_ms: Math.trunc(params.ingestedAtMs),
+    is_ws_snapshot: params.isSnapshot ? 1 : 0,
+    source: params.source ?? 'hl_official_ws',
+  };
+}
 
 const EVM_ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const PING_INTERVAL_MS = 25_000;
@@ -97,6 +169,8 @@ export class HlOfficialWsProvider implements MarketDataProvider {
   private whitelistedWhales = new Set<string>();
   private userFillsWhales: string[] = [];
   private updatedAt = new Date().toISOString();
+  private coinSubscribedAtMs = new Map<string, number>();
+  private seenFirstBatchCoins = new Set<string>();
 
   constructor(options: HlOfficialWsProviderOptions) {
     this.network = options.network;
@@ -192,11 +266,15 @@ export class HlOfficialWsProvider implements MarketDataProvider {
       }
       for (const coin of prevCoins) {
         if (!nextCoins.has(coin)) {
+          this.coinSubscribedAtMs.delete(coin);
+          this.seenFirstBatchCoins.delete(coin);
           this.sendSubscription('unsubscribe', { type: 'trades', coin });
         }
       }
       for (const coin of nextCoins) {
         if (!prevCoins.has(coin)) {
+          this.coinSubscribedAtMs.set(coin, Date.now());
+          this.seenFirstBatchCoins.delete(coin);
           this.sendSubscription('subscribe', { type: 'trades', coin });
         }
       }
@@ -247,19 +325,31 @@ export class HlOfficialWsProvider implements MarketDataProvider {
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
         const [meta, ctxs] = await this.infoReader.getMetaAndAssetCtxs();
-        const ranked: Array<{ coin: string; dayNtlVlm: number }> = [];
+        const anchorSet = new Set<string>(CORE_ANCHOR_COINS);
+        const anchors: string[] = [];
+        const ranked: Array<{ coin: string; score: number }> = [];
 
         for (let i = 0; i < meta.universe.length; i += 1) {
           const asset = meta.universe[i];
           const ctx = ctxs[i];
           if (!asset || !ctx || asset.isDelisted) continue;
           const vlm = Number(ctx.dayNtlVlm);
+          const markPx = Number(ctx.markPx ?? 0);
+          const oiUsd = Number(ctx.openInterest ?? 0) * (Number.isFinite(markPx) ? markPx : 0);
           if (!Number.isFinite(vlm)) continue;
-          ranked.push({ coin: asset.name, dayNtlVlm: vlm });
+          if (anchorSet.has(asset.name)) {
+            anchors.push(asset.name);
+          } else {
+            ranked.push({ coin: asset.name, score: vlm + (Number.isFinite(oiUsd) ? oiUsd : 0) });
+          }
         }
 
-        ranked.sort((a, b) => b.dayNtlVlm - a.dayNtlVlm);
-        const selected = ranked.slice(0, this.topCoinsLimit).map((item) => item.coin);
+        ranked.sort((a, b) => b.score - a.score);
+        const dynamicCount = Math.max(0, this.topCoinsLimit - anchors.length);
+        const selected = [
+          ...anchors.slice(0, this.topCoinsLimit),
+          ...ranked.slice(0, dynamicCount).map((item) => item.coin),
+        ];
         if (selected.length === 0) {
           throw new Error('HL metaAndAssetCtxs 返回可用永续币种为空');
         }
@@ -295,7 +385,11 @@ export class HlOfficialWsProvider implements MarketDataProvider {
         userFillsWhales: this.userFillsWhales.length,
       });
 
+      const subAt = Date.now();
+      this.coinSubscribedAtMs.clear();
+      this.seenFirstBatchCoins.clear();
       for (const coin of this.subscribedCoins) {
+        this.coinSubscribedAtMs.set(coin, subAt);
         this.sendSubscription('subscribe', { type: 'trades', coin });
       }
       for (const user of this.userFillsWhales) {
@@ -371,6 +465,7 @@ export class HlOfficialWsProvider implements MarketDataProvider {
 
   private handleTradesMessage(trades: HlTradeMsgItem[], receivedAtMs: number): void {
     const ingestedAtStr = formatClickHouseDateTime64(receivedAtMs);
+    const coinsInThisMsg = new Set<string>();
 
     for (const trade of trades) {
       if (
@@ -385,9 +480,31 @@ export class HlOfficialWsProvider implements MarketDataProvider {
         continue;
       }
 
-      const users = Array.isArray(trade.users) ? trade.users : [];
-      const rawBuyer = typeof users[0] === 'string' && EVM_ADDRESS_RE.test(users[0]) ? users[0].toLowerCase() : '';
-      const rawSeller = typeof users[1] === 'string' && EVM_ADDRESS_RE.test(users[1]) ? users[1].toLowerCase() : '';
+      const firstForCoin = !this.seenFirstBatchCoins.has(trade.coin);
+      coinsInThisMsg.add(trade.coin);
+      const subscribedAtMs = this.coinSubscribedAtMs.get(trade.coin) ?? receivedAtMs;
+      const snapshot = isWsTradeSnapshot({
+        tradeTimeMs: trade.time,
+        subscribedAtMs,
+        isFirstMessageForCoin: firstForCoin,
+      });
+
+      const sliceRow = buildMarketTradeSliceRow({
+        network: this.network,
+        coin: trade.coin,
+        tid: trade.tid,
+        side: trade.side,
+        px: trade.px,
+        sz: trade.sz,
+        users: trade.users,
+        hash: typeof trade.hash === 'string' ? trade.hash : '',
+        fillTimeMs: trade.time,
+        ingestedAtMs: receivedAtMs,
+        isSnapshot: snapshot,
+        source: this.providerType,
+      });
+
+      this.hooks.onMarketTradeSlice?.(sliceRow);
 
       const row: MarketFillRow = {
         tid: trade.tid,
@@ -395,48 +512,57 @@ export class HlOfficialWsProvider implements MarketDataProvider {
         side: trade.side,
         px: trade.px,
         sz: trade.sz,
-        buyer: rawBuyer,
-        seller: rawSeller,
+        buyer: sliceRow.buyer,
+        seller: sliceRow.seller,
         fill_time: formatClickHouseDateTime64(trade.time),
         ingested_at: ingestedAtStr,
         source: this.providerType,
         network: this.network,
-        hash: typeof trade.hash === 'string' ? trade.hash : '',
+        hash: sliceRow.hash,
       };
 
       this.hooks.onMarketFill(row);
 
-      if (rawBuyer && this.whitelistedWhales.has(rawBuyer)) {
+      // 订阅首包或滞后历史快照严禁触发实时跟单信号，防止服务重启误跟历史旧单
+      if (snapshot) {
+        continue;
+      }
+
+      if (sliceRow.buyer && this.whitelistedWhales.has(sliceRow.buyer)) {
         void this.hooks.onWhaleFill({
           source: this.providerType,
           network: this.network,
-          whaleAddress: rawBuyer,
+          whaleAddress: sliceRow.buyer,
           coin: trade.coin,
           side: 'B',
           px: trade.px,
           sz: trade.sz,
           tid: trade.tid,
-          ...(typeof trade.hash === 'string' && trade.hash ? { hash: trade.hash } : {}),
+          ...(sliceRow.hash ? { hash: sliceRow.hash } : {}),
           fillTimeMs: trade.time,
           ingestedAtMs: receivedAtMs,
         });
       }
 
-      if (rawSeller && this.whitelistedWhales.has(rawSeller)) {
+      if (sliceRow.seller && this.whitelistedWhales.has(sliceRow.seller)) {
         void this.hooks.onWhaleFill({
           source: this.providerType,
           network: this.network,
-          whaleAddress: rawSeller,
+          whaleAddress: sliceRow.seller,
           coin: trade.coin,
           side: 'A',
           px: trade.px,
           sz: trade.sz,
           tid: trade.tid,
-          ...(typeof trade.hash === 'string' && trade.hash ? { hash: trade.hash } : {}),
+          ...(sliceRow.hash ? { hash: sliceRow.hash } : {}),
           fillTimeMs: trade.time,
           ingestedAtMs: receivedAtMs,
         });
       }
+    }
+
+    for (const coin of coinsInThisMsg) {
+      this.seenFirstBatchCoins.add(coin);
     }
   }
 

@@ -12,6 +12,7 @@ export const SERVICE_PORTS = {
   decision: 4105,
   copyEngine: 4106,
   aiResearch: 4107,
+  dataCenter: 4108,
   panel: 5180,
 } as const;
 

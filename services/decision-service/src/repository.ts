@@ -7,6 +7,16 @@ import type {
   ShadowModelResult,
 } from '@echelonfi/contracts';
 
+/** 存放在 rule_layer_result jsonb 里的时点审计元数据（零表结构变更，向后兼容旧记录） */
+interface DecisionAuditMeta {
+  asOfMs?: number;
+  signalTimeMs?: number | null;
+  snapshotTime?: string | null;
+  features?: Record<string, unknown> | null;
+}
+
+type StoredRuleLayer = RuleLayerResult & { _audit?: DecisionAuditMeta };
+
 interface DecisionRow {
   id: string;
   signal_id: string;
@@ -21,12 +31,18 @@ interface DecisionRow {
   reason: string;
   model_version: string;
   latency_ms: number;
-  rule_layer_result: RuleLayerResult;
+  rule_layer_result: StoredRuleLayer;
   shadow_model_result: ShadowModelResult | null;
   created_at: Date | string;
+  dataset_decision_id?: string | null;
+  assembler_version?: string | null;
+  matched_skill_ids?: string[] | null;
+  decision_basis?: string | null;
 }
 
 export interface InsertDecisionInput {
+  /** 可选指定 UUID 主键（便于与 ClickHouse echelonfi.model_decisions.decision_id 严格一致） */
+  id?: string;
   signalId: string;
   network: NetworkMode;
   whaleAddress: string;
@@ -41,9 +57,19 @@ export interface InsertDecisionInput {
   latencyMs: number;
   ruleLayer: RuleLayerResult;
   shadowModel: ShadowModelResult | null;
+  asOfMs?: number;
+  signalTimeMs?: number | null;
+  snapshotTime?: string | null;
+  features?: Record<string, unknown> | null;
+  /** V2 可选血缘列（对齐 002_data_center_and_research_v2.sql） */
+  datasetDecisionId?: string | null;
+  assemblerVersion?: string | null;
+  matchedSkillIds?: string[];
+  decisionBasis?: string | null;
 }
 
 function toDecisionLogDto(row: DecisionRow): DecisionLogDto {
+  const { _audit, ...pureRuleLayer } = row.rule_layer_result;
   return {
     id: row.id,
     signalId: row.signal_id,
@@ -57,13 +83,25 @@ function toDecisionLogDto(row: DecisionRow): DecisionLogDto {
     reason: row.reason,
     modelVersion: row.model_version,
     latencyMs: row.latency_ms,
-    ruleLayer: row.rule_layer_result,
+    ruleLayer: pureRuleLayer,
     shadowModel: row.shadow_model_result,
     createdAt: new Date(row.created_at).toISOString(),
+    asOfMs: _audit?.asOfMs ?? null,
+    signalTimeMs: _audit?.signalTimeMs ?? null,
+    snapshotTime: _audit?.snapshotTime ?? null,
+    features: _audit?.features ?? null,
+    ...(row.dataset_decision_id !== undefined
+      ? { datasetDecisionId: row.dataset_decision_id }
+      : {}),
+    ...(row.assembler_version !== undefined ? { assemblerVersion: row.assembler_version } : {}),
+    ...(row.matched_skill_ids !== undefined && row.matched_skill_ids !== null
+      ? { matchedSkillIds: row.matched_skill_ids }
+      : {}),
+    ...(row.decision_basis !== undefined ? { decisionBasis: row.decision_basis } : {}),
   };
 }
 
-/** 决策日志 PostgreSQL 数据访问层（仅操作 decision schema） */
+/** 决策日志 PostgreSQL 数据访问层（仅操作 decision schema，向后兼容 V1 记录与 V2 血缘列） */
 export class DecisionRepository {
   private readonly pool: Pool;
 
@@ -71,20 +109,92 @@ export class DecisionRepository {
     this.pool = pool;
   }
 
-  /** 写入一条完整决策记录 */
+  /** 写入一条完整决策记录（V1 路径零破坏；V2 路径同步写入 4 个血缘列） */
   async insertDecision(input: InsertDecisionInput): Promise<{ id: string; createdAt: string }> {
+    const storedRuleLayer: StoredRuleLayer =
+      input.asOfMs !== undefined ||
+      input.signalTimeMs !== undefined ||
+      input.snapshotTime !== undefined ||
+      input.features !== undefined
+        ? {
+            ...input.ruleLayer,
+            _audit: {
+              asOfMs: input.asOfMs,
+              signalTimeMs: input.signalTimeMs ?? null,
+              snapshotTime: input.snapshotTime ?? null,
+              features: input.features ?? null,
+            },
+          }
+        : input.ruleLayer;
+
+    const hasV2Lineage =
+      input.id !== undefined ||
+      input.datasetDecisionId !== undefined ||
+      input.assemblerVersion !== undefined ||
+      input.matchedSkillIds !== undefined ||
+      input.decisionBasis !== undefined;
+
+    if (!hasV2Lineage) {
+      const res = await this.pool.query<{ id: string; created_at: Date | string }>(
+        `INSERT INTO decision.decisions (
+          signal_id, network, whale_address, coin, action, size_multiplier,
+          risk_level, shadow_mode, degraded_to_rule_layer, reason, model_version,
+          latency_ms, rule_layer_result, shadow_model_result
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb)
+        RETURNING id, created_at`,
+        [
+          input.signalId,
+          input.network,
+          input.whaleAddress.toLowerCase(),
+          input.coin.trim().toUpperCase(),
+          input.action,
+          input.sizeMultiplier,
+          input.riskLevel,
+          input.shadowMode,
+          input.degradedToRuleLayer,
+          input.reason,
+          input.modelVersion,
+          input.latencyMs,
+          JSON.stringify(storedRuleLayer),
+          input.shadowModel ? JSON.stringify(input.shadowModel) : null,
+        ],
+      );
+
+      const row = res.rows[0]!;
+      return {
+        id: row.id,
+        createdAt: new Date(row.created_at).toISOString(),
+      };
+    }
+
     const res = await this.pool.query<{ id: string; created_at: Date | string }>(
-      `INSERT INTO decision.decisions (
-        signal_id, network, whale_address, coin, action, size_multiplier,
-        risk_level, shadow_mode, degraded_to_rule_layer, reason, model_version,
-        latency_ms, rule_layer_result, shadow_model_result
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb)
-      RETURNING id, created_at`,
+      input.id
+        ? `INSERT INTO decision.decisions (
+            id, signal_id, network, whale_address, coin, action, size_multiplier,
+            risk_level, shadow_mode, degraded_to_rule_layer, reason, model_version,
+            latency_ms, rule_layer_result, shadow_model_result,
+            dataset_decision_id, assembler_version, matched_skill_ids, decision_basis
+          ) VALUES (
+            $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb,
+            $16, $17, $18::text[], $19
+          )
+          RETURNING id, created_at`
+        : `INSERT INTO decision.decisions (
+            signal_id, network, whale_address, coin, action, size_multiplier,
+            risk_level, shadow_mode, degraded_to_rule_layer, reason, model_version,
+            latency_ms, rule_layer_result, shadow_model_result,
+            dataset_decision_id, assembler_version, matched_skill_ids, decision_basis
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb,
+            $15, $16, $17::text[], $18
+          )
+          RETURNING id, created_at`,
       [
+        ...(input.id ? [input.id] : []),
         input.signalId,
         input.network,
         input.whaleAddress.toLowerCase(),
-        input.coin.trim().toUpperCase(),
+        input.coin.trim(),
         input.action,
         input.sizeMultiplier,
         input.riskLevel,
@@ -93,8 +203,12 @@ export class DecisionRepository {
         input.reason,
         input.modelVersion,
         input.latencyMs,
-        JSON.stringify(input.ruleLayer),
+        JSON.stringify(storedRuleLayer),
         input.shadowModel ? JSON.stringify(input.shadowModel) : null,
+        input.datasetDecisionId ?? input.id ?? null,
+        input.assemblerVersion ?? null,
+        input.matchedSkillIds ?? [],
+        input.decisionBasis ?? 'model',
       ],
     );
 

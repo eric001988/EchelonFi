@@ -1,6 +1,9 @@
 import { formatPrice, formatSize } from '@nktkas/hyperliquid/utils';
 import type { OrderSide, PerpAssetSpec, SubscriptionDto } from '../types.js';
 
+/** 决策模型允许的高确信度最大仓位缩放倍数（仍严格受用户硬上限截断） */
+export const MAX_DECISION_SIZE_MULTIPLIER = 1.25;
+
 /**
  * 向下截断到指定小数位，保证绝不因四舍五入超过可用保证金或最大杠杆上限
  */
@@ -78,7 +81,11 @@ export function calculateOpenSizing(input: OpenOrderSizingInput): OpenOrderSizin
     : Math.min(subscription.maxLeverage, asset.maxLeverage);
   const effectiveLeverage = Math.max(1, Math.floor(rawLeverage));
 
-  const clampedMultiplier = Math.min(1, Math.max(0, decisionSizeMultiplier));
+  // 允许高确信度放大至最多 1.25x，最终严格受用户 maxSingleMarginRatio / 可用保证金 / maxLeverage 硬上限截断
+  const clampedMultiplier = Math.min(
+    MAX_DECISION_SIZE_MULTIPLIER,
+    Math.max(0, decisionSizeMultiplier),
+  );
 
   let targetNotionalUsdc = 0;
   if (subscription.copyMode === 'fixed_amount') {
@@ -101,7 +108,7 @@ export function calculateOpenSizing(input: OpenOrderSizingInput): OpenOrderSizin
     }
   }
 
-  // 叠加决策缩放系数（只缩不放）
+  // 叠加决策缩放系数（高确信度最多 1.25x，随后由用户风控红线硬截断）
   targetNotionalUsdc *= clampedMultiplier;
 
   // 单笔保证金比例上限截断

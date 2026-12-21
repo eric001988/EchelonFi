@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AccountSummaryResponse, TransferDto } from '@echelonfi/contracts';
-import { accountApi, fetchHlAccountStates, type HlAccountStateView } from '../api/services';
+import {
+  accountApi,
+  fetchHlAccountStates,
+  getHlTotalUsdc,
+  type HlAccountStateView,
+} from '../api/services';
 import { resolveTone, StatusBadge } from '../components/StatusBadge';
 import { useSession } from '../state/session';
 import { copyToClipboard, formatNumber, formatTime, shortenAddress } from '../utils/format';
@@ -9,27 +14,32 @@ import {
   signWithBrowserWallet,
   signWithTestEoa,
 } from '../utils/wallet';
+import {
+  depositUsdcViaHyperliquidWallet,
+  getTransferableUsdc,
+  waitForFundingBalance,
+} from '../utils/hl-deposit';
 
 export function FundingPage() {
-  const { network, accessToken, user, walletMode, testEoaPrivateKey, setActiveTab } = useSession();
+  const {
+    network,
+    accessToken,
+    user,
+    walletMode,
+    testEoaPrivateKey,
+    setActiveTab,
+    refreshPortfolio,
+  } = useSession();
 
   const [summary, setSummary] = useState<AccountSummaryResponse | null>(null);
   const [transfers, setTransfers] = useState<TransferDto[]>([]);
   const [hlStates, setHlStates] = useState<Record<string, HlAccountStateView>>({});
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [depositAmount, setDepositAmount] = useState('25');
+  const [depositStage, setDepositStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  // 创建跟单账户参数
-  const [initialFundUsdc, setInitialFundUsdc] = useState('25');
-  const [authorizeAgent, setAuthorizeAgent] = useState(true);
-  const [approveBuilderFee, setApproveBuilderFee] = useState(true);
-
-  // 内部划转参数
-  const [fromAccountId, setFromAccountId] = useState('');
-  const [toAccountId, setToAccountId] = useState('');
-  const [transferAmount, setTransferAmount] = useState('20');
 
   // 显式签名确认提现弹窗状态
   const [withdrawOpen, setWithdrawOpen] = useState(false);
@@ -38,39 +48,39 @@ export function FundingPage() {
   const [withdrawAmount, setWithdrawAmount] = useState('10');
   const [withdrawNonce, setWithdrawNonce] = useState<number>(() => Date.now());
 
-  const loadData = useCallback(async () => {
-    if (!accessToken) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [sumRes, txRes] = await Promise.all([
-        accountApi.getSummary(accessToken, network),
-        accountApi.listTransfers(accessToken, network).catch(() => []),
-      ]);
-      setSummary(sumRes);
-      setTransfers(txRes);
-
-      const allAddrs: string[] = [];
-      if (sumRes.fundingAccount) allAddrs.push(sumRes.fundingAccount.address);
-      for (const acc of sumRes.copyAccounts) allAddrs.push(acc.address);
-
-      if (allAddrs.length > 0) {
-        const states = await fetchHlAccountStates(network, allAddrs);
-        setHlStates(states);
+  const loadData = useCallback(
+    async (options?: { preserveError?: boolean }) => {
+      if (!accessToken) return;
+      setLoading(true);
+      if (!options?.preserveError) {
+        setError(null);
       }
+      try {
+        const [sumRes, txRes] = await Promise.all([
+          accountApi.getSummary(accessToken, network),
+          accountApi.listTransfers(accessToken, network).catch(() => []),
+        ]);
+        setSummary(sumRes);
+        setTransfers(txRes);
 
-      if (sumRes.fundingAccount && !fromAccountId) {
-        setFromAccountId(sumRes.fundingAccount.id);
+        const allAddrs: string[] = [];
+        if (user?.loginAddress) allAddrs.push(user.loginAddress);
+        if (sumRes.fundingAccount) allAddrs.push(sumRes.fundingAccount.address);
+        for (const acc of sumRes.copyAccounts) allAddrs.push(acc.address);
+
+        if (allAddrs.length > 0) {
+          const states = await fetchHlAccountStates(network, allAddrs);
+          setHlStates(states);
+        }
+        void refreshPortfolio();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '加载账户信息失败');
+      } finally {
+        setLoading(false);
       }
-      if (sumRes.copyAccounts[0] && !toAccountId) {
-        setToAccountId(sumRes.copyAccounts[0].id);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载账户信息失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [accessToken, network, fromAccountId, toAccountId]);
+    },
+    [accessToken, network, user?.loginAddress, refreshPortfolio],
+  );
 
   useEffect(() => {
     void loadData();
@@ -101,7 +111,7 @@ export function FundingPage() {
       const res = await accountApi.provisionFundingAccount(accessToken, { network });
       setNotice(
         res.created
-          ? `已按需开通 Privy 资金账户：${res.fundingAccount.address}`
+          ? `已一键开通 Privy 资金账户：${res.fundingAccount.address}`
           : `资金账户已存在：${res.fundingAccount.address}`,
       );
       await loadData();
@@ -112,89 +122,55 @@ export function FundingPage() {
     }
   };
 
-  const handleCreateCopyAccount = async () => {
-    if (!accessToken) return;
-    setActionBusy('create-copy');
-    setError(null);
-    setNotice(null);
-    try {
-      const created = await accountApi.createCopyAccount(accessToken, {
-        network,
-        initialFundUsdc: initialFundUsdc.trim() || undefined,
-        authorizeAgent,
-        approveBuilderFee,
-      });
-      setNotice(`已创建跟单子账户 #${created.derivationIndex}：${shortenAddress(created.address)}`);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '创建跟单账户失败');
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
-  const handleInitializeCopy = async (accountId: string) => {
-    if (!accessToken) return;
-    setActionBusy(`init-${accountId}`);
-    setError(null);
-    setNotice(null);
-    try {
-      await accountApi.initializeCopyAccount(accessToken, accountId, {
-        authorizeAgent: true,
-        approveBuilderFee: true,
-      });
-      setNotice('跟单账户 API 代理授权与 0.05% Builder Fee 批准已完成');
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '初始化跟单账户失败');
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
-  const handleRotateAgent = async (accountId: string) => {
-    if (!accessToken) return;
-    setActionBusy(`rotate-${accountId}`);
-    setError(null);
-    setNotice(null);
-    try {
-      const rotated = await accountApi.rotateApiAgent(accessToken, {
-        accountId,
-        validDays: 30,
-        baseName: 'echelon',
-      });
-      setNotice(`API 代理已轮换为：${shortenAddress(rotated.agentAddress)}（有效期至 ${formatTime(rotated.validUntil)}）`);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '轮换 API 钱包失败');
-    } finally {
-      setActionBusy(null);
-    }
-  };
-
-  const handleTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accessToken) return;
-    if (!fromAccountId || !toAccountId || fromAccountId === toAccountId) {
-      setError('请选择不同的转出账户与转入账户');
+  const handleWalletDeposit = async () => {
+    if (!user || !summary?.fundingAccount) return;
+    const amountNum = Number(depositAmount.trim());
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setError('请输入大于 0 的充值金额 (USDC)');
       return;
     }
-    setActionBusy('transfer');
+
+    const fundingAcc = summary.fundingAccount;
+    const prevTransferable = getTransferableUsdc(
+      hlStates[fundingAcc.address.toLowerCase()],
+    );
+    const isNewFunding =
+      getHlTotalUsdc(hlStates[fundingAcc.address.toLowerCase()]) <= 0.0001;
+
+    setActionBusy('wallet-deposit');
+    setDepositStage(`请在钱包中确认充值 ${amountNum.toFixed(2)} USDC（0 gas）...`);
     setError(null);
     setNotice(null);
     try {
-      const res = await accountApi.transferFunds(accessToken, {
-        fromAccountId,
-        toAccountId,
-        amountUsdc: transferAmount.trim(),
+      const res = await depositUsdcViaHyperliquidWallet({
         network,
+        walletMode,
+        fromAddress: user.loginAddress,
+        testEoaPrivateKey,
+        destinationAddress: fundingAcc.address,
+        amountUsdc: depositAmount.trim(),
       });
-      setNotice(`账户内部划转已提交：${res.amountUsdc} USDC（状态 ${res.status}）`);
-      await loadData();
+
+      const expectedGain = isNewFunding ? Math.max(0, Number(res.amount) - 1) : Number(res.amount);
+      if (expectedGain > 0) {
+        setDepositStage('充值已提交，正在等待 Hyperliquid 确认到账...');
+        await waitForFundingBalance({
+          network,
+          address: fundingAcc.address,
+          minTransferableUsdc: prevTransferable + expectedGain,
+          timeoutMs: 12_000,
+        });
+      }
+
+      setNotice(
+        `已从主钱包 0 gas 充值 ${res.amount} USDC 至资金账户 ${shortenAddress(fundingAcc.address)}${isNewFunding ? '（首次激活将由 HL 协议扣除 1 USDC）' : ''}。`,
+      );
+      await loadData({ preserveError: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : '内部划转失败');
+      setError(err instanceof Error ? err.message : '从主钱包充值失败');
     } finally {
       setActionBusy(null);
+      setDepositStage(null);
     }
   };
 
@@ -276,6 +252,8 @@ export function FundingPage() {
     );
   }
 
+  const loginHl = hlStates[user.loginAddress.toLowerCase()];
+  const loginTotal = getHlTotalUsdc(loginHl);
   const fundingHl = summary?.fundingAccount
     ? hlStates[summary.fundingAccount.address.toLowerCase()]
     : undefined;
@@ -286,7 +264,7 @@ export function FundingPage() {
         <div>
           <h1 className="page-title">资金账户与划转管理</h1>
           <p className="page-desc">
-            按需开通 Privy 资金账户与最多 5 个跟单子账户；资金账户负责充值与主钱包显式签名提现，API 钱包仅限无提现权限的跟单下单。
+            默认在主资金账户内统一跟单（零子账户、零划转费、零额外 1U 激活费）；仅当同币种持仓冲突时自动按需派生隔离子账户（最多 5 个），资金提现始终强制主钱包显式 EIP-191 签名。
           </p>
         </div>
         <div className="header-actions">
@@ -321,6 +299,61 @@ export function FundingPage() {
         </div>
       )}
 
+      {/* 外部登录主钱包 */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">外部登录主钱包（当前连接地址）</h2>
+            <div className="card-subtitle">
+              主钱包仅用于 SIWE 登录与提现显式确认；请将 USDC 转入下方 Privy 资金账户后，再划转至跟单子账户执行自动跟单。
+            </div>
+          </div>
+          <StatusBadge tone="info">HL {network.toUpperCase()}</StatusBadge>
+        </div>
+        <div className="grid-4">
+          <div className="stat-card">
+            <span className="stat-label">主钱包地址</span>
+            <div className="row-between">
+              <span className="mono" style={{ fontSize: 12 }}>
+                {shortenAddress(user.loginAddress)}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  await copyToClipboard(user.loginAddress);
+                  setNotice('主钱包地址已复制到剪贴板');
+                }}
+              >
+                复制
+              </button>
+            </div>
+            <span className="stat-meta">{walletMode === 'test_eoa' ? '测试 EOA' : '浏览器钱包'}</span>
+          </div>
+          <div className="stat-card">
+            <span className="stat-label">HL 合计余额</span>
+            <span className="stat-value">
+              {formatNumber(loginTotal, 2)} <small style={{ fontSize: 11 }}>USDC</small>
+            </span>
+            <span className="stat-meta">现货 + 永续权益</span>
+          </div>
+          <div className="stat-card">
+            <span className="stat-label">HL 现货 USDC</span>
+            <span className="stat-value">
+              {formatNumber(loginHl?.spotUsdc, 2)} <small style={{ fontSize: 11 }}>USDC</small>
+            </span>
+            <span className="stat-meta">刷新: {formatTime(loginHl?.fetchedAt)}</span>
+          </div>
+          <div className="stat-card">
+            <span className="stat-label">HL 永续权益 / 可提取</span>
+            <span className="stat-value">
+              {formatNumber(loginHl?.perpAccountValue, 2)} <small style={{ fontSize: 11 }}>USDC</small>
+            </span>
+            <span className="stat-meta">可提取: {formatNumber(loginHl?.withdrawable, 2)} USDC</span>
+          </div>
+        </div>
+      </section>
+
       {/* 资金账户与充值地址 */}
       <section className="card">
         <div className="card-header">
@@ -343,43 +376,97 @@ export function FundingPage() {
         </div>
 
         {summary?.fundingAccount ? (
-          <div className="grid-4">
-            <div className="stat-card" style={{ gridColumn: 'span 2' }}>
-              <span className="stat-label">USDC 充值地址（Arbitrum / Hyperliquid）</span>
-              <div className="row-between">
-                <span className="mono" style={{ fontSize: 13 }}>
-                  {summary.fundingAccount.address}
+          <>
+            <div className="grid-4">
+              <div className="stat-card" style={{ gridColumn: 'span 2' }}>
+                <span className="stat-label">USDC 充值地址（Arbitrum / Hyperliquid）</span>
+                <div className="row-between">
+                  <span className="mono" style={{ fontSize: 13 }}>
+                    {summary.fundingAccount.address}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      await copyToClipboard(summary.fundingAccount!.address);
+                      setNotice('充值地址已复制到剪贴板');
+                    }}
+                  >
+                    复制地址
+                  </button>
+                </div>
+                <span className="stat-meta">Privy Wallet ID: {summary.fundingAccount.privyWalletId ?? '-'}</span>
+                {activeAgentByAccount.get(summary.fundingAccount.id) && (
+                  <span className="stat-meta text-pos" style={{ marginTop: 2 }}>
+                    直连下单代理已就绪：{shortenAddress(activeAgentByAccount.get(summary.fundingAccount.id)!.agentAddress)}（到期 {formatTime(activeAgentByAccount.get(summary.fundingAccount.id)!.validUntil)}）
+                  </span>
+                )}
+              </div>
+
+              <div className="stat-card">
+                <span className="stat-label">HL 永续权益 / 可提取</span>
+                <span className="stat-value">
+                  {formatNumber(fundingHl?.perpAccountValue, 2)} <small style={{ fontSize: 11 }}>USDC</small>
+                </span>
+                <span className="stat-meta">可提取: {formatNumber(fundingHl?.withdrawable, 2)} USDC</span>
+              </div>
+
+              <div className="stat-card">
+                <span className="stat-label">HL 现货 USDC 余额</span>
+                <span className="stat-value">
+                  {formatNumber(fundingHl?.spotUsdc, 2)} <small style={{ fontSize: 11 }}>USDC</small>
+                </span>
+                <span className="stat-meta">刷新: {formatTime(fundingHl?.fetchedAt)}</span>
+              </div>
+            </div>
+
+            <div
+              className="row-between"
+              style={{
+                marginTop: 12,
+                padding: '10px 12px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-input)',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>
+                  从主钱包一键充值到资金账户（0 gas）
+                </span>
+                <span className="text-muted" style={{ fontSize: 12 }}>
+                  当前主钱包 HL 余额：{formatNumber(loginTotal, 2)} USDC；通过 EIP-712 链下签名直转（无需切链、零 gas）
+                  {getHlTotalUsdc(fundingHl) <= 0.0001 ? '。资金账户首次激活由 HL 收取 1 USDC' : ''}
+                </span>
+              </div>
+              <div className="row-gap" style={{ flexWrap: 'wrap' }}>
+                <input
+                  type="text"
+                  className="input mono"
+                  aria-label="主钱包充值金额"
+                  style={{ width: 110 }}
+                  value={depositAmount}
+                  onChange={(e) => setDepositAmount(e.target.value)}
+                  placeholder="25"
+                />
+                <span className="text-muted" style={{ fontSize: 12 }}>
+                  USDC
                 </span>
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  onClick={async () => {
-                    await copyToClipboard(summary.fundingAccount!.address);
-                    setNotice('充值地址已复制到剪贴板');
-                  }}
+                  className="btn btn-primary"
+                  disabled={actionBusy === 'wallet-deposit' || loginTotal <= 0}
+                  onClick={() => void handleWalletDeposit()}
                 >
-                  复制地址
+                  {actionBusy === 'wallet-deposit'
+                    ? (depositStage ?? '等待签名...')
+                    : '调起钱包充值 (0 gas)'}
                 </button>
               </div>
-              <span className="stat-meta">Privy Wallet ID: {summary.fundingAccount.privyWalletId ?? '-'}</span>
             </div>
-
-            <div className="stat-card">
-              <span className="stat-label">HL 永续权益 / 可提取</span>
-              <span className="stat-value">
-                {formatNumber(fundingHl?.perpAccountValue, 2)} <small style={{ fontSize: 11 }}>USDC</small>
-              </span>
-              <span className="stat-meta">可提取: {formatNumber(fundingHl?.withdrawable, 2)} USDC</span>
-            </div>
-
-            <div className="stat-card">
-              <span className="stat-label">HL 现货 USDC 余额</span>
-              <span className="stat-value">
-                {formatNumber(fundingHl?.spotUsdc, 2)} <small style={{ fontSize: 11 }}>USDC</small>
-              </span>
-              <span className="stat-meta">刷新: {formatTime(fundingHl?.fetchedAt)}</span>
-            </div>
-          </div>
+          </>
         ) : (
           <div className="empty-box">
             尚未开通资金账户，点击右上角「按需开通 Privy 资金账户」即可分配独立托管充值地址。
@@ -387,79 +474,76 @@ export function FundingPage() {
         )}
       </section>
 
-      {/* 跟单账户列表（最多 5 个）与创建 */}
+      {/* 三步极简流程与静默托管说明 */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">三步极简流程与后台静默托管</h2>
+            <div className="card-subtitle">您只需完成「① 开户 → ② 充值 → ③ 跟单」，其余操作均由系统自动静默完成</div>
+          </div>
+          <button
+            type="button"
+            className={getHlTotalUsdc(fundingHl) > 0 ? 'btn btn-primary' : 'btn'}
+            onClick={() => setActiveTab('whales')}
+          >
+            去选择锦鲤开始跟单 →
+          </button>
+        </div>
+        <div className="grid-3" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+          <div className="stat-card">
+            <span className="stat-label">第 1 步 · 一键开户</span>
+            <span className="stat-value" style={{ fontSize: 15 }}>
+              {summary?.fundingAccount ? '已完成' : '待开通'}
+            </span>
+            <span className="stat-meta">按需创建专属 Privy 资金账户，零邮箱注册</span>
+          </div>
+          <div className="stat-card">
+            <span className="stat-label">第 2 步 · 充值 USDC</span>
+            <span className="stat-value" style={{ fontSize: 15 }}>
+              {formatNumber(getHlTotalUsdc(fundingHl), 2)} USDC
+            </span>
+            <span className="stat-meta">向顶部资金账户地址转入 USDC 即可</span>
+          </div>
+          <div className="stat-card">
+            <span className="stat-label">第 3 步 · 选锦鲤智能跟单</span>
+            <span className="stat-value" style={{ fontSize: 15 }}>
+              静默托管
+            </span>
+            <span className="stat-meta">子账户分配、资金划转、API 授权与停止回收全部自动完成</span>
+          </div>
+        </div>
+        <div className="alert alert-info" style={{ marginTop: 4 }}>
+          <span>
+            说明：默认情况下系统直接复用您的<strong>主资金账户</strong>统一跟单（静默签发 30 天无提币权限 API 下单代理与 0.05% Builder Fee），<strong>不再每次新建子账户或划转</strong>，避免无意义的 1 USDC 激活损耗。仅当两位锦鲤在同一币种上出现并发持仓冲突时，后台才自动按需派生隔离子账户防抵消，平仓后资金自动划回主资金账户。
+          </span>
+        </div>
+      </section>
+
+      {/* 系统自动管理的隔离跟单账户（只读） & 流水 */}
       <div className="grid-2">
         <section className="card">
           <div className="card-header">
-            <h2 className="card-title">跟单独立子账户 ({summary?.copyAccounts.length ?? 0} / 5)</h2>
-            <StatusBadge tone={(summary?.copyAccounts.length ?? 0) >= 5 ? 'warn' : 'info'}>
-              单用户上限 5 个
-            </StatusBadge>
+            <h2 className="card-title">系统自动管理的隔离跟单账户 ({summary?.copyAccounts.length ?? 0} / 5)</h2>
+            <StatusBadge tone="info">后台静默维护 · 只读</StatusBadge>
           </div>
           <p className="card-subtitle">
-            每个跟单子账户拥有独立 Hyperliquid 地址与 30 天有效期 API 代理钱包，持仓严格物理隔离互不抵消。
+            每个跟单对象独立地址物理隔离，避免同币种多空抵消；资金划转与代理续期均自动处理。
           </p>
-
-          <div className="form-grid">
-            <div className="field">
-              <label className="field-label" htmlFor="init-fund-usdc">
-                初始划转资金 (USDC，可选)
-              </label>
-              <input
-                id="init-fund-usdc"
-                className="input mono"
-                value={initialFundUsdc}
-                onChange={(e) => setInitialFundUsdc(e.target.value)}
-                placeholder="25"
-              />
-            </div>
-            <div className="field" style={{ justifyContent: 'flex-end', gap: 6 }}>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={authorizeAgent}
-                  onChange={(e) => setAuthorizeAgent(e.target.checked)}
-                />
-                自动签发 30 天 API 代理 (ApproveAgent)
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={approveBuilderFee}
-                  onChange={(e) => setApproveBuilderFee(e.target.checked)}
-                />
-                批准 0.05% Builder Fee
-              </label>
-            </div>
-          </div>
-
-          <div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={actionBusy === 'create-copy' || (summary?.copyAccounts.length ?? 0) >= 5}
-              onClick={handleCreateCopyAccount}
-            >
-              {actionBusy === 'create-copy' ? '创建中...' : '+ 新建跟单子账户'}
-            </button>
-          </div>
-
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>索引</th>
+                  <th>编号</th>
                   <th>子账户地址</th>
-                  <th>永续权益 / 可用</th>
-                  <th>API 代理状态</th>
-                  <th>操作</th>
+                  <th>HL 总权益 / 可用</th>
+                  <th>下单代理状态</th>
                 </tr>
               </thead>
               <tbody>
                 {(summary?.copyAccounts ?? []).length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="empty-box">
-                      暂无跟单子账户
+                    <td colSpan={4} className="empty-box">
+                      暂未分配跟单子账户；前往「跟单」页一键开始跟单时将由系统自动静默创建。
                     </td>
                   </tr>
                 ) : (
@@ -471,48 +555,21 @@ export function FundingPage() {
                         <td className="mono">#{acc.derivationIndex}</td>
                         <td className="mono">{shortenAddress(acc.address)}</td>
                         <td className="mono">
-                          {formatNumber(hl?.perpAccountValue, 2)} / {formatNumber(hl?.withdrawable, 2)}
+                          {formatNumber(getHlTotalUsdc(hl), 2)} / {formatNumber(hl?.withdrawable, 2)}
                         </td>
                         <td>
                           {agent ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                               <StatusBadge tone={resolveTone(agent.status)}>
-                                {agent.status} · {shortenAddress(agent.agentAddress)}
+                                已就绪 · {shortenAddress(agent.agentAddress)}
                               </StatusBadge>
                               <span className="text-muted" style={{ fontSize: 11 }}>
                                 到期: {formatTime(agent.validUntil)}
                               </span>
                             </div>
                           ) : (
-                            <StatusBadge tone="warn">未初始化</StatusBadge>
+                            <StatusBadge tone="info">待下次跟单自动授权</StatusBadge>
                           )}
-                        </td>
-                        <td>
-                          <div className="row-gap">
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              disabled={actionBusy === `init-${acc.id}`}
-                              onClick={() => void handleInitializeCopy(acc.id)}
-                            >
-                              初始化
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              disabled={actionBusy === `rotate-${acc.id}`}
-                              onClick={() => void handleRotateAgent(acc.id)}
-                            >
-                              轮换密钥
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              onClick={() => openWithdrawModal(acc.id)}
-                            >
-                              提现
-                            </button>
-                          </div>
                         </td>
                       </tr>
                     );
@@ -523,77 +580,9 @@ export function FundingPage() {
           </div>
         </section>
 
-        {/* 账户内部划转 & 流水 */}
+        {/* 近期资金流水 */}
         <section className="card">
           <div className="card-header">
-            <h2 className="card-title">账户间内部划转 (资金账户 ↔ 跟单账户)</h2>
-            <StatusBadge tone="info">HL sendAsset</StatusBadge>
-          </div>
-          <form onSubmit={handleTransfer} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="form-grid">
-              <div className="field">
-                <label className="field-label" htmlFor="transfer-from">
-                  转出账户
-                </label>
-                <select
-                  id="transfer-from"
-                  className="select"
-                  value={fromAccountId}
-                  onChange={(e) => setFromAccountId(e.target.value)}
-                >
-                  <option value="">请选择账户</option>
-                  {allAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.accountType === 'funding' ? '资金账户' : `跟单账户 #${acc.derivationIndex}`} (
-                      {shortenAddress(acc.address)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="transfer-to">
-                  转入账户
-                </label>
-                <select
-                  id="transfer-to"
-                  className="select"
-                  value={toAccountId}
-                  onChange={(e) => setToAccountId(e.target.value)}
-                >
-                  <option value="">请选择账户</option>
-                  {allAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.accountType === 'funding' ? '资金账户' : `跟单账户 #${acc.derivationIndex}`} (
-                      {shortenAddress(acc.address)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="transfer-amount">
-                  划转金额 (USDC)
-                </label>
-                <input
-                  id="transfer-amount"
-                  className="input mono"
-                  value={transferAmount}
-                  onChange={(e) => setTransferAmount(e.target.value)}
-                  required
-                />
-              </div>
-            </div>
-            <div>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={actionBusy === 'transfer' || allAccounts.length < 2}
-              >
-                {actionBusy === 'transfer' ? '划转提交中...' : '确认内部划转'}
-              </button>
-            </div>
-          </form>
-
-          <div className="card-header" style={{ marginTop: 4 }}>
             <h3 className="card-title">近期资金流水</h3>
             <span className="card-subtitle">共 {transfers.length} 笔</span>
           </div>

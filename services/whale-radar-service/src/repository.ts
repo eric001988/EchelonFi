@@ -7,10 +7,19 @@ import type {
   WhaleTier,
 } from '@echelonfi/contracts';
 import { AppError } from '@echelonfi/service-kit';
+import {
+  capTierByActivity,
+  classifyKoiRiskProfile,
+  DAY_MS,
+  DEFAULT_ACTIVITY_RULES,
+  evaluateWhaleActivity,
+  type WhaleActivityRules,
+  type WhaleTradingProfile,
+} from './profile-analyzer.js';
 
 interface WhaleRow {
   address: string;
-  source: 'leaderboard' | 'realtime_stream' | 'manual';
+  source: 'leaderboard' | 'realtime_stream' | 'trades_slice_funnel' | 'manual';
   status: WhaleStatus;
   tier: WhaleTier;
   style_tag: string | null;
@@ -21,7 +30,11 @@ interface WhaleRow {
   max_drawdown: number | null;
   avg_leverage: number | null;
   model_version: string | null;
+  ruleset_version?: string | null;
+  copyability_score?: number | null;
+  anti_cheat_status?: string | null;
   demotion_reason: string | null;
+  metrics_snapshot?: Record<string, unknown> | null;
   updated_at: Date | string;
 }
 
@@ -79,12 +92,83 @@ interface WhaleVersionSnapshotEntry {
 
 const BASELINE_MODEL_VERSION = 'v0.0.1-baseline';
 
-function toWhaleDto(row: WhaleRow): WhaleDto {
+function readNullableNumber(obj: Record<string, unknown> | null | undefined, key: string): number | null {
+  if (!obj) return null;
+  const val = obj[key];
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  return null;
+}
+
+export function toWhaleDto(
+  row: WhaleRow,
+  activityRules: WhaleActivityRules = DEFAULT_ACTIVITY_RULES,
+  nowMs = Date.now(),
+): WhaleDto {
+  const snap = row.metrics_snapshot ?? null;
+  const freqLabelRaw = snap?.freqLabel;
+  const tradesPerDay = readNullableNumber(snap, 'tradesPerDay');
+  const closedTradeCount = readNullableNumber(snap, 'closedTradeCount');
+  const lastTradeTimeMs = readNullableNumber(snap, 'lastTradeTimeMs');
+  const recentTrades7d = readNullableNumber(snap, 'recentTrades7d');
+
+  const hasActivitySnapshot = Boolean(
+    snap && Object.prototype.hasOwnProperty.call(snap, 'lastTradeTimeMs'),
+  );
+  const activity = hasActivitySnapshot
+    ? evaluateWhaleActivity(
+        {
+          profiled: true,
+          lastTradeTimeMs,
+          closedTradeCount,
+          tradesPerDay,
+          recentTrades7d,
+        },
+        activityRules,
+        nowMs,
+      )
+    : typeof snap?.isActive === 'boolean'
+      ? {
+          isActive: snap.isActive,
+          inactiveReason: typeof snap.inactiveReason === 'string' ? snap.inactiveReason : null,
+        }
+      : evaluateWhaleActivity(
+          {
+            profiled: false,
+            lastTradeTimeMs: null,
+            closedTradeCount,
+            tradesPerDay,
+            recentTrades7d,
+          },
+          activityRules,
+          nowMs,
+        );
+
+  const rejectReasonsRaw = snap?.rejectReasons;
+  const softWarningsRaw = snap?.softWarnings;
+  const softWarnings = Array.isArray(softWarningsRaw)
+    ? softWarningsRaw.filter((x): x is string => typeof x === 'string')
+    : undefined;
+  const completeRoundTrips = readNullableNumber(snap, 'completeRoundTrips');
+  const rawPf = readNullableNumber(snap, 'profitFactor');
+  const rawPayoff = readNullableNumber(snap, 'payoffRatio');
+  const noLossSample = snap?.noLossSample === true || (rawPf !== null && rawPf >= 99);
+  const profitFactor = noLossSample ? null : rawPf;
+  const payoffRatio = noLossSample || (rawPayoff !== null && rawPayoff >= 99) ? null : rawPayoff;
+  const mtmMaxDrawdown = readNullableNumber(snap, 'mtmMaxDrawdown');
+  const risk = classifyKoiRiskProfile({
+    avgLeverage: row.avg_leverage,
+    mtmMaxDrawdown,
+    maxDrawdown: row.max_drawdown,
+    tradesPerDay,
+    styleTag: row.style_tag,
+    softWarnings,
+  });
+
   return {
     address: row.address.toLowerCase() as `0x${string}`,
     source: row.source,
     status: row.status,
-    tier: row.tier,
+    tier: capTierByActivity(row.tier, activity.isActive),
     styleTag: row.style_tag,
     score: row.score,
     pnl90dUsdc: row.pnl_90d_usdc,
@@ -92,6 +176,33 @@ function toWhaleDto(row: WhaleRow): WhaleDto {
     retentionRate60s: row.retention_rate_60s,
     maxDrawdown: row.max_drawdown,
     avgLeverage: row.avg_leverage,
+    tradesPerDay,
+    profitFactor,
+    payoffRatio,
+    closedTradeCount: closedTradeCount !== null ? Math.max(0, Math.round(closedTradeCount)) : null,
+    freqLabel: typeof freqLabelRaw === 'string' ? freqLabelRaw : null,
+    isActive: activity.isActive,
+    lastTradeTimeMs,
+    recentTrades7d: recentTrades7d !== null ? Math.max(0, Math.round(recentTrades7d)) : null,
+    inactiveReason: activity.inactiveReason,
+    rulesetVersion: row.ruleset_version ?? null,
+    copyabilityScore: row.copyability_score ?? null,
+    antiCheatStatus: row.anti_cheat_status ?? null,
+    rejectReasons: Array.isArray(rejectReasonsRaw)
+      ? rejectReasonsRaw.filter((x): x is string => typeof x === 'string')
+      : undefined,
+    softWarnings,
+    completeRoundTrips:
+      completeRoundTrips !== null ? Math.max(0, Math.round(completeRoundTrips)) : null,
+    netCopyExpectancy15sRawBps: readNullableNumber(snap, 'netCopyExpectancy15sRawBps'),
+    netCopyExpectancy15sAllInBps: readNullableNumber(snap, 'netCopyExpectancy15sAllInBps'),
+    netCopyExpectancy30sRawBps: readNullableNumber(snap, 'netCopyExpectancy30sRawBps'),
+    netCopyExpectancy30sAllInBps: readNullableNumber(snap, 'netCopyExpectancy30sAllInBps'),
+    mtmMaxDrawdown,
+    candleCoverageRatio: readNullableNumber(snap, 'candleCoverageRatio'),
+    riskProfile: risk.riskProfile,
+    riskProfileReason: risk.riskProfileReason,
+    noLossSample,
     modelVersion: row.model_version,
     demotionReason: row.demotion_reason,
     updatedAt: new Date(row.updated_at).toISOString(),
@@ -114,9 +225,52 @@ function toModelDto(row: WhaleModelVersionRow): WhaleModelVersionDto {
 /** 鲸鱼雷达 PostgreSQL 数据访问层（仅操作 radar schema） */
 export class WhaleRadarRepository {
   private readonly pool: Pool;
+  private readonly activityRules: WhaleActivityRules;
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, activityRules: WhaleActivityRules = DEFAULT_ACTIVITY_RULES) {
     this.pool = pool;
+    this.activityRules = activityRules;
+  }
+
+  /** 构造排除已淘汰/异常/反作弊拦截账号的 SQL 条件 */
+  private buildNotEliminatedSql(): string {
+    return `(
+      status NOT IN ('eliminated', 'demoted')
+      AND tier <> 'eliminated'
+      AND demotion_reason IS NULL
+      AND COALESCE(anti_cheat_status, '') NOT LIKE 'rejected_%'
+    )`;
+  }
+
+  /** 构造与 evaluateWhaleActivity 口径严格一致的 SQL 活跃判定表达式 */
+  private buildActiveSql(params: unknown[], nowMs: number): string {
+    const cutoffMs = nowMs - this.activityRules.maxIdleDays * DAY_MS;
+    params.push(
+      cutoffMs,
+      this.activityRules.minRecentTrades7d,
+      this.activityRules.minClosedTrades,
+      this.activityRules.minTradesPerDay,
+    );
+    const cutoffIdx = params.length - 3;
+    const minRecent7dIdx = params.length - 2;
+    const minClosedIdx = params.length - 1;
+    const minTpdIdx = params.length;
+    return `(
+      (
+        jsonb_typeof(metrics_snapshot->'lastTradeTimeMs') = 'number'
+        AND (metrics_snapshot->>'lastTradeTimeMs')::double precision >= $${cutoffIdx}
+        AND COALESCE((metrics_snapshot->>'recentTrades7d')::double precision, 0) >= $${minRecent7dIdx}
+        AND (
+          COALESCE((metrics_snapshot->>'closedTradeCount')::double precision, 0) >= $${minClosedIdx}
+          OR COALESCE((metrics_snapshot->>'tradesPerDay')::double precision, 0) >= $${minTpdIdx}
+        )
+      )
+      OR (
+        NOT (metrics_snapshot ? 'lastTradeTimeMs')
+        AND (metrics_snapshot->>'isActive') = 'true'
+        AND COALESCE((metrics_snapshot->>'recentTrades7d')::double precision, 0) >= $${minRecent7dIdx}
+      )
+    )`;
   }
 
   /** 确保存在初始基线模型版本 */
@@ -162,6 +316,7 @@ export class WhaleRadarRepository {
     }
 
     const client = await this.pool.connect();
+    const nowMs = Date.now();
     let insertedCount = 0;
     let updatedCount = 0;
     const whales: WhaleDto[] = [];
@@ -175,14 +330,15 @@ export class WhaleRadarRepository {
           ) VALUES ($1, 'leaderboard', 'candidate', $2, $3, $4, $5, $6, $7::jsonb, NOW())
           ON CONFLICT (address) DO UPDATE SET
             tier = CASE
-              WHEN radar.whales.status IN ('whitelisted', 'demoted') THEN radar.whales.tier
+              WHEN radar.whales.status IN ('whitelisted', 'demoted') OR radar.whales.tier = 'eliminated' THEN radar.whales.tier
+              WHEN (radar.whales.metrics_snapshot->>'isActive') = 'false' AND EXCLUDED.tier IN ('S', 'A') THEN 'B'
               ELSE EXCLUDED.tier
             END,
             style_tag = COALESCE(EXCLUDED.style_tag, radar.whales.style_tag),
             score = EXCLUDED.score,
             pnl_90d_usdc = EXCLUDED.pnl_90d_usdc,
             model_version = COALESCE(radar.whales.model_version, EXCLUDED.model_version),
-            metrics_snapshot = EXCLUDED.metrics_snapshot,
+            metrics_snapshot = COALESCE(radar.whales.metrics_snapshot, '{}'::jsonb) || EXCLUDED.metrics_snapshot,
             updated_at = NOW()
           RETURNING *, (xmax = 0) AS inserted`,
           [
@@ -203,7 +359,7 @@ export class WhaleRadarRepository {
           } else {
             updatedCount += 1;
           }
-          whales.push(toWhaleDto(row));
+          whales.push(toWhaleDto(row, this.activityRules, nowMs));
         }
       }
       await client.query('COMMIT');
@@ -216,40 +372,112 @@ export class WhaleRadarRepository {
     }
   }
 
-  /** 分页查询鲸鱼列表 */
+  /** 分页查询鲸鱼列表（默认只返回活跃且非异常淘汰的锦鲤） */
   async listWhales(query: WhaleListQuery): Promise<{ items: WhaleDto[]; total: number }> {
+    const nowMs = Date.now();
+    const includeInactive = query.includeInactive === true;
+    const explicitEliminatedFilter =
+      query.includeEliminated === true ||
+      query.status === 'eliminated' ||
+      query.status === 'demoted' ||
+      query.tier === 'eliminated';
     const conditions: string[] = [];
-    const params: unknown[] = [];
+    const countParams: unknown[] = [];
 
+    if (!explicitEliminatedFilter) {
+      conditions.push(this.buildNotEliminatedSql());
+    }
+
+    let whereActiveSql: string | null = null;
+    if (!includeInactive || query.tier) {
+      whereActiveSql = this.buildActiveSql(countParams, nowMs);
+    }
+    if (!includeInactive && whereActiveSql) {
+      conditions.push(whereActiveSql);
+    }
     if (query.status) {
-      params.push(query.status);
-      conditions.push(`status = $${params.length}`);
+      countParams.push(query.status);
+      conditions.push(`status = $${countParams.length}`);
     }
     if (query.tier) {
-      params.push(query.tier);
-      conditions.push(`tier = $${params.length}`);
+      countParams.push(query.tier);
+      if (includeInactive && whereActiveSql) {
+        conditions.push(
+          `(CASE WHEN NOT ${whereActiveSql} AND tier IN ('S', 'A') THEN 'B' ELSE tier END) = $${countParams.length}`,
+        );
+      } else {
+        conditions.push(`tier = $${countParams.length}`);
+      }
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
+    if (query.riskProfile) {
+      const listParams: unknown[] = [...countParams];
+      let orderClause = `ORDER BY COALESCE(score, 0) DESC, updated_at DESC`;
+      if (includeInactive) {
+        const orderActiveSql = whereActiveSql ?? this.buildActiveSql(listParams, nowMs);
+        orderClause = `ORDER BY (${orderActiveSql}) DESC, COALESCE(score, 0) DESC, updated_at DESC`;
+      }
+      const rowsRes = await this.pool.query<WhaleRow>(
+        `SELECT * FROM radar.whales ${whereClause}
+         ${orderClause}`,
+        listParams,
+      );
+      const filtered = rowsRes.rows
+        .map((r) => toWhaleDto(r, this.activityRules, nowMs))
+        .filter((dto) => dto.riskProfile === query.riskProfile);
+      return {
+        items: filtered.slice(query.offset, query.offset + query.limit),
+        total: filtered.length,
+      };
+    }
+
     const countRes = await this.pool.query<{ total: string }>(
       `SELECT COUNT(*)::text AS total FROM radar.whales ${whereClause}`,
-      params,
+      countParams,
     );
     const total = Number(countRes.rows[0]?.total ?? 0);
 
-    params.push(query.limit, query.offset);
+    const listParams: unknown[] = [...countParams];
+    let orderClause = `ORDER BY COALESCE(score, 0) DESC, updated_at DESC`;
+    if (includeInactive) {
+      const orderActiveSql = whereActiveSql ?? this.buildActiveSql(listParams, nowMs);
+      orderClause = `ORDER BY (${orderActiveSql}) DESC, COALESCE(score, 0) DESC, updated_at DESC`;
+    }
+
+    listParams.push(query.limit, query.offset);
     const rowsRes = await this.pool.query<WhaleRow>(
       `SELECT * FROM radar.whales ${whereClause}
-       ORDER BY COALESCE(score, 0) DESC, updated_at DESC
-       LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params,
+       ${orderClause}
+       LIMIT $${listParams.length - 1} OFFSET $${listParams.length}`,
+      listParams,
     );
 
     return {
-      items: rowsRes.rows.map(toWhaleDto),
+      items: rowsRes.rows.map((r) => toWhaleDto(r, this.activityRules, nowMs)),
       total,
     };
+  }
+
+  /** 统计当前库内全部非异常淘汰锦鲤的活跃 / 休眠数量 */
+  async getActivitySummary(nowMs = Date.now()): Promise<{
+    total: number;
+    activeCount: number;
+    inactiveCount: number;
+  }> {
+    const params: unknown[] = [];
+    const activeSql = this.buildActiveSql(params, nowMs);
+    const res = await this.pool.query<{ total: string; active_count: string }>(
+      `SELECT COUNT(*)::text AS total,
+              COUNT(*) FILTER (WHERE ${activeSql})::text AS active_count
+       FROM radar.whales
+       WHERE ${this.buildNotEliminatedSql()}`,
+      params,
+    );
+    const total = Number(res.rows[0]?.total ?? 0);
+    const activeCount = Number(res.rows[0]?.active_count ?? 0);
+    return { total, activeCount, inactiveCount: total - activeCount };
   }
 
   /** 返回当前所有白名单鲸鱼地址 */
@@ -258,6 +486,126 @@ export class WhaleRadarRepository {
       `SELECT address FROM radar.whales WHERE status = 'whitelisted' ORDER BY COALESCE(score, 0) DESC`,
     );
     return res.rows.map((r) => r.address);
+  }
+
+  /** 返回当前库内鲸鱼地址（按白名单与评分优先排序） */
+  async listAllWhaleAddresses(limit = 100): Promise<string[]> {
+    const res = await this.pool.query<{ address: string }>(
+      `SELECT address FROM radar.whales
+       ORDER BY (status = 'whitelisted') DESC, COALESCE(score, 0) DESC, updated_at DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return res.rows.map((r) => r.address);
+  }
+
+  /** 返回当前库内锦鲤地址及参考资金规模（用于回撤/杠杆估算） */
+  async listWhaleAccountValues(
+    limit = 100,
+  ): Promise<Array<{ address: string; accountValue: number }>> {
+    const res = await this.pool.query<{ address: string; account_value: string | null }>(
+      `SELECT address, metrics_snapshot->>'accountValue' AS account_value
+       FROM radar.whales
+       ORDER BY COALESCE(score, 0) DESC, updated_at DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return res.rows.map((r) => ({
+      address: r.address.toLowerCase(),
+      accountValue: Number.isFinite(Number(r.account_value)) ? Number(r.account_value) : 0,
+    }));
+  }
+
+  /**
+   * 批量写入真实成交计算出的画像与活跃度状态（零表结构变更）：
+   * - 休眠账号（isActive=false）不得保留 S/A 级，自动压至 B，原分级记入 metrics_snapshot.baseTier
+   * - 恢复交易转为活跃（isActive=true）后，自动从 baseTier 恢复原分级（demoted/eliminated 不受影响）
+   */
+  async updateWhaleTradingProfiles(
+    profiles: Map<string, WhaleTradingProfile>,
+    nowMs = Date.now(),
+  ): Promise<{ updatedCount: number; activeCount: number; inactiveCount: number }> {
+    if (profiles.size === 0) return { updatedCount: 0, activeCount: 0, inactiveCount: 0 };
+    const client = await this.pool.connect();
+    let updatedCount = 0;
+    let activeCount = 0;
+    let inactiveCount = 0;
+    try {
+      await client.query('BEGIN');
+      for (const [address, profile] of profiles.entries()) {
+        const activity = evaluateWhaleActivity(
+          {
+            profiled: true,
+            lastTradeTimeMs: profile.lastTradeTimeMs,
+            closedTradeCount: profile.closedTradeCount,
+            tradesPerDay: profile.tradesPerDay,
+            recentTrades7d: profile.recentTrades7d,
+          },
+          this.activityRules,
+          nowMs,
+        );
+        const res = await client.query(
+          `UPDATE radar.whales
+           SET win_rate = COALESCE($2, win_rate),
+               max_drawdown = COALESCE($3, max_drawdown),
+               avg_leverage = COALESCE($4, avg_leverage),
+               tier = CASE
+                 WHEN status = 'demoted' OR tier = 'eliminated' THEN tier
+                 WHEN $6::boolean = false AND tier IN ('S', 'A') THEN 'B'
+                 WHEN $6::boolean = true AND tier = 'B'
+                      AND (metrics_snapshot->>'baseTier') IN ('S', 'A')
+                   THEN metrics_snapshot->>'baseTier'
+                 ELSE tier
+               END,
+               metrics_snapshot = (
+                 CASE
+                   WHEN (metrics_snapshot->>'baseTier') IS NULL AND tier IN ('S', 'A', 'B')
+                     THEN COALESCE(metrics_snapshot, '{}'::jsonb) || jsonb_build_object('baseTier', tier)
+                   ELSE COALESCE(metrics_snapshot, '{}'::jsonb)
+                 END
+               ) || $5::jsonb,
+               updated_at = NOW()
+           WHERE address = $1`,
+          [
+            address.toLowerCase(),
+            profile.winRate,
+            profile.maxDrawdown,
+            profile.avgLeverage,
+            JSON.stringify({
+              tradesPerDay: profile.tradesPerDay,
+              freqLabel: profile.freqLabel,
+              profitFactor: profile.profitFactor,
+              payoffRatio: profile.payoffRatio,
+              closedTradeCount: profile.closedTradeCount,
+              sampleFillCount: profile.sampleFillCount,
+              hit2kCap: profile.hit2kCap,
+              lastTradeTimeMs: profile.lastTradeTimeMs,
+              recentTrades7d: profile.recentTrades7d,
+              noLossSample: profile.noLossSample,
+              riskProfile: profile.riskProfile,
+              riskProfileReason: profile.riskProfileReason,
+              isActive: activity.isActive,
+              inactiveReason: activity.inactiveReason,
+              profileAnalyzedAt: profile.analyzedAt,
+            }),
+            activity.isActive,
+          ],
+        );
+        const changed = res.rowCount ?? 0;
+        updatedCount += changed;
+        if (changed > 0) {
+          if (activity.isActive) activeCount += 1;
+          else inactiveCount += 1;
+        }
+      }
+      await client.query('COMMIT');
+      return { updatedCount, activeCount, inactiveCount };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   /** 开关单个鲸鱼白名单状态 */
@@ -291,6 +639,9 @@ export class WhaleRadarRepository {
           : existing.tier
       : params.tier ?? existing.tier;
 
+    const nowMs = Date.now();
+    const existingDto = toWhaleDto(existing, this.activityRules, nowMs);
+    const safeNextTier = capTierByActivity(nextTier, existingDto.isActive === true);
     const demotionReason = params.whitelisted ? null : (params.reason ?? existing.demotion_reason);
 
     const updatedRes = await this.pool.query<WhaleRow>(
@@ -298,13 +649,18 @@ export class WhaleRadarRepository {
        SET status = $2,
            tier = $3,
            demotion_reason = $4,
+           metrics_snapshot = CASE
+             WHEN $5::text IN ('S', 'A', 'B')
+               THEN COALESCE(metrics_snapshot, '{}'::jsonb) || jsonb_build_object('baseTier', $5::text)
+             ELSE metrics_snapshot
+           END,
            updated_at = NOW()
        WHERE address = $1
        RETURNING *`,
-      [addr, nextStatus, nextTier, demotionReason],
+      [addr, nextStatus, safeNextTier, demotionReason, nextTier],
     );
 
-    return toWhaleDto(updatedRes.rows[0]!);
+    return toWhaleDto(updatedRes.rows[0]!, this.activityRules, nowMs);
   }
 
   /** 实时降级鲸鱼 */
@@ -324,7 +680,7 @@ export class WhaleRadarRepository {
     if (!row) {
       throw new AppError('NOT_FOUND', `未找到鲸鱼地址: ${addr}`, 404);
     }
-    return toWhaleDto(row);
+    return toWhaleDto(row, this.activityRules, Date.now());
   }
 
   /** 查询模型版本列表 */
@@ -459,7 +815,15 @@ export class WhaleRadarRepository {
           WHEN radar.whales.status = 'demoted' AND EXCLUDED.tier <> 'eliminated' THEN radar.whales.status
           ELSE EXCLUDED.status
         END,
-        tier = EXCLUDED.tier,
+        tier = CASE
+          WHEN (radar.whales.metrics_snapshot->>'isActive') = 'false' AND EXCLUDED.tier IN ('S', 'A') THEN 'B'
+          ELSE EXCLUDED.tier
+        END,
+        metrics_snapshot = CASE
+          WHEN EXCLUDED.tier IN ('S', 'A', 'B')
+            THEN COALESCE(radar.whales.metrics_snapshot, '{}'::jsonb) || jsonb_build_object('baseTier', EXCLUDED.tier)
+          ELSE radar.whales.metrics_snapshot
+        END,
         style_tag = COALESCE(EXCLUDED.style_tag, radar.whales.style_tag),
         score = COALESCE(EXCLUDED.score, radar.whales.score),
         pnl_90d_usdc = COALESCE(EXCLUDED.pnl_90d_usdc, radar.whales.pnl_90d_usdc),

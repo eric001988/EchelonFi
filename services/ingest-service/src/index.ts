@@ -8,7 +8,10 @@ import {
   loadEnvFile,
 } from '@echelonfi/service-kit';
 import { loadIngestConfig } from './config.js';
-import { ClickHouseMarketFillWriter } from './pipeline/clickhouse-writer.js';
+import {
+  ClickHouseMarketFillWriter,
+  ClickHouseTradeSliceWriter,
+} from './pipeline/clickhouse-writer.js';
 import { IngestPipeline } from './pipeline/ingest-pipeline.js';
 import { createMarketDataProvider } from './providers/factory.js';
 import { registerIngestRoutes } from './routes/ingest-routes.js';
@@ -66,8 +69,17 @@ async function bootstrap(): Promise<void> {
     onLog: logHook,
   });
 
+  const chSliceWriter = new ClickHouseTradeSliceWriter({
+    client: chClient,
+    batchSize: config.chFlushBatchSize,
+    flushIntervalMs: config.chFlushIntervalMs,
+    maxBufferSize: config.chMaxBufferSize,
+    onLog: logHook,
+  });
+
   const pipeline = new IngestPipeline({
     chWriter,
+    chSliceWriter,
     redisStream,
     onLog: logHook,
   });
@@ -80,6 +92,7 @@ async function bootstrap(): Promise<void> {
     initialWhales: config.initialWhales,
     hooks: {
       onMarketFill: (row) => pipeline.handleMarketFill(row),
+      onMarketTradeSlice: (row) => pipeline.handleMarketTradeSlice(row),
       onWhaleFill: async (candidate) => {
         await pipeline.handleWhaleFill(candidate).catch(() => undefined);
       },

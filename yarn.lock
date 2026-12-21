@@ -1167,6 +1167,11 @@ extend@^3.0.2:
   resolved "https://registry.yarnpkg.com/extend/-/extend-3.0.2.tgz#f8b1136b4071fbd8eb140aff858b1019ec2915fa"
   integrity sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==
 
+fancy-canvas@2.1.0:
+  version "2.1.0"
+  resolved "https://registry.yarnpkg.com/fancy-canvas/-/fancy-canvas-2.1.0.tgz#44b40e40419ad8ef8304df365e4276767e918552"
+  integrity sha512-nifxXJ95JNLFR2NgRV4/MxVP45G9909wJTEKz5fg/TZS20JJZA6hfgRVh/bC9bwl2zBtBNcYPjiBE4njQHVBwQ==
+
 fast-decode-uri-component@^1.0.1:
   version "1.0.1"
   resolved "https://registry.yarnpkg.com/fast-decode-uri-component/-/fast-decode-uri-component-1.0.1.tgz#46f8b6c22b30ff7a81357d4f59abfae938202543"
@@ -1419,6 +1424,13 @@ light-my-request@^6.0.0:
     cookie "^2.0.0"
     process-warning "^5.0.0"
     set-cookie-parser "^4.0.0"
+
+lightweight-charts@^5.4.0:
+  version "5.4.0"
+  resolved "https://registry.yarnpkg.com/lightweight-charts/-/lightweight-charts-5.4.0.tgz#152aa3c1d9884b067f6ba28cd53ae2c084d67cc3"
+  integrity sha512-DElrN5H4pUYve0///f+BlhfIZpR9jrBuFp/ti+sawcJZld/0Jy3ydlBg2iDExfYUKP7qyeAkrQtlDuhlMd8LKw==
+  dependencies:
+    fancy-canvas "2.1.0"
 
 long@^5.3.2:
   version "5.3.2"

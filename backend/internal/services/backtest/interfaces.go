@@ -50,8 +50,8 @@ const (
 	DefaultArtifactDir = "./artifacts/backtest"
 	// DefaultRequestTimeout 默认 Gemini / HL REST 单次请求超时。
 	DefaultRequestTimeout = 30 * time.Second
-	// DefaultMaxRetries 默认 Gemini 可重试错误重试次数。
-	DefaultMaxRetries = 2
+	// DefaultMaxRetries 默认 Gemini 可重试错误重试次数（兼容免费层 RPM/TPM 退避等待）。
+	DefaultMaxRetries = 4
 	// DefaultRetryBaseDelay 默认 Gemini 重试基础退避间隔。
 	DefaultRetryBaseDelay = 300 * time.Millisecond
 	// DefaultCandleLookbackMs 默认读取历史 K 线的回看窗口（24h）。
@@ -278,6 +278,7 @@ func LoadConfigFromEnv(logger *slog.Logger) Config {
 		ModelName:        modelName,
 		GeminiBaseURL:    baseURL,
 		GeminiAPIKey:     logging.NewSecretBytes([]byte(apiKeyRaw)),
+		MaxRetries:       DefaultMaxRetries,
 		ModelConcurrency: concurrency,
 		DailyQuotaLimit:  int64(dailyQuota),
 		ArtifactDir:      artifactDir,

@@ -641,8 +641,8 @@ func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req DecisionRequest) (D
 			break
 		}
 		delay := c.retryBaseDelay * time.Duration(1<<attempt)
-		if retryHint > delay {
-			delay = retryHint
+		if retryHint > 0 && retryHint+time.Second > delay {
+			delay = retryHint + time.Second
 		}
 		timer := time.NewTimer(delay)
 		select {

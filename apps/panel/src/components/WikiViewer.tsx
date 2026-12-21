@@ -250,7 +250,6 @@ export function WikiViewer() {
       const res = await researchApi.getWikiTree();
       setTree(res);
       const initial =
-        res.items.find((it) => it.path === 'experiments/final-panel-review-v3.md')?.path ??
         res.items.find((it) => it.path === 'index.md')?.path ??
         res.items[0]?.path;
       if (initial) {

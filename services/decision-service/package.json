@@ -1,6 +1,6 @@
 {
   "name": "@echelonfi/decision-service",
-  "version": "0.0.2",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -10,9 +10,9 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@echelonfi/contracts": "0.0.2",
-    "@echelonfi/decision-core": "0.0.2",
-    "@echelonfi/service-kit": "0.0.2",
+    "@echelonfi/contracts": "0.0.0",
+    "@echelonfi/decision-core": "0.0.0",
+    "@echelonfi/service-kit": "0.0.0",
     "@google/genai": "^3.11.1",
     "fastify": "^5.2.1",
     "pg": "^8.13.3",

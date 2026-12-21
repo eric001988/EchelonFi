@@ -44,8 +44,8 @@ function createMockEnv(initialStats: RescoreQueueStats[]) {
     },
   } as unknown as KoiRadarRepository;
 
-  const legacyRepo = {
-    ensureBaselineModel: async () => 'v0.0.1-baseline',
+  const whaleRepo = {
+    ensureBaselineModel: async () => 'baseline',
   } as unknown as WhaleRadarRepository;
 
   const chSource = {
@@ -54,7 +54,7 @@ function createMockEnv(initialStats: RescoreQueueStats[]) {
 
   return {
     v2Repo,
-    legacyRepo,
+    whaleRepo,
     chSource,
     modesCalled,
     getLegacySyncedCalls: () => legacySyncedCalls,
@@ -86,7 +86,7 @@ describe('RadarRescoreScheduler 常驻增量结算调度器', () => {
       enabled: true,
       chSource: env.chSource,
       v2Repo: env.v2Repo,
-      legacyRepo: env.legacyRepo,
+      whaleRepo: env.whaleRepo,
       onProjected: env.onProjected,
     });
 
@@ -138,7 +138,7 @@ describe('RadarRescoreScheduler 常驻增量结算调度器', () => {
       enabled: true,
       chSource: env.chSource,
       v2Repo: slowV2Repo,
-      legacyRepo: env.legacyRepo,
+      whaleRepo: env.whaleRepo,
     });
 
     const first = scheduler.runTick();
@@ -166,7 +166,7 @@ describe('RadarRescoreScheduler 常驻增量结算调度器', () => {
       enabled: true,
       chSource: env.chSource,
       v2Repo: env.v2Repo,
-      legacyRepo: env.legacyRepo,
+      whaleRepo: env.whaleRepo,
     });
 
     try {

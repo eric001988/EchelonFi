@@ -90,7 +90,7 @@ interface WhaleVersionSnapshotEntry {
   score: number | null;
 }
 
-const BASELINE_MODEL_VERSION = 'v0.0.1-baseline';
+const BASELINE_MODEL_VERSION = 'baseline';
 
 function readNullableNumber(obj: Record<string, unknown> | null | undefined, key: string): number | null {
   if (!obj) return null;
@@ -294,7 +294,7 @@ export class WhaleRadarRepository {
         ON CONFLICT (version) DO NOTHING`,
         [
           BASELINE_MODEL_VERSION,
-          '0.0.1 初始基线筛选模型（排行榜净收益与账户规模初筛）',
+          '初始基线筛选模型',
           JSON.stringify({ minAccountValueUsdc: 10000, excludeNegativePnl: false }),
           JSON.stringify({ pnlWeight: 0.45, roiWeight: 0.35, accountValueWeight: 0.2 }),
         ],

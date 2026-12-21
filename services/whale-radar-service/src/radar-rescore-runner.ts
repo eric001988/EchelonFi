@@ -32,7 +32,7 @@ export interface RunRadarRescoreOutput {
 
 /**
  * 锦鲤雷达 V2 端到端数据中心重算编排器：
- * 1. 从 PG 加载目标版本化规则集（默认 active / 0.0.2-baseline）与币种流动性分档表；
+ * 1. 从 PG 加载目标版本化规则集（默认 active / baseline）与币种流动性分档表；
  * 2. 从 PG radar.trader_candidates 读取已回溯（backfilled）或指定候选地址；
  * 3. 经只读账号 echelon_research_ro 从 ClickHouse 并行拉取交易者成交/资金费/账本/持仓快照与共享缓存多周期 K 线/资金费率；
  * 4. 逐地址运行严格 PIT 的 evaluateKoiCandidate（复用 decision-core reconstructRoundTrips + computeRoundTripMtM）；
@@ -42,7 +42,7 @@ export async function runRadarRescore(
   deps: {
     chSource: RadarClickHouseDataSource;
     v2Repo: KoiRadarRepository;
-    legacyRepo: WhaleRadarRepository;
+    whaleRepo: WhaleRadarRepository;
   },
   params: RunRadarRescoreParams,
 ): Promise<RunRadarRescoreOutput> {
@@ -61,7 +61,7 @@ export async function runRadarRescore(
       selectionMode: params.selectionMode,
       staleAfterHours: params.staleAfterHours,
     }),
-    deps.legacyRepo.ensureBaselineModel(),
+    deps.whaleRepo.ensureBaselineModel(),
   ]);
 
   if (targets.length === 0) {
@@ -88,7 +88,7 @@ export async function runRadarRescore(
 
   const discoverySourceByAddr = new Map<
     string,
-    'trades_slice_funnel' | 'manual' | 'legacy_migration'
+    'trades_slice_funnel' | 'manual' | 'seed_import'
   >();
   for (const t of targets) {
     discoverySourceByAddr.set(t.address.toLowerCase(), t.discoverySource);

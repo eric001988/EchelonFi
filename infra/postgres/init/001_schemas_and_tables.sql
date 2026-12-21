@@ -1,4 +1,4 @@
--- EchelonFi 0.0.1 PostgreSQL 初始化脚本
+-- EchelonFi PostgreSQL 初始化脚本
 -- 按微服务边界物理隔离 5 个独立 Schema，禁止跨服务直接读写表
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;

@@ -705,7 +705,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
 
   it('Promotion Gate：达标分支提交 pending_approval，不达标分支归档 rejected 并输出详细原因', () => {
     const passed = evaluateRulesetPromotionGate({
-      rulesetVersion: '0.0.2-strict',
+      rulesetVersion: 'strict',
       newCandidateSamples: 86,
       oosRoundTripCount: 120,
       oosQualifiedKoiCount: 6,
@@ -734,7 +734,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
     assert.equal(passed.reasons.length, 0);
 
     const rejected = evaluateRulesetPromotionGate({
-      rulesetVersion: 'v2.1.0-overfit',
+      rulesetVersion: 'overfit-candidate',
       newCandidateSamples: 12, // 样本量不足
       oosRoundTripCount: 25, // 轮次不足
       oosQualifiedKoiCount: 2,
@@ -783,8 +783,8 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
         retention_rate_60s: 0.58,
         max_drawdown: 0.1534,
         avg_leverage: 3.0,
-        model_version: 'v0.0.1-baseline',
-        ruleset_version: '0.0.2-baseline',
+        model_version: 'baseline',
+        ruleset_version: 'baseline',
         copyability_score: 71.2,
         anti_cheat_status: 'passed',
         demotion_reason: null,
@@ -813,13 +813,13 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
     );
     const parsed = WhaleDtoSchema.parse(dto);
     assert.equal(parsed.source, 'trades_slice_funnel');
-    assert.equal(parsed.rulesetVersion, '0.0.2-baseline');
+    assert.equal(parsed.rulesetVersion, 'baseline');
     assert.equal(parsed.antiCheatStatus, 'passed');
     assert.equal(parsed.completeRoundTrips, 21);
     assert.equal(parsed.netCopyExpectancy15sAllInBps, 42.98);
     assert.equal(parsed.candleCoverageRatio, 1.0);
     assert.ok(KoiFilterRulesetDtoSchema.safeParse({
-      rulesetVersion: '0.0.2-baseline',
+      rulesetVersion: 'baseline',
       name: 'baseline',
       description: 'desc',
       status: 'active',
@@ -899,10 +899,10 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
       makeBaselineInput({ fills: burstFills, windowDays: 42, ruleset: ENHANCED_KOI_RULESET_CONFIG }),
     );
     assert.equal(burstV20.passedAntiCheat, true, '基线未设跨度门槛会放行短跨度新号');
-    assert.equal(burstV22.passedAntiCheat, false, 'v2.2.0 必须拦截短跨度暴冲新号');
+    assert.equal(burstV22.passedAntiCheat, false, 'enhanced 必须拦截短跨度暴冲新号');
     assert.ok(burstV22.rejectReasons.some((r) => r.startsWith('D1_short_history_span')));
 
-    // 2) B 级微利边缘户：raw15s > 0 但 all-in 15s < 0，v2.2.0 必须淘汰
+    // 2) B 级微利边缘户：raw15s > 0 但 all-in 15s < 0，enhanced 必须淘汰
     const thinEdge = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({ count: 14, coin: 'BTC', grossBpsList: Array(14).fill(21) }),
@@ -940,7 +940,7 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
     assert.equal(v22Res.passedAntiCheat, true, `真趋势肥尾大师应获释放，实际 ${v22Res.rejectReasons.join(', ')}`);
     assert.ok(v22Res.tier !== 'eliminated', `应入围可跟单池，实际 tier=${v22Res.tier}, score=${v22Res.copyabilityScore}`);
 
-    // 反例：假运气暴击（短线持仓 2h < 6h），v2.2.0 必须继续严厉拦截
+    // 反例：假运气暴击（短线持仓 2h < 6h），enhanced 必须继续严厉拦截
     const luckyFakeFills = makeCleanSwingFills({
       count: 9,
       coin: 'BTC',
@@ -1066,7 +1066,7 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
     );
   });
 
-  it('v2.1.0 与 v2.2.0 零前视 asOfMs 未来投毒测试：篡改 >= asOfMs 全部未来数据输出 100% 逐字节不变', () => {
+  it('strict 与 enhanced 零前视 asOfMs 未来投毒测试：篡改 >= asOfMs 全部未来数据输出 100% 逐字节不变', () => {
     for (const ruleset of [STRICT_KOI_RULESET_CONFIG, ENHANCED_KOI_RULESET_CONFIG]) {
       const baseInput = makeBaselineInput({ ruleset, windowDays: 42 });
       const cleanRes = evaluateKoiCandidate(baseInput);

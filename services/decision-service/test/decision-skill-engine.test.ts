@@ -246,8 +246,8 @@ describe('decision-service V2 端到端 Mock 单测（零本地 DB/CH 污染）'
       assert.equal(bodyBal.isBoosted, true);
       assert.equal(bodyBal.decisionBasis, 'model_conviction_boost');
       assert.deepEqual(bodyBal.matchedSkillIds, ['trend-resonance', 'high-conviction-sizing']);
-      assert.deepEqual(bodyBal.skillVersions, ['0.0.2-baseline', '0.0.2-baseline']);
-      assert.equal(bodyBal.assemblerVersion, '0.0.2-baseline');
+      assert.deepEqual(bodyBal.skillVersions, ['baseline', 'baseline']);
+      assert.equal(bodyBal.assemblerVersion, 'baseline');
       assert.ok(bodyBal.promptHash && bodyBal.promptHash.length === 64);
       assert.ok(bodyBal.questionsJson && bodyBal.questionsJson.includes('follow_edge'));
 
@@ -412,7 +412,7 @@ describe('decision-service V2 端到端 Mock 单测（零本地 DB/CH 污染）'
           counterExamplesEn: DEFAULT_DECISION_SKILLS[6]!.counterExamplesEn,
           incompatibleSkills: [...DEFAULT_DECISION_SKILLS[6]!.incompatibleSkills],
           maxTokens: 155,
-          parentVersion: '0.0.2-baseline',
+          parentVersion: 'baseline',
         },
       });
       assert.equal(createRes.statusCode, 201);
@@ -441,7 +441,7 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
     const chStore = new ClickHouseConversationStore(chClient);
 
     const smokeSignalId = `smoke-v2-${randomUUID()}`;
-    const smokeTempSkillVersion = `0.0.2-smoke-${Date.now()}`;
+    const smokeTempSkillVersion = `smoke-${Date.now()}`;
     let smokeDecisionId = '';
 
     try {
@@ -571,8 +571,8 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
         assert.equal(dto.mode, 'live');
         assert.deepEqual(dto.matchedSkillIds, ['trend-resonance', 'high-conviction-sizing']);
         assert.deepEqual(dto.skillVersions, [activeVersion, activeVersion]);
-        assert.equal(dto.assemblerVersion, '0.0.2-baseline');
-        assert.equal(dto.questionsSchemaVersion, '0.0.2-baseline');
+        assert.equal(dto.assemblerVersion, 'baseline');
+        assert.equal(dto.questionsSchemaVersion, 'baseline');
         assert.equal(dto.promptHash, evalBody.promptHash);
         assert.ok(dto.featuresJson.length > 200);
         assert.ok(dto.assembledPromptInput.includes('=== [6] ACTIVE DECISION SKILLS'));
@@ -612,8 +612,8 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
   });
 });
 
-describe('decision-service 0.0.2-portfolio 自动路由切换端到端单测', () => {
-  it('当活跃 Skill 全部为 0.0.2-portfolio 时，自动切换双槽位精炼 Assembler 与 5 题 Rubric 并完整落盘 37 列', async () => {
+describe('decision-service portfolio 自动路由切换端到端单测', () => {
+  it('当活跃 Skill 全部为 portfolio 时，自动切换双槽位精炼 Assembler 与 5 题 Rubric 并完整落盘 37 列', async () => {
     const bars1h = makeTrendBars(168, BASE_HOUR, HOUR_MS, 100, 0.004);
     const bars4h = makeTrendBars(48, BASE_4H, 4 * HOUR_MS, 80, 0.014);
     const bars15m = makeTrendBars(32, BASE_15M, 900_000, bars1h[bars1h.length - 1]!.close * 1.01, -0.001);
@@ -698,7 +698,7 @@ describe('decision-service 0.0.2-portfolio 自动路由切换端到端单测', (
       });
       assert.equal(res.statusCode, 200);
       const body = EvaluateResponseSchema.parse(res.json());
-      assert.ok(body.matchedSkillIds.length <= 2, '0.0.2-portfolio 必须严格限制 <= 2 个命中 Skill');
+      assert.ok(body.matchedSkillIds.length <= 2, 'portfolio 必须严格限制 <= 2 个命中 Skill');
 
       const convRes = await app.inject({
         method: 'GET',

@@ -1,5 +1,5 @@
 -- ============================================================================
--- EchelonFi 0.0.2 PostgreSQL 增量幂等迁移脚本 (002_data_center_and_research.sql)
+-- EchelonFi PostgreSQL 增量幂等迁移脚本 (002_data_center_and_research.sql)
 -- 兼容 PostgreSQL 18.3；严格零破坏已有 account.* / engine.* / radar.whales / decision.decisions
 -- ============================================================================
 
@@ -302,7 +302,7 @@ ON CONFLICT (network, alias_normalized, asset_symbol) DO NOTHING;
 CREATE SCHEMA IF NOT EXISTS radar;
 
 CREATE TABLE IF NOT EXISTS radar.filter_rulesets (
-    ruleset_version         TEXT PRIMARY KEY,           -- 如 'koi-v2.0.0'
+    ruleset_version         TEXT PRIMARY KEY,           -- 如 'baseline'
     name                    TEXT NOT NULL,
     description             TEXT NOT NULL,
     status                  TEXT NOT NULL CHECK (status IN ('draft', 'validation', 'active', 'archived', 'rolled_back')) DEFAULT 'draft',
@@ -321,7 +321,7 @@ CREATE TABLE IF NOT EXISTS radar.filter_rulesets (
 CREATE TABLE IF NOT EXISTS radar.trader_candidates (
     network                            TEXT NOT NULL CHECK (network IN ('mainnet', 'testnet')) DEFAULT 'mainnet',
     address                            TEXT NOT NULL,   -- 小写 EVM 地址
-    discovery_source                   TEXT NOT NULL CHECK (discovery_source IN ('trades_slice_funnel', 'manual', 'legacy_migration')) DEFAULT 'trades_slice_funnel',
+    discovery_source                   TEXT NOT NULL CHECK (discovery_source IN ('trades_slice_funnel', 'manual', 'seed_import')) DEFAULT 'trades_slice_funnel',
     first_seen_ms                      BIGINT NOT NULL,
     last_seen_ms                       BIGINT NOT NULL,
     stream_fill_count_24h              INTEGER NOT NULL DEFAULT 0,
@@ -384,11 +384,11 @@ CREATE TABLE IF NOT EXISTS radar.candidate_pool_daily_snapshots (
 CREATE INDEX IF NOT EXISTS idx_candidate_pool_daily_snapshots_network_date
     ON radar.candidate_pool_daily_snapshots (network, snapshot_date DESC);
 
--- 对现有 radar.whales 做向后兼容可选扩展（保留原有 68 条历史记录完整无损）
+-- 扩展 radar.whales 评估列
 ALTER TABLE radar.whales
     ADD COLUMN IF NOT EXISTS ruleset_version TEXT,
     ADD COLUMN IF NOT EXISTS copyability_score DOUBLE PRECISION,
-    ADD COLUMN IF NOT EXISTS anti_cheat_status TEXT DEFAULT 'legacy_unchecked';
+    ADD COLUMN IF NOT EXISTS anti_cheat_status TEXT DEFAULT 'pending';
 
 DO $$
 DECLARE
@@ -418,7 +418,7 @@ CREATE SCHEMA IF NOT EXISTS decision;
 CREATE TABLE IF NOT EXISTS decision.prompt_skills (
     id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     skill_id             TEXT NOT NULL,                 -- 如 'trend-resonance' | 'martingale-knife-guard'
-    version              TEXT NOT NULL,                 -- 语义版本如 'v1.0.0'
+    version              TEXT NOT NULL,                 -- 语义版本如 'baseline'
     name                 TEXT NOT NULL,
     category             TEXT NOT NULL CHECK (category IN (
                            'trend', 'regime_filter', 'anti_martingale',
@@ -460,7 +460,7 @@ CREATE SCHEMA IF NOT EXISTS research;
 
 CREATE TABLE IF NOT EXISTS research.experiment_rounds (
     id                        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    round_code                TEXT NOT NULL UNIQUE,     -- 如 'R001-koi-v2-oos', 'R002-skills-v1-val'
+    round_code                TEXT NOT NULL UNIQUE,     -- 如 'R001-koi-oos', 'R002-skills-val'
     experiment_type           TEXT NOT NULL CHECK (experiment_type IN (
                                 'koi_ruleset_oos',
                                 'decision_skills_tuning',

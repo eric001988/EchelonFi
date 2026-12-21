@@ -44,7 +44,6 @@ async function bootstrap(): Promise<void> {
 
   const app = await createServiceApp({
     serviceName: config.serviceName,
-    version: config.version,
     network: config.network,
     healthCheck: async () => {
       const [postgres, clickhouseRo] = await Promise.all([

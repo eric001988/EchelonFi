@@ -499,7 +499,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
         matched_skill_ids: assembled.matchedSkillIds,
         skill_versions: assembled.skillVersions,
         prompt_hash: assembled.promptHash,
-        features_v2_json: JSON.stringify(richFeatures),
+        features_json: JSON.stringify(richFeatures),
         assembled_prompt_input: assembled.input,
         questions_json: assembled.questionsJson,
         model_status: chModelStatus,
@@ -531,7 +531,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
       }
     }
 
-    // 异步非阻塞前向 Shadow 观察候选版本（如 0.0.2-refined）：绝不阻塞主链路或影响线上活跃决策结果
+    // 异步非阻塞前向 Shadow 观察候选版本（如 refined）：绝不阻塞主链路或影响线上活跃决策结果
     if (
       chMode === 'live' &&
       config.shadowCandidateVersion &&
@@ -602,7 +602,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
             matched_skill_ids: shadowAssembled.matchedSkillIds,
             skill_versions: shadowAssembled.skillVersions,
             prompt_hash: shadowAssembled.promptHash,
-            features_v2_json: JSON.stringify(richFeatures),
+            features_json: JSON.stringify(richFeatures),
             assembled_prompt_input: shadowAssembled.input,
             questions_json: shadowAssembled.questionsJson,
             model_status: shadowEval.verdict.status,

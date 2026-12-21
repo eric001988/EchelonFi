@@ -148,7 +148,7 @@ export interface RoundTripCopyCostBreakdown {
   maePct: number | null;
 }
 
-/** 0.0.2-portfolio 跨流派共识诊断明细（严格 PIT 零前视） */
+/** portfolio 跨流派共识诊断明细（严格 PIT 零前视） */
 export interface KoiFusionDiagnostics {
   // 1. 反作弊零容忍 + 真实行为纪律 (koi-exp-3 + koi-exp-9)
   allHistorySelfLiqCount: number;
@@ -312,7 +312,7 @@ export interface KoiEvaluationResult {
 
   /** 供调试与单测核验的轮次摩擦明细 */
   roundTripBreakdowns: RoundTripCopyCostBreakdown[];
-  /** 0.0.2-portfolio 跨流派共识诊断明细（严格 PIT） */
+  /** portfolio 跨流派共识诊断明细（严格 PIT） */
   v3Diagnostics?: KoiFusionDiagnostics;
 }
 

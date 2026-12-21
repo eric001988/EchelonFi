@@ -499,7 +499,7 @@ export async function runL1CandidateFunnel(params: {
       priorityScore: evaluation.priorityScore,
       backfillStatus: evaluation.passed ? 'discovered' : 'excluded_pre_filter',
       metricsJson: JSON.stringify({
-        l1ModelVersion: '0.0.2-funnel',
+        l1ModelVersion: 'funnel',
         l1ExcludeReason: evaluation.excludeReason,
         l1ScannedAtMs: nowMs,
         fillsPerMin24h: Number(fillsPerMin24h.toFixed(3)),
@@ -603,7 +603,7 @@ export async function runL1CandidateFunnel(params: {
          network, address, discovery_source,
          first_seen_ms, last_seen_ms,
          priority_score, backfill_status, metrics_snapshot
-       ) VALUES ($1, $2, 'legacy_migration', $3, $3, $4, 'discovered', $5::jsonb)
+       ) VALUES ($1, $2, 'seed_import', $3, $3, $4, 'discovered', $5::jsonb)
        ON CONFLICT (network, address) DO UPDATE SET
          metrics_snapshot = radar.trader_candidates.metrics_snapshot || EXCLUDED.metrics_snapshot,
          updated_at = NOW()`,

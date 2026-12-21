@@ -828,11 +828,11 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
       shockSnap.matchedSkillIds.includes('news-macro-shock'),
       `历史已生效严重黑客事件必须触发 news-macro-shock，实际命中: ${shockSnap.matchedSkillIds.join(',')}`,
     );
-    assert.equal(shockSnap.richFeatures.intelV2.macroRiskLevel6h, 4);
-    assert.equal(shockSnap.richFeatures.intelV2.eventDirectionalBias, 'headwind');
+    assert.equal(shockSnap.richFeatures.intel.macroRiskLevel6h, 4);
+    assert.equal(shockSnap.richFeatures.intel.eventDirectionalBias, 'headwind');
   });
 
-  it('0.0.2-portfolio 全流水线未来投毒测试：特征、Skill(<=2)、promptHash 逐比特 100% 一致且零匿名化泄露', async () => {
+  it('portfolio 全流水线未来投毒测试：特征、Skill(<=2)、promptHash 逐比特 100% 一致且零匿名化泄露', async () => {
     const cleanBundle = buildCleanFixture();
     const cleanDs = toLocalDataset(cleanBundle);
 

@@ -1338,7 +1338,7 @@ export async function runL3TraderBackfillBatch(params: {
         `SELECT address
            FROM radar.trader_candidates
           WHERE network = $1
-            AND (discovery_source = 'legacy_migration' OR (metrics_snapshot->>'legacyWhaleAnchor') = 'true')
+            AND (discovery_source = 'seed_import' OR (metrics_snapshot->>'legacyWhaleAnchor') = 'true')
             AND backfill_status <> 'backfilled'
           ORDER BY COALESCE((metrics_snapshot->>'legacyScore')::double precision, priority_score) DESC
           LIMIT $2`,

@@ -179,7 +179,7 @@ async function makeBaseFeatures(): Promise<SkillDecisionFeatures> {
   );
 }
 
-describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
+describe('portfolio 10 路赛马终版融合核心测试', () => {
   it('1. 冻结融合权重 100% 零篡改 & 8 套 Skill DSL 全合法且版本识别准确', () => {
     assert.equal(SKILL_SIZING_FORMULA_PARAMS.wEdge, 0.45);
     assert.equal(SKILL_SIZING_FORMULA_PARAMS.wTrap, 0.35);
@@ -207,13 +207,13 @@ describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
     const fresh: SkillDecisionFeatures = {
       ...f,
       signal: { ...f.signal, assetClass: 'major' },
-      marketV2: {
-        ...f.marketV2,
+      market: {
+        ...f.market,
         mtfAlignment: 'strong_aligned',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 30 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 28 },
-        structure: { ...f.marketV2.structure, breakoutState: 'fresh_breakout_with_signal' },
-        volatility: { ...f.marketV2.volatility, volRegime: 'expansion' },
+        tf1h: { ...f.market.tf1h!, adx14: 30 },
+        tf4h: { ...f.market.tf4h!, adx14: 28 },
+        structure: { ...f.market.structure, breakoutState: 'fresh_breakout_with_signal' },
+        volatility: { ...f.market.volatility, volRegime: 'expansion' },
       },
       behavior: { ...f.behavior, intentType: 'initial_open', chaseExtensionAtr1h: 0.6 },
       portfolio: {
@@ -262,19 +262,19 @@ describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
         unrealizedPnlAtSignalPct: -0.025,
         relSizeToMedian: 2.4,
       },
-      marketV2: {
-        ...f.marketV2,
+      market: {
+        ...f.market,
         mtfAlignment: 'counter_htf_trend',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 12 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 14 },
-        funding: { ...f.marketV2.funding, hourlyRate: 0.0005, crowdingSide: 'crowded_with_signal' },
+        tf1h: { ...f.market.tf1h!, adx14: 12 },
+        tf4h: { ...f.market.tf4h!, adx14: 14 },
+        funding: { ...f.market.funding, hourlyRate: 0.0005, crowdingSide: 'crowded_with_signal' },
       },
-      koiV2: {
-        ...f.koiV2,
-        recentForm: { ...f.koiV2.recentForm, streak: -3 },
+      koi: {
+        ...f.koi,
+        recentForm: { ...f.koi.recentForm, streak: -3 },
       },
-      intelV2: {
-        ...f.intelV2,
+      intel: {
+        ...f.intel,
         mediaCoverageMode: 'live',
         macroRiskLevel6h: 4,
         eventDirectionalBias: 'headwind',
@@ -299,15 +299,15 @@ describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
     const bearDeadCat: SkillDecisionFeatures = {
       ...f,
       signal: { ...f.signal, side: 'buy' },
-      marketV2: {
-        ...f.marketV2,
+      market: {
+        ...f.market,
         mtfAlignment: 'counter_htf_trend',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 24 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 24 },
-        funding: { ...f.marketV2.funding, hourlyRate: 0.00003, crowdingSide: 'neutral' },
+        tf1h: { ...f.market.tf1h!, adx14: 24 },
+        tf4h: { ...f.market.tf4h!, adx14: 24 },
+        funding: { ...f.market.funding, hourlyRate: 0.00003, crowdingSide: 'neutral' },
       },
-      intelV2: {
-        ...f.intelV2,
+      intel: {
+        ...f.intel,
         fearGreedBucket: { value: 20, classification: 'extreme_fear', stalenessHours: 1 },
       },
     };
@@ -321,12 +321,12 @@ describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
     const bullShortSqueeze: SkillDecisionFeatures = {
       ...bearDeadCat,
       signal: { ...f.signal, side: 'sell' },
-      marketV2: {
-        ...bearDeadCat.marketV2,
-        funding: { ...bearDeadCat.marketV2.funding, hourlyRate: -0.00003, crowdingSide: 'neutral' },
+      market: {
+        ...bearDeadCat.market,
+        funding: { ...bearDeadCat.market.funding, hourlyRate: -0.00003, crowdingSide: 'neutral' },
       },
-      intelV2: {
-        ...f.intelV2,
+      intel: {
+        ...f.intel,
         fearGreedBucket: { value: 82, classification: 'extreme_greed', stalenessHours: 1 },
       },
     };
@@ -339,12 +339,12 @@ describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
     // 非盈利高位 +2.3 ATR 追拉叠仓 -> 拦截；但盈利金字塔 winning_pyramid_add -> 放行进 trend-resonance
     const lateStack: SkillDecisionFeatures = {
       ...f,
-      marketV2: {
-        ...f.marketV2,
+      market: {
+        ...f.market,
         mtfAlignment: 'strong_aligned',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 25 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 25 },
-        funding: { ...f.marketV2.funding, hourlyRate: 0, crowdingSide: 'neutral' },
+        tf1h: { ...f.market.tf1h!, adx14: 25 },
+        tf4h: { ...f.market.tf4h!, adx14: 25 },
+        funding: { ...f.market.funding, hourlyRate: 0, crowdingSide: 'neutral' },
       },
       behavior: { ...f.behavior, intentType: 'breakeven_scale_add', chaseExtensionAtr1h: 2.3 },
     };
@@ -368,11 +368,11 @@ describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
     const f = await makeBaseFeatures();
     const amber: SkillDecisionFeatures = {
       ...f,
-      marketV2: {
-        ...f.marketV2,
+      market: {
+        ...f.market,
         mtfAlignment: 'strong_aligned',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 26 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 26 },
+        tf1h: { ...f.market.tf1h!, adx14: 26 },
+        tf4h: { ...f.market.tf4h!, adx14: 26 },
       },
       behavior: { ...f.behavior, intentType: 'breakeven_scale_add', chaseExtensionAtr1h: 0.4 },
       portfolio: { ...f.portfolio, sameAssetExistingExposurePct: 0.2 },
@@ -419,7 +419,7 @@ describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
   });
 });
 
-describe('0.0.2-refined 精修 chop-whipsaw-filter 回归与根治测试', () => {
+describe('refined 精修 chop-whipsaw-filter 回归与根治测试', () => {
   it('1. 全部 8 套精修 Skill DSL 合法、371-Ticker 0 泄露、冻结权重零篡改且版本号识别正确', () => {
     assert.equal(SKILL_SIZING_FORMULA_PARAMS.wEdge, 0.45);
     assert.equal(SKILL_SIZING_FORMULA_PARAMS.wTrap, 0.35);
@@ -430,7 +430,7 @@ describe('0.0.2-refined 精修 chop-whipsaw-filter 回归与根治测试', () =>
     assert.equal(isRefinedSkillSet(REFINED_DECISION_SKILLS), true);
     assert.equal(isRefinedSkillVersion(REFINED_SKILL_VERSION), true);
     assert.equal(isRefinedSkillVersion(REFINED_BASE_SKILL_VERSION), true);
-    assert.equal(isRefinedSkillVersion('0.0.2-baseline'), false);
+    assert.equal(isRefinedSkillVersion('baseline'), false);
 
     for (const s of REFINED_DECISION_SKILLS) {
       assert.equal(s.version, REFINED_SKILL_VERSION);
@@ -448,13 +448,13 @@ describe('0.0.2-refined 精修 chop-whipsaw-filter 回归与根治测试', () =>
     const f = await makeBaseFeatures();
     const earlyVTurn: SkillDecisionFeatures = {
       ...f,
-      marketV2: {
-        ...f.marketV2,
+      market: {
+        ...f.market,
         mtfAlignment: 'strong_aligned',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 24 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 14 },
-        volatility: { ...f.marketV2.volatility, volRegime: 'normal' },
-        structure: { ...f.marketV2.structure, breakoutState: 'neutral' },
+        tf1h: { ...f.market.tf1h!, adx14: 24 },
+        tf4h: { ...f.market.tf4h!, adx14: 14 },
+        volatility: { ...f.market.volatility, volRegime: 'normal' },
+        structure: { ...f.market.structure, breakoutState: 'neutral' },
       },
       behavior: { ...f.behavior, intentType: 'initial_open', chaseExtensionAtr1h: 0.4 },
       portfolio: { ...f.portfolio, userMaxAllowedMultiplier: 1.0 },
@@ -494,13 +494,13 @@ describe('0.0.2-refined 精修 chop-whipsaw-filter 回归与根治测试', () =>
 
     const dualDead: SkillDecisionFeatures = {
       ...f,
-      marketV2: {
-        ...f.marketV2,
+      market: {
+        ...f.market,
         mtfAlignment: 'strong_aligned',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 15 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 14 },
-        volatility: { ...f.marketV2.volatility, volRegime: 'normal' },
-        structure: { ...f.marketV2.structure, breakoutState: 'neutral' },
+        tf1h: { ...f.market.tf1h!, adx14: 15 },
+        tf4h: { ...f.market.tf4h!, adx14: 14 },
+        volatility: { ...f.market.volatility, volRegime: 'normal' },
+        structure: { ...f.market.structure, breakoutState: 'neutral' },
       },
       behavior: { ...f.behavior, intentType: 'initial_open', chaseExtensionAtr1h: 0.2 },
     };
@@ -509,11 +509,11 @@ describe('0.0.2-refined 精修 chop-whipsaw-filter 回归与根治测试', () =>
 
     const weakCounter: SkillDecisionFeatures = {
       ...dualDead,
-      marketV2: {
-        ...dualDead.marketV2,
+      market: {
+        ...dualDead.market,
         mtfAlignment: 'counter_htf_trend',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 20 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 14 },
+        tf1h: { ...f.market.tf1h!, adx14: 20 },
+        tf4h: { ...f.market.tf4h!, adx14: 14 },
       },
     };
     const mWeakCounter = matchDecisionSkills(weakCounter, REFINED_DECISION_SKILLS, 2);
@@ -521,11 +521,11 @@ describe('0.0.2-refined 精修 chop-whipsaw-filter 回归与根治测试', () =>
 
     const weakDivergent: SkillDecisionFeatures = {
       ...dualDead,
-      marketV2: {
-        ...dualDead.marketV2,
+      market: {
+        ...dualDead.market,
         mtfAlignment: 'chop_divergent',
-        tf1h: { ...f.marketV2.tf1h!, adx14: 19 },
-        tf4h: { ...f.marketV2.tf4h!, adx14: 14 },
+        tf1h: { ...f.market.tf1h!, adx14: 19 },
+        tf4h: { ...f.market.tf4h!, adx14: 14 },
       },
     };
     const mWeakDiv = matchDecisionSkills(weakDivergent, REFINED_DECISION_SKILLS, 2);

@@ -83,7 +83,7 @@ export interface MarketDataProviderHooks {
 }
 
 /**
- * 可插拔市场数据源统一接口（0.0.1 使用 HlOfficialWsProvider，0.4.0 无缝切换 QuickNode/Hydromancer）
+ * 可插拔市场数据源统一接口（默认 HlOfficialWsProvider，后续可无缝切换 QuickNode/Hydromancer）
  */
 export interface MarketDataProvider {
   readonly providerType: IngestProviderType;

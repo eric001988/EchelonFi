@@ -43,7 +43,6 @@ import {
   type TestnetReplayRunDto,
   type TransferDto,
   type UpdateSubscriptionRequest,
-  type VersionResponse,
   type WhaleBacktestMetricDto,
   type WhaleDto,
   type WhaleListQuery,
@@ -74,20 +73,16 @@ export interface ServiceHealthItem {
   online: boolean;
   latencyMs: number;
   health: HealthResponse | null;
-  versionInfo: VersionResponse | null;
   error: string | null;
 }
 
-/** 并发探活全部 7 个微服务的 /health 与 /version */
+/** 并发探活全部微服务的 /health */
 export async function fetchAllServicesHealth(): Promise<ServiceHealthItem[]> {
   return Promise.all(
     MICROSERVICES.map(async (svc) => {
       const started = performance.now();
       try {
-        const [health, versionInfo] = await Promise.all([
-          apiRequest<HealthResponse>(svc.prefix, '/health', { timeoutMs: 4000 }),
-          apiRequest<VersionResponse>(svc.prefix, '/version', { timeoutMs: 4000 }).catch(() => null),
-        ]);
+        const health = await apiRequest<HealthResponse>(svc.prefix, '/health', { timeoutMs: 4000 });
         return {
           key: svc.key,
           label: svc.label,
@@ -95,7 +90,6 @@ export async function fetchAllServicesHealth(): Promise<ServiceHealthItem[]> {
           online: true,
           latencyMs: Math.round(performance.now() - started),
           health,
-          versionInfo,
           error: null,
         };
       } catch (err) {
@@ -106,7 +100,6 @@ export async function fetchAllServicesHealth(): Promise<ServiceHealthItem[]> {
           online: false,
           latencyMs: Math.round(performance.now() - started),
           health: null,
-          versionInfo: null,
           error: err instanceof Error ? err.message : '服务不可达',
         };
       }

@@ -612,7 +612,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tHour - 14 * 60_000,
           effective_available_at_ms: tHour - 14 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         // 中英文两条报道同一事件 -> 同一 event_dedup_bucket，去重计数必须为 1
         {
@@ -630,7 +630,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tHour,
           effective_available_at_ms: tHour,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         {
           item_id: itemZhDup,
@@ -647,7 +647,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tHour + 10_000,
           effective_available_at_ms: tHour + 10_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         // altcoin_sector 分支验证
         {
@@ -665,7 +665,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tHour - 9 * 60_000,
           effective_available_at_ms: tHour - 9 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         // major_only 分支验证（查询 altcoin 时不应命中，查询 major 时命中）
         {
@@ -683,7 +683,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tHour - 9 * 60_000,
           effective_available_at_ms: tHour - 9 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
       ]);
 
@@ -955,7 +955,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: asOfMs + 10 * 60_000,
           effective_available_at_ms: tHour - 14 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         {
           item_id: itemDelayed, // 发布在 asOfMs 前，但本地抓到时间在 asOfMs 之后 -> 必须不可见！
@@ -972,7 +972,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: asOfMs + 3 * 60_000,
           effective_available_at_ms: asOfMs + 3 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         {
           item_id: itemFuture,
@@ -989,7 +989,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: asOfMs + 60_000,
           effective_available_at_ms: asOfMs + 360_000,
           is_backfilled: 1,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
       ]);
 
@@ -1102,7 +1102,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tBase + 6 * 60_000,
           effective_available_at_ms: tBase + 6 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         {
           item_id: `${itemPrefix}pepe`,
@@ -1119,7 +1119,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tBase + 6 * 60_000,
           effective_available_at_ms: tBase + 6 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
         {
           item_id: `${itemPrefix}amd`,
@@ -1136,7 +1136,7 @@ describe('ClickHouse 真实实例集成、echelon_research_ro 物理隔离与 Bi
           ingested_at_ms: tBase + 6 * 60_000,
           effective_available_at_ms: tBase + 6 * 60_000,
           is_backfilled: 0,
-          classifier_version: 'rule-v1',
+          classifier_version: 'rule',
         },
       ]);
 

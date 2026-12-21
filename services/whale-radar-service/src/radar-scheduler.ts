@@ -18,7 +18,7 @@ export interface RadarRescoreSchedulerOptions {
   enabled: boolean;
   chSource: RadarClickHouseDataSource;
   v2Repo: KoiRadarRepository;
-  legacyRepo: WhaleRadarRepository;
+  whaleRepo: WhaleRadarRepository;
   onProjected?: () => Promise<void> | void;
   logger?: {
     info?: (obj: Record<string, unknown>, msg: string) => void;
@@ -48,7 +48,7 @@ export interface RadarRescoreSchedulerStatus {
  * 1. 防重入：单实例严格串行执行，避免与上一轮积压批处理并发重叠；
  * 2. 优先消费 backfilled + anti_cheat_status='pending' 新回溯队列（短间隔 drainDelayMs 连续排空）；
  * 3. 队列清空后自动转入 stale_refresh，低频滚动复算过期已入池/已回溯候选的浮亏与活跃度；
- * 4. 顺带将已在数据中心漏斗预筛淘汰的旧排行榜 legacy_unchecked 记录同步标为 eliminated。
+ * 4. 顺带将已在数据中心漏斗预筛淘汰的待验真记录同步标为 eliminated。
  */
 export class RadarRescoreScheduler {
   private readonly opts: RadarRescoreSchedulerOptions;
@@ -143,7 +143,7 @@ export class RadarRescoreScheduler {
             {
               chSource: this.opts.chSource,
               v2Repo: this.opts.v2Repo,
-              legacyRepo: this.opts.legacyRepo,
+              whaleRepo: this.opts.whaleRepo,
             },
             {
               network: this.opts.network,

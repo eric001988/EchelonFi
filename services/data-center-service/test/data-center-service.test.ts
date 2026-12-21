@@ -897,7 +897,6 @@ describe('5. 独立服务调度器防重入、每日快照与 4108 HTTP 观测�
 
     const app = await createServiceApp({
       serviceName: 'data-center-service',
-      version: '0.0.1',
       network: 'mainnet',
       logger: false,
     });
@@ -912,10 +911,6 @@ describe('5. 独立服务调度器防重入、每日快照与 4108 HTTP 观测�
     const healthRes = await app.inject({ method: 'GET', url: '/health' });
     assert.equal(healthRes.statusCode, 200);
     assert.equal(healthRes.json().service, 'data-center-service');
-
-    const versionRes = await app.inject({ method: 'GET', url: '/version' });
-    assert.equal(versionRes.statusCode, 200);
-    assert.equal(versionRes.json().service, 'data-center-service');
 
     const statusRes = await app.inject({ method: 'GET', url: '/v1/sync/status' });
     assert.equal(statusRes.statusCode, 200);

@@ -1,6 +1,6 @@
 {
   "name": "@echelonfi/whale-radar-service",
-  "version": "0.0.2",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -10,10 +10,10 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@echelonfi/contracts": "0.0.2",
-    "@echelonfi/decision-core": "0.0.2",
-    "@echelonfi/hl-sdk": "0.0.2",
-    "@echelonfi/service-kit": "0.0.2",
+    "@echelonfi/contracts": "0.0.0",
+    "@echelonfi/decision-core": "0.0.0",
+    "@echelonfi/hl-sdk": "0.0.0",
+    "@echelonfi/service-kit": "0.0.0",
     "fastify": "^5.2.1",
     "ioredis": "^5.6.0",
     "pg": "^8.13.3",

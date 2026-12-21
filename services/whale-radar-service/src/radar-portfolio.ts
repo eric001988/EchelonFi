@@ -476,7 +476,7 @@ function computePortfolioQualityScore(e: KoiEvaluationResult, stylePurity: numbe
 }
 
 /**
- * 纯函数：组合级 PIT 相关性与持仓时间重叠去重选拔器（0.0.2-portfolio / koi-exp-6 + koi-exp-7）
+ * 纯函数：组合级 PIT 相关性与持仓时间重叠去重选拔器（portfolio / koi-exp-6 + koi-exp-7）
  * - 严格零前视：仅使用 < asOfMs 的已闭环轮次与 <= asOfMs 的已收盘 K 线；
  * - 精准识别同源克隆（同风格高持仓时间重叠 >= 90% 或高 6h MtM 相关性），择优保留净期望与风格纯度更高者；
  * - 软分桶低相关动态扩容：同风格默认限 1 人，但极低相关（<= 0.22 且冗余度 <= 0.30 且时间重叠 < 0.85）允许扩容至 2 人；

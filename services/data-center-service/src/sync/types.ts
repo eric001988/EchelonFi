@@ -263,7 +263,7 @@ export type CandidateBackfillStatus =
   | 'excluded_pre_filter'
   | 'failed';
 
-export type DiscoverySource = 'trades_slice_funnel' | 'manual' | 'legacy_migration';
+export type DiscoverySource = 'trades_slice_funnel' | 'manual' | 'seed_import';
 
 /** 格式化数字为 ClickHouse Decimal 合法字符串（防 NaN / Infinity / 科学计数法） */
 export function formatDecimal(value: number | string | null | undefined, scale: number): string {

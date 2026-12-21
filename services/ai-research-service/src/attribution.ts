@@ -57,7 +57,7 @@ export interface ModelDecisionRow {
   matched_skill_ids: string[];
   skill_versions: string[];
   prompt_hash: string;
-  features_v2_json: string;
+  features_json: string;
   assembled_prompt_input: string;
   questions_json: string;
   model_status: 'ok' | 'no_api_key' | 'error' | 'parse_error' | 'hang_guard';
@@ -624,7 +624,7 @@ export function summarizeExperimentAttribution(
 
     // 逐 Skill 命中与盈亏归因
     const skills = d.matched_skill_ids.length > 0 ? d.matched_skill_ids : ['__base_neutral__'];
-    const versions = d.matched_skill_ids.length > 0 ? d.skill_versions : ['0.0.2-baseline'];
+    const versions = d.matched_skill_ids.length > 0 ? d.skill_versions : ['baseline'];
     skills.forEach((skillId, idx) => {
       const version = versions[idx] ?? 'unknown';
       const key = `${skillId}@${version}`;

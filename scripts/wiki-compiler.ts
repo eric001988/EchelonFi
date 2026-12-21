@@ -777,7 +777,7 @@ function renderDataDictionaryAutoBlock(snap: DataCenterSnapshot): string {
     }
     lines.push(
       '',
-      '| `event_category` (`rule-v1`) | 条目数 | 跨语种独立去重桶 (`uniqExact`) |',
+      '| `event_category` (`rule`) | 条目数 | 跨语种独立去重桶 (`uniqExact`) |',
       '| :--- | ---: | ---: |',
     );
     for (const c of snap.clickhouse.intelMediaByCategory) {

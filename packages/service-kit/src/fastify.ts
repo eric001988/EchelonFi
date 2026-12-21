@@ -2,13 +2,11 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import { ZodError, type z } from 'zod';
 import {
-  CONTRACT_VERSION,
   type ApiErrorCode,
   type ApiErrorResponse,
   type DependencyHealth,
   type HealthResponse,
   type NetworkMode,
-  type VersionResponse,
 } from '@echelonfi/contracts';
 
 /** 业务层可抛出的标准应用错误 */
@@ -28,7 +26,6 @@ export class AppError extends Error {
 
 export interface CreateServiceAppOptions {
   serviceName: string;
-  version?: string;
   network?: NetworkMode;
   corsOrigin?: boolean | string | string[];
   logger?: boolean;
@@ -132,8 +129,6 @@ export async function createServiceApp(
     return reply.status(statusCode).send(payload);
   });
 
-  const serviceVersion = options.version ?? '0.0.1';
-
   app.get('/health', async (_request, reply) => {
     const dependencies = options.healthCheck ? await options.healthCheck() : undefined;
     let status: HealthResponse['status'] = 'ok';
@@ -150,25 +145,12 @@ export async function createServiceApp(
     const body: HealthResponse = {
       status,
       service: options.serviceName,
-      version: serviceVersion,
-      contractVersion: CONTRACT_VERSION,
       uptimeSec: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
       ...(dependencies ? { dependencies } : {}),
     };
 
     return reply.status(status === 'error' ? 503 : 200).send(body);
-  });
-
-  app.get('/version', async () => {
-    const body: VersionResponse = {
-      service: options.serviceName,
-      version: serviceVersion,
-      contractVersion: CONTRACT_VERSION,
-      nodeVersion: process.version,
-      ...(options.network ? { network: options.network } : {}),
-    };
-    return body;
   });
 
   return app;

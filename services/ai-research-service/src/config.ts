@@ -10,7 +10,6 @@ import {
 
 export interface AiResearchConfig {
   serviceName: string;
-  version: string;
   port: number;
   host: string;
   network: NetworkMode;
@@ -39,7 +38,6 @@ export function loadAiResearchConfig(): AiResearchConfig {
 
   return {
     serviceName: 'ai-research-service',
-    version: '0.0.2',
     port: Number(getOptionalEnv('AI_RESEARCH_PORT', String(SERVICE_PORTS.aiResearch))),
     host: getOptionalEnv('AI_RESEARCH_HOST', '127.0.0.1')!,
     network: infra.network,

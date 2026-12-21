@@ -1,4 +1,4 @@
--- EchelonFi 0.0.1 ClickHouse 初始化脚本
+-- EchelonFi ClickHouse 初始化脚本
 -- 创建数据库、全网实时成交流宽表、行情快照表，以及 AI 研究中心专属只读账号
 
 CREATE DATABASE IF NOT EXISTS echelonfi;

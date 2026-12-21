@@ -179,7 +179,7 @@ describe('锦鲤活跃度判定与休眠分级压制', () => {
         retention_rate_60s: null,
         max_drawdown: 0.08,
         avg_leverage: 4.5,
-        model_version: 'v0.0.1-baseline',
+        model_version: 'baseline',
         demotion_reason: null,
         metrics_snapshot: {
           tradesPerDay: 1.5,
@@ -225,7 +225,7 @@ describe('锦鲤活跃度判定与休眠分级压制', () => {
       retention_rate_60s: null,
       max_drawdown: 0.0,
       avg_leverage: 1.0,
-      model_version: 'v0.0.1-baseline',
+      model_version: 'baseline',
       demotion_reason: null,
       updated_at: new Date(NOW_MS).toISOString(),
     };

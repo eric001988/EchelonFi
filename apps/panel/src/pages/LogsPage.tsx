@@ -204,7 +204,7 @@ export function LogsPage() {
                   aria-label="版本过滤"
                   className="input mono"
                   style={{ width: 155 }}
-                  placeholder="如 0.0.2-baseline"
+                  placeholder="如 baseline"
                   value={convVersion}
                   onChange={(e) => setConvVersion(e.target.value)}
                 />

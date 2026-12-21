@@ -53,8 +53,8 @@ export type StyleTagPit =
 
 export type RegimeBucket1h = 'high_vol' | 'trend' | 'chop' | 'unknown';
 
-/** 7 枚举数学完备互斥行为语义（对齐 DECISION_BOT_V2_SKILLS_DESIGN 第 2.2 节） */
-export type BehaviorIntentV2 =
+/** 7 枚举数学完备互斥行为语义（对齐 行为语义枚举规范） */
+export type BehaviorIntent =
   | 'initial_open'
   | 'flip_entry'
   | 'add_unknown_basis'
@@ -113,7 +113,7 @@ export interface SliceStats {
   payoffRatio: number | null;
 }
 
-export interface KoiV2Features {
+export interface KoiFeatures {
   lookbackDays: number;
   fillsTruncated: boolean;
   tierPit: 'S' | 'A' | 'B' | 'unknown';
@@ -132,8 +132,8 @@ export interface KoiV2Features {
   lastFillTimeMs: number | null;
 }
 
-export interface BehaviorV2Features {
-  intentType: BehaviorIntentV2;
+export interface BehaviorFeatures {
+  intentType: BehaviorIntent;
   avgEntrySource: 'reconstructed' | 'unknown_preexisting' | 'none';
   unrealizedPnlAtSignalPct: number | null;
   adverseMoveAtr1h: number | null;
@@ -156,7 +156,7 @@ export interface TimeframeStats {
   direction: 'up' | 'down' | 'flat';
 }
 
-export interface MarketV2Features {
+export interface MarketFeatures {
   tf15m: TimeframeStats | null;
   tf1h: TimeframeStats | null;
   tf4h: TimeframeStats | null;
@@ -195,7 +195,7 @@ export interface FearGreedBucket {
   change24hDirection: FearGreedChangeDir;
 }
 
-export interface IntelV2Features {
+export interface IntelFeatures {
   mediaCoverageMode: MediaCoverageMode;
   macroRiskLevel6h: 0 | 1 | 2 | 3 | 4 | null;
   assetOrSectorShock6h: 0 | 1 | 2 | 3 | 4 | null;
@@ -208,7 +208,7 @@ export interface IntelV2Features {
   fearGreedBucket: FearGreedBucket | null;
 }
 
-export interface PortfolioV2Features {
+export interface PortfolioFeatures {
   riskPreference: RiskPreference;
   totalMarginUtilizationPct: number;
   sameDirectionExposurePct: number;
@@ -231,15 +231,15 @@ export interface SkillDecisionFeatures {
     /** 仅用于静态安检门校验绝对价格字面量，绝不写入 Prompt */
     whalePxRaw: number;
   };
-  koiV2: KoiV2Features;
-  behavior: BehaviorV2Features;
-  marketV2: MarketV2Features;
-  intelV2: IntelV2Features;
-  portfolio: PortfolioV2Features;
+  koi: KoiFeatures;
+  behavior: BehaviorFeatures;
+  market: MarketFeatures;
+  intel: IntelFeatures;
+  portfolio: PortfolioFeatures;
   dataErrors: string[];
 }
 
-export interface DecisionSignalInputV2 extends DecisionSignalInput {
+export interface SkillDecisionSignalInput extends DecisionSignalInput {
   tid?: string | number | null;
   oid?: string | number | null;
   twapId?: string | number | null;
@@ -262,7 +262,7 @@ export interface UserPortfolioContext {
   userMaxAllowedMultiplier?: number;
 }
 
-/** 扩展 V2 点时源可选辅助方法（覆盖模式与历史起点） */
+/** 扩展 点时源可选辅助方法（覆盖模式与历史起点） */
 export interface ExtendedPointInTimeSource extends RichPointInTimeSource {
   intelCoverageModeAt?(asOfMs: number): Promise<MediaCoverageMode> | MediaCoverageMode;
 }
@@ -924,9 +924,9 @@ function toRichPitFill(fill: RichPitFill | RoundTripFillInput | PitFill, idx: nu
 }
 
 /**
- * V2 点时数据源强制零前视包装器（双保险：无论底层是 ClickHouse 还是内存源，均在边界截断未来数据）。
+ * 点时数据源强制零前视包装器（双保险：无论底层是 ClickHouse 还是内存源，均在边界截断未来数据）。
  */
-export function enforcePointInTimeV2(
+export function enforceRichPointInTime(
   src: PointInTimeSource | ExtendedPointInTimeSource,
 ): ExtendedPointInTimeSource {
   const v2 = isV2PitSource(src) ? src : null;
@@ -1024,7 +1024,7 @@ export function enforcePointInTimeV2(
 }
 
 /**
- * 构造 V2 内存点时数据源（供单测、未来投毒测试与快速本地回测使用）：
+ * 构造 内存点时数据源（供单测、未来投毒测试与快速本地回测使用）：
  * 完整支持 15m/1h/4h 多周期 K 线、7d 资金费率、持仓快照、Immutable First-Seen 匿名情报与宏观指数。
  */
 export function createRichArrayPitSource(data: RichArrayPitSourceData): RichArrayPitSource {
@@ -1289,7 +1289,7 @@ export function createRichArrayPitSource(data: RichArrayPitSourceData): RichArra
   };
 }
 
-function normalizePortfolioContext(ctx?: UserPortfolioContext): PortfolioV2Features {
+function normalizePortfolioContext(ctx?: UserPortfolioContext): PortfolioFeatures {
   const riskPreference: RiskPreference = ctx?.riskPreference ?? 'balanced';
   const totalMarginUtilizationPct = round(clamp(ctx?.totalMarginUtilizationPct ?? 0, 0, 5), 4);
   const sameDirectionExposurePct = round(clamp(ctx?.sameDirectionExposurePct ?? 0, 0, 5), 4);
@@ -1328,7 +1328,7 @@ function normalizePortfolioContext(ctx?: UserPortfolioContext): PortfolioV2Featu
   };
 }
 
-function computeIntelV2(params: {
+function computeIntelFeatures(params: {
   side: 'buy' | 'sell';
   buckets6h: readonly PitAnonymizedIntelBucket[];
   buckets24h: readonly PitAnonymizedIntelBucket[];
@@ -1337,7 +1337,7 @@ function computeIntelV2(params: {
   fgPrev24h: PitMacroIndex | null;
   explicitCoverageMode?: MediaCoverageMode;
   intelQueryFailed: boolean;
-}): IntelV2Features {
+}): IntelFeatures {
   const {
     side,
     buckets6h,
@@ -1462,17 +1462,17 @@ function computeIntelV2(params: {
 }
 
 /**
- * 决策机器人 V2 零前视特征矩阵构造器（支持 ClickHousePitSource 与内存 RichArrayPitSource）：
- * - 全程无任何系统时钟调用，严格经 enforcePointInTimeV2 截断；
- * - 构造 5 大正交特征块（koiV2 / behavior / marketV2 / intelV2 / portfolio）；
+ * 决策机器人 零前视特征矩阵构造器（支持 ClickHousePitSource 与内存 RichArrayPitSource）：
+ * - 全程无任何系统时钟调用，严格经 enforceRichPointInTime 截断；
+ * - 构造 5 大正交特征块（koi / behavior / market / intel / portfolio）；
  * - 任何缺失/陈旧特征保持 null，绝不静默臆测填充。
  */
 export async function buildSkillDecisionFeatures(
   pitSource: PointInTimeSource | ExtendedPointInTimeSource,
-  signalInput: DecisionSignalInputV2,
+  signalInput: SkillDecisionSignalInput,
   portfolioCtx?: UserPortfolioContext,
 ): Promise<SkillDecisionFeatures> {
-  const src = enforcePointInTimeV2(pitSource);
+  const src = enforceRichPointInTime(pitSource);
   const { asOfMs } = signalInput;
   const fromMs = asOfMs - KOI_LOOKBACK_DAYS * DAY_MS;
   const coin = normalizeCoinKey(signalInput.coin);
@@ -1546,7 +1546,7 @@ export async function buildSkillDecisionFeatures(
       : Promise.resolve(undefined),
   ]);
 
-  // 严格隔离当前信号成交本身（匹配 tid 或 timeMs >= asOfMs），绝不计入 koiV2 历史统计与 avgEntryPx
+  // 严格隔离当前信号成交本身（匹配 tid 或 timeMs >= asOfMs），绝不计入 koi 历史统计与 avgEntryPx
   const currentTid = normalizeOptionalId(signalInput.tid);
   const historicalFills = (rawFills ?? []).filter(
     (f) => f.timeMs < asOfMs && (currentTid === null || f.tid !== currentTid),
@@ -1571,7 +1571,7 @@ export async function buildSkillDecisionFeatures(
       : null;
 
   // 相对 BTC 强弱 RS
-  let relativeStrengthVsBtc: MarketV2Features['relativeStrengthVsBtc'];
+  let relativeStrengthVsBtc: MarketFeatures['relativeStrengthVsBtc'];
   if (isBtcBenchmark) {
     relativeStrengthVsBtc = { rs4hPct: null, rs24hPct: null, isBenchmark: true };
   } else if (tf1h && btcBars1h.length > 0 && asOfMs - btcBars1h[btcBars1h.length - 1]!.closeMs <= MAX_STALENESS_1H_MS) {
@@ -1610,7 +1610,7 @@ export async function buildSkillDecisionFeatures(
             : 'shock';
 
   // 7d 资金费率分位 + 拥挤度（严格叠加 |rate| >= 0.0002 底线）
-  let funding: MarketV2Features['funding'] = null;
+  let funding: MarketFeatures['funding'] = null;
   const latestFunding = funding7d.length > 0 ? funding7d[funding7d.length - 1]! : null;
   if (latestFunding) {
     if (asOfMs - latestFunding.timeMs > MAX_STALENESS_FUNDING_MS) {
@@ -1746,7 +1746,7 @@ export async function buildSkillDecisionFeatures(
   const targetDir = signalInput.side === 'buy' ? 'long' : 'short';
   const byDirectionRts = closedRts.filter((rt) => rt.direction === targetDir);
 
-  // 为历史已完结轮次标注开仓前 1h regime（仅对本地 V2 源有限拉取最多 8 个币，严禁发散请求 HL HTTP 防 429）
+  // 为历史已完结轮次标注开仓前 1h regime（仅对本地 源有限拉取最多 8 个币，严禁发散请求 HL HTTP 防 429）
   const bars1hByCoin = new Map<string, PitCandle[]>();
   if (bars1h.length > 0) bars1hByCoin.set(coin, bars1h);
   if (currentRegimeBucket1h !== 'unknown' && isV2PitSource(pitSource) && closedRts.length > 0) {
@@ -1872,12 +1872,12 @@ export async function buildSkillDecisionFeatures(
     behaviorAction = 'add';
   }
 
-  let avgEntrySource: BehaviorV2Features['avgEntrySource'] = 'none';
+  let avgEntrySource: BehaviorFeatures['avgEntrySource'] = 'none';
   let unrealizedPnlAtSignalPct: number | null = null;
   let adverseMoveAtr1h: number | null = null;
   let pyramidAddCount = 0;
   let positionScaleRatio: number | null = null;
-  let intentType: BehaviorIntentV2;
+  let intentType: BehaviorIntent;
 
   if (behaviorAction === 'open') {
     intentType = 'initial_open';
@@ -1962,7 +1962,7 @@ export async function buildSkillDecisionFeatures(
       : null;
 
   // ---------- 域 D：匿名情报与宏观情绪 ----------
-  const intelV2 = computeIntelV2({
+  const intel = computeIntelFeatures({
     side: signalInput.side,
     buckets6h: intel6h ?? [],
     buckets24h: intel24h,
@@ -1991,7 +1991,7 @@ export async function buildSkillDecisionFeatures(
           : null,
       whalePxRaw: signalInput.whalePx,
     },
-    koiV2: {
+    koi: {
       lookbackDays: KOI_LOOKBACK_DAYS,
       fillsTruncated,
       tierPit,
@@ -2020,7 +2020,7 @@ export async function buildSkillDecisionFeatures(
       relSizeToMedian,
       relSizePctRank30d,
     },
-    marketV2: {
+    market: {
       tf15m,
       tf1h,
       tf4h,
@@ -2038,7 +2038,7 @@ export async function buildSkillDecisionFeatures(
         breakoutState,
       },
     },
-    intelV2,
+    intel,
     portfolio,
     dataErrors,
   };

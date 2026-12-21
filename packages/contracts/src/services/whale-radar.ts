@@ -13,7 +13,7 @@ export type WhaleStatus = z.infer<typeof WhaleStatusSchema>;
 export const KoiRiskProfileSchema = z.enum(['conservative', 'balanced', 'aggressive']);
 export type KoiRiskProfile = z.infer<typeof KoiRiskProfileSchema>;
 
-/** 锦鲤雷达 V2 确定性 6 枚举风格标签（与决策 V2 100% 对齐） */
+/** 锦鲤雷达 确定性 6 枚举风格标签（与决策 100% 对齐） */
 export const KoiStyleTagSchema = z.enum([
   'trend_swing',
   'breakout_momentum',
@@ -24,7 +24,7 @@ export const KoiStyleTagSchema = z.enum([
 ]);
 export type KoiStyleTag = z.infer<typeof KoiStyleTagSchema>;
 
-/** 锦鲤雷达 V2 反作弊状态枚举（与 PG radar.trader_candidates CHECK 约束一致） */
+/** 锦鲤雷达 反作弊状态枚举（与 PG radar.trader_candidates CHECK 约束一致） */
 export const AntiCheatStatusSchema = z.enum([
   'pending',
   'passed',
@@ -65,7 +65,7 @@ export type KoiRulesetStatus = z.infer<typeof KoiRulesetStatusSchema>;
 export const RulesetPromotionDecisionSchema = z.enum(['pending_approval', 'rejected']);
 export type RulesetPromotionDecision = z.infer<typeof RulesetPromotionDecisionSchema>;
 
-/** 鲸鱼基础信息 DTO（向后兼容扩展 V2 反作弊、双口径可跟单期望与完整轮次元数据） */
+/** 鲸鱼基础信息 DTO（扩展 反作弊、双口径可跟单期望与完整轮次元数据） */
 export const WhaleDtoSchema = z.object({
   address: EvmAddressSchema,
   source: z.enum(['leaderboard', 'realtime_stream', 'trades_slice_funnel', 'manual']),
@@ -96,29 +96,29 @@ export const WhaleDtoSchema = z.object({
   recentTrades7d: z.number().int().nonnegative().nullable().optional(),
   /** 休眠原因（如「已 12 天未交易」「30 天仅 2 笔」），活跃时为 null */
   inactiveReason: z.string().nullable().optional(),
-  /** V2 筛选规则集版本 */
+  /** 筛选规则集版本 */
   rulesetVersion: z.string().nullable().optional(),
-  /** V2 可跟单性综合得分（0-100） */
+  /** 可跟单性综合得分（0-100） */
   copyabilityScore: z.number().nullable().optional(),
-  /** V2 反作弊裁决状态（旧记录默认为 legacy_unchecked） */
+  /** 反作弊裁决状态（默认为 pending） */
   antiCheatStatus: z.string().nullable().optional(),
-  /** V2 反作弊硬淘汰原因代码列表 */
+  /** 反作弊硬淘汰原因代码列表 */
   rejectReasons: z.array(z.string()).optional(),
-  /** V2 软告警与风险降权标签 */
+  /** 软告警与风险降权标签 */
   softWarnings: z.array(z.string()).optional(),
-  /** V2 窗口内完整闭环持仓轮次数（排除窗口前存量仓位） */
+  /** 窗口内完整闭环持仓轮次数（排除窗口前存量仓位） */
   completeRoundTrips: z.number().int().nonnegative().nullable().optional(),
-  /** V2 15s 延迟不含 Builder Fee 净可跟单期望（bps） */
+  /** 15s 延迟不含 Builder Fee 净可跟单期望（bps） */
   netCopyExpectancy15sRawBps: z.number().nullable().optional(),
-  /** V2 15s 延迟含 Builder Fee 全摩擦净可跟单期望（bps） */
+  /** 15s 延迟含 Builder Fee 全摩擦净可跟单期望（bps） */
   netCopyExpectancy15sAllInBps: z.number().nullable().optional(),
-  /** V2 30s 延迟不含 Builder Fee 净可跟单期望（bps） */
+  /** 30s 延迟不含 Builder Fee 净可跟单期望（bps） */
   netCopyExpectancy30sRawBps: z.number().nullable().optional(),
-  /** V2 30s 延迟含 Builder Fee 全摩擦净可跟单期望（bps） */
+  /** 30s 延迟含 Builder Fee 全摩擦净可跟单期望（bps） */
   netCopyExpectancy30sAllInBps: z.number().nullable().optional(),
-  /** V2 含浮亏真实最大回撤（MtM MDD，0..1） */
+  /** 含浮亏真实最大回撤（MtM MDD，0..1） */
   mtmMaxDrawdown: z.number().nullable().optional(),
-  /** V2 本地 K 线定价覆盖率（0..1） */
+  /** 本地 K 线定价覆盖率（0..1） */
   candleCoverageRatio: z.number().nullable().optional(),
   /** 风险风格标签（保守 / 均衡 / 激进） */
   riskProfile: KoiRiskProfileSchema.nullable().optional(),
@@ -196,11 +196,11 @@ export const SwitchWhaleModelVersionRequestSchema = z.object({
 });
 export type SwitchWhaleModelVersionRequest = z.infer<typeof SwitchWhaleModelVersionRequestSchema>;
 
-/** V2 候选池单条记录 DTO */
+/** 候选池单条记录 DTO */
 export const KoiCandidateDtoSchema = z.object({
   network: NetworkModeSchema,
   address: EvmAddressSchema,
-  discoverySource: z.enum(['trades_slice_funnel', 'manual', 'legacy_migration']),
+  discoverySource: z.enum(['trades_slice_funnel', 'manual', 'seed_import']),
   firstSeenMs: z.number(),
   lastSeenMs: z.number(),
   priorityScore: z.number(),
@@ -231,7 +231,7 @@ export const KoiCandidateDtoSchema = z.object({
 });
 export type KoiCandidateDto = z.infer<typeof KoiCandidateDtoSchema>;
 
-/** V2 候选池分页查询参数 */
+/** 候选池分页查询参数 */
 export const KoiCandidateListQuerySchema = PaginationQuerySchema.extend({
   network: NetworkModeSchema.optional(),
   backfillStatus: CandidateBackfillStatusSchema.optional(),
@@ -246,7 +246,7 @@ export const KoiCandidateListQuerySchema = PaginationQuerySchema.extend({
 });
 export type KoiCandidateListQuery = z.infer<typeof KoiCandidateListQuerySchema>;
 
-/** V2 候选池分页查询响应 */
+/** 候选池分页查询响应 */
 export const KoiCandidateListResponseSchema = z.object({
   items: z.array(KoiCandidateDtoSchema),
   total: z.number().int().nonnegative(),
@@ -254,7 +254,7 @@ export const KoiCandidateListResponseSchema = z.object({
 });
 export type KoiCandidateListResponse = z.infer<typeof KoiCandidateListResponseSchema>;
 
-/** V2 版本化筛选规则集 DTO */
+/** 版本化筛选规则集 DTO */
 export const KoiFilterRulesetDtoSchema = z.object({
   rulesetVersion: z.string().min(1),
   name: z.string().min(1),
@@ -273,7 +273,7 @@ export const KoiFilterRulesetDtoSchema = z.object({
 });
 export type KoiFilterRulesetDto = z.infer<typeof KoiFilterRulesetDtoSchema>;
 
-/** V2 规则集 Promotion Gate 单项检查明细 */
+/** 规则集 Promotion Gate 单项检查明细 */
 export const PromotionGateCheckSchema = z.object({
   id: z.string(),
   passed: z.boolean(),
@@ -283,7 +283,7 @@ export const PromotionGateCheckSchema = z.object({
 });
 export type PromotionGateCheck = z.infer<typeof PromotionGateCheckSchema>;
 
-/** V2 规则集 Promotion Gate 评估输出 */
+/** 规则集 Promotion Gate 评估输出 */
 export const RulesetPromotionGateResultSchema = z.object({
   rulesetVersion: z.string(),
   decision: RulesetPromotionDecisionSchema,
@@ -296,7 +296,7 @@ export const RulesetPromotionGateResultSchema = z.object({
 });
 export type RulesetPromotionGateResult = z.infer<typeof RulesetPromotionGateResultSchema>;
 
-/** V2 触发全量/定向重算请求 */
+/** 触发全量/定向重算请求 */
 export const RescoreRadarRequestSchema = z
   .object({
     network: NetworkModeSchema.optional(),
@@ -310,7 +310,7 @@ export const RescoreRadarRequestSchema = z
   .default({ windowDays: 90, limit: 200, projectToWhales: true });
 export type RescoreRadarRequest = z.infer<typeof RescoreRadarRequestSchema>;
 
-/** V2 重算解剖响应 */
+/** 重算解剖响应 */
 export const RescoreRadarResponseSchema = z.object({
   network: NetworkModeSchema,
   rulesetVersion: z.string(),

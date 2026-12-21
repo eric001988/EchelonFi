@@ -47,7 +47,7 @@ interface FilterRulesetRow {
 interface TraderCandidateRow {
   network: NetworkMode;
   address: string;
-  discovery_source: 'trades_slice_funnel' | 'manual' | 'legacy_migration';
+  discovery_source: 'trades_slice_funnel' | 'manual' | 'seed_import';
   first_seen_ms: string | number;
   last_seen_ms: string | number;
   priority_score: number;
@@ -70,7 +70,7 @@ interface TraderCandidateRow {
 
 export interface BackfilledCandidateTarget {
   address: `0x${string}`;
-  discoverySource: 'trades_slice_funnel' | 'manual' | 'legacy_migration';
+  discoverySource: 'trades_slice_funnel' | 'manual' | 'seed_import';
   fillsTruncated: boolean;
   fillsCount90d: number;
 }
@@ -202,7 +202,7 @@ export class KoiRadarRepository {
     this.activityRules = activityRules;
   }
 
-  /** 幂等初始化默认基线规则集 0.0.2-baseline，返回当前生效版本 */
+  /** 幂等初始化默认基线规则集 baseline，返回当前生效版本 */
   async ensureBaselineRuleset(): Promise<KoiFilterRulesetConfig> {
     const activeRes = await this.pool.query<FilterRulesetRow>(
       `SELECT * FROM radar.filter_rulesets WHERE status = 'active' ORDER BY activated_at DESC NULLS LAST, created_at DESC LIMIT 1`,
@@ -423,7 +423,7 @@ export class KoiRadarRepository {
       );
       const res = await this.pool.query<{
         address: string;
-        discovery_source: 'trades_slice_funnel' | 'manual' | 'legacy_migration';
+        discovery_source: 'trades_slice_funnel' | 'manual' | 'seed_import';
         fills_truncated: boolean;
         fills_count_90d: number;
       }>(
@@ -477,7 +477,7 @@ export class KoiRadarRepository {
 
     const res = await this.pool.query<{
       address: string;
-      discovery_source: 'trades_slice_funnel' | 'manual' | 'legacy_migration';
+      discovery_source: 'trades_slice_funnel' | 'manual' | 'seed_import';
       fills_truncated: boolean;
       fills_count_90d: number;
     }>(sql, params);
@@ -525,7 +525,7 @@ export class KoiRadarRepository {
     };
   }
 
-  /** 将已在数据中心漏斗预筛/L2剪枝淘汰的旧排行榜 legacy_unchecked 账号同步标为 eliminated（跳过 whitelisted/demoted） */
+  /** 将已在数据中心漏斗预筛/L2剪枝淘汰的待验真账号同步标为 eliminated（跳过 whitelisted/demoted） */
   async syncPreFilteredLegacyWhales(network: NetworkMode): Promise<number> {
     const res = await this.pool.query(
       `UPDATE radar.whales w
@@ -537,7 +537,7 @@ export class KoiRadarRepository {
        FROM radar.trader_candidates c
        WHERE c.network = $1
          AND lower(c.address) = lower(w.address)
-         AND w.anti_cheat_status = 'legacy_unchecked'
+         AND w.anti_cheat_status = 'pending'
          AND w.status NOT IN ('whitelisted', 'demoted')
          AND c.backfill_status IN ('excluded_pre_filter', 'l2_pruned')`,
       [network],
@@ -740,7 +740,7 @@ export class KoiRadarRepository {
    */
   async projectEvaluationsToWhales(
     results: readonly KoiEvaluationResult[],
-    discoverySourceByAddr: ReadonlyMap<string, 'trades_slice_funnel' | 'manual' | 'legacy_migration'>,
+    discoverySourceByAddr: ReadonlyMap<string, 'trades_slice_funnel' | 'manual' | 'seed_import'>,
     baselineModelVersion: string,
   ): Promise<{ upsertedQualifiedCount: number; updatedExistingRejectedCount: number }> {
     if (results.length === 0) {

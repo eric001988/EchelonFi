@@ -34,7 +34,6 @@ async function main() {
   let rescoreSchedulerRef: RadarRescoreScheduler | null = null;
   const app = await createServiceApp({
     serviceName: 'whale-radar-service',
-    version: '0.0.2',
     network: config.network,
     healthCheck: async () => {
       const [postgres, redisHealth, clickhouse] = await Promise.all([
@@ -66,7 +65,7 @@ async function main() {
     enabled: config.autoRescore.enabled,
     chSource,
     v2Repo,
-    legacyRepo: repo,
+    whaleRepo: repo,
     onProjected: async () => {
       const whales = await repo.listWhitelistedAddresses();
       await redis.set('echelon:cache:whitelisted-whales', JSON.stringify(whales));

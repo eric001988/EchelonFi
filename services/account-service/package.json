@@ -1,6 +1,6 @@
 {
   "name": "@echelonfi/account-service",
-  "version": "0.0.2",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -12,9 +12,9 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@echelonfi/contracts": "0.0.2",
-    "@echelonfi/hl-sdk": "0.0.2",
-    "@echelonfi/service-kit": "0.0.2",
+    "@echelonfi/contracts": "0.0.0",
+    "@echelonfi/hl-sdk": "0.0.0",
+    "@echelonfi/service-kit": "0.0.0",
     "@nktkas/hyperliquid": "^0.33.3",
     "@privy-io/node": "^0.43.0",
     "fastify": "^5.2.1",

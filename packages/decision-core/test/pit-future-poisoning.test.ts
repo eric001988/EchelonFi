@@ -436,7 +436,7 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
     const mockVerdict: SkillModelVerdict = {
       status: 'ok',
       model: 'gemini-decision-2',
-      questionsSchemaVersion: '0.0.2-baseline',
+      questionsSchemaVersion: 'baseline',
       followEdgeProb: 0.84,
       trapRiskProb: 0.12,
       expectedRrScore: 3.4,
@@ -460,7 +460,7 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
     });
     assert.deepEqual(cPoisoned, cClean);
 
-    // 5. 0.0.2-portfolio 融合路径同样满足 Bit-for-Bit 未来投毒不变量
+    // 5. portfolio 融合路径同样满足 Bit-for-Bit 未来投毒不变量
     const mV3Clean = matchDecisionSkills(fClean, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS);
     const mV3Poisoned = matchDecisionSkills(fPoisoned, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS);
     assert.deepEqual(mV3Poisoned, mV3Clean);

@@ -1,8 +1,5 @@
 import { z } from 'zod';
 
-/** 共享契约版本号 */
-export const CONTRACT_VERSION = '1.0.0' as const;
-
 /** 微服务与前端面板默认端口分配（避开本机保留端口） */
 export const SERVICE_PORTS = {
   ingest: 4101,
@@ -44,23 +41,11 @@ export type DependencyHealth = z.infer<typeof DependencyHealthSchema>;
 export const HealthResponseSchema = z.object({
   status: z.enum(['ok', 'degraded', 'error']),
   service: z.string(),
-  version: z.string(),
-  contractVersion: z.string(),
   uptimeSec: z.number().nonnegative(),
   timestamp: z.string(),
   dependencies: z.record(z.string(), DependencyHealthSchema).optional(),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
-
-/** 标准版本信息响应 */
-export const VersionResponseSchema = z.object({
-  service: z.string(),
-  version: z.string(),
-  contractVersion: z.string(),
-  nodeVersion: z.string(),
-  network: NetworkModeSchema.optional(),
-});
-export type VersionResponse = z.infer<typeof VersionResponseSchema>;
 
 /** 统一错误码枚举 */
 export const ApiErrorCodeSchema = z.enum([

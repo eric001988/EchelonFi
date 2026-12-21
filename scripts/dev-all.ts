@@ -5,7 +5,7 @@ import { execSync, spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAddress } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { CONTRACT_VERSION, SERVICE_PORTS, type ServiceName } from '@echelonfi/contracts';
+import { SERVICE_PORTS, type ServiceName } from '@echelonfi/contracts';
 import { createHlClients, HlExchangeOperator, normalizePrivateKey } from '@echelonfi/hl-sdk';
 import { loadEnvFile, maskSecret } from '@echelonfi/service-kit';
 
@@ -13,7 +13,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const ENV_FILE = process.env.ENV_FILE ?? path.join(REPO_ROOT, 'env');
 const LOG_DIR = path.join(REPO_ROOT, '.tmp-logs');
 const DEV_BUILDER_FILE = path.join(REPO_ROOT, '.tmp-dev-builder.json');
-const PROCESS_RECORD_FILE = '/Users/qwusr/.codex/process-records/echelonfi-0.0.2-dev.json';
+const PROCESS_RECORD_FILE = '/Users/qwusr/.codex/process-records/echelonfi-dev.json';
 
 interface BuilderKeyRecord {
   address: `0x${string}`;
@@ -183,7 +183,7 @@ function writeProcessRecord(
   fs.mkdirSync(dir, { recursive: true });
   const record = {
     project: REPO_ROOT,
-    purpose: 'EchelonFi 0.0.2 全栈开发环境（Docker 基础设施 + 8 微服务 + Web Panel）',
+    purpose: 'EchelonFi 全栈开发环境（Docker 基础设施 + 8 微服务 + Web Panel）',
     command: 'yarn dev:all',
     status: overallStatus,
     retained: overallStatus === 'running',
@@ -209,8 +209,8 @@ async function isEndpointHealthy(url: string, expectHealthContract: boolean): Pr
     const res = await fetch(url, { signal: AbortSignal.timeout(1_500) });
     if (!res.ok) return false;
     if (!expectHealthContract) return true;
-    const json = (await res.json()) as { contractVersion?: string; status?: string };
-    return json.contractVersion === CONTRACT_VERSION && (!json.status || json.status === 'ok');
+    const json = (await res.json()) as { status?: string };
+    return !json.status || json.status === 'ok';
   } catch {
     return false;
   }
@@ -227,11 +227,11 @@ async function waitForEndpoint(url: string, expectHealthContract: boolean, timeo
         if (!expectHealthContract) {
           return;
         }
-        const json = (await res.json()) as { contractVersion?: string; status?: string };
-        if (json.contractVersion === CONTRACT_VERSION) {
+        const json = (await res.json()) as { status?: string };
+        if (!json.status || json.status === 'ok') {
           return;
         }
-        lastErr = `contractVersion mismatch: ${String(json.contractVersion)}`;
+        lastErr = `unhealthy status: ${String(json.status)}`;
       } else {
         lastErr = `HTTP ${res.status}`;
       }

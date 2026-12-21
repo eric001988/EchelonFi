@@ -70,7 +70,7 @@ interface SessionContextValue extends SessionState {
   logout: () => void;
 }
 
-const STORAGE_KEY = 'echelonfi.panel.session.v1';
+const STORAGE_KEY = 'echelonfi.panel.session';
 
 interface PersistedSession {
   network: NetworkMode;

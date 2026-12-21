@@ -54,7 +54,7 @@ export interface SkillMatchResult {
   suppressedSkills: SuppressedSkill[];
 }
 
-export const DEFAULT_SKILL_SEED_VERSION = '0.0.2-baseline';
+export const DEFAULT_SKILL_SEED_VERSION = 'baseline';
 export const DEFAULT_MAX_MATCHED_SKILLS = 3;
 
 /** 6 大防守红牌 Skill（与精修硬红牌口径对齐；命中任一即禁止 1.25x 高确信放大） */
@@ -74,37 +74,37 @@ export const ALLOWED_TRIGGER_DSL_FIELDS: ReadonlySet<string> = new Set([
   'signal.side',
   'signal.action',
   'signal.whaleLeverage',
-  // koiV2
-  'koiV2.lookbackDays',
-  'koiV2.fillsTruncated',
-  'koiV2.tierPit',
-  'koiV2.styleTagPit',
-  'koiV2.currentRegimeBucket1h',
-  'koiV2.overall.rtCount',
-  'koiV2.overall.sampleSufficient',
-  'koiV2.overall.tradesPerDay',
-  'koiV2.overall.medianHoldMin',
-  'koiV2.overall.winRate',
-  'koiV2.overall.netProfitFactor',
-  'koiV2.overall.payoffRatio',
-  'koiV2.byAssetClass.rtCount',
-  'koiV2.byAssetClass.sampleSufficient',
-  'koiV2.byAssetClass.winRate',
-  'koiV2.byAssetClass.netProfitFactor',
-  'koiV2.byAssetClass.payoffRatio',
-  'koiV2.byDirection.rtCount',
-  'koiV2.byDirection.sampleSufficient',
-  'koiV2.byDirection.winRate',
-  'koiV2.byDirection.netProfitFactor',
-  'koiV2.byDirection.payoffRatio',
-  'koiV2.byRegime.rtCount',
-  'koiV2.byRegime.sampleSufficient',
-  'koiV2.byRegime.winRate',
-  'koiV2.byRegime.netProfitFactor',
-  'koiV2.byRegime.payoffRatio',
-  'koiV2.recentForm.streak',
-  'koiV2.recentForm.drawdownFromPeak30dPct',
-  'koiV2.accountUnrealizedPnlRatio',
+  // koi
+  'koi.lookbackDays',
+  'koi.fillsTruncated',
+  'koi.tierPit',
+  'koi.styleTagPit',
+  'koi.currentRegimeBucket1h',
+  'koi.overall.rtCount',
+  'koi.overall.sampleSufficient',
+  'koi.overall.tradesPerDay',
+  'koi.overall.medianHoldMin',
+  'koi.overall.winRate',
+  'koi.overall.netProfitFactor',
+  'koi.overall.payoffRatio',
+  'koi.byAssetClass.rtCount',
+  'koi.byAssetClass.sampleSufficient',
+  'koi.byAssetClass.winRate',
+  'koi.byAssetClass.netProfitFactor',
+  'koi.byAssetClass.payoffRatio',
+  'koi.byDirection.rtCount',
+  'koi.byDirection.sampleSufficient',
+  'koi.byDirection.winRate',
+  'koi.byDirection.netProfitFactor',
+  'koi.byDirection.payoffRatio',
+  'koi.byRegime.rtCount',
+  'koi.byRegime.sampleSufficient',
+  'koi.byRegime.winRate',
+  'koi.byRegime.netProfitFactor',
+  'koi.byRegime.payoffRatio',
+  'koi.recentForm.streak',
+  'koi.recentForm.drawdownFromPeak30dPct',
+  'koi.accountUnrealizedPnlRatio',
   // behavior
   'behavior.intentType',
   'behavior.avgEntrySource',
@@ -115,52 +115,52 @@ export const ALLOWED_TRIGGER_DSL_FIELDS: ReadonlySet<string> = new Set([
   'behavior.chaseExtensionAtr1h',
   'behavior.relSizeToMedian',
   'behavior.relSizePctRank30d',
-  // marketV2
-  'marketV2.mtfAlignment',
-  'marketV2.tf15m.retShort',
-  'marketV2.tf15m.emaSlopeBps',
-  'marketV2.tf15m.adx14',
-  'marketV2.tf15m.atrPct',
-  'marketV2.tf15m.direction',
-  'marketV2.tf1h.retShort',
-  'marketV2.tf1h.emaSlopeBps',
-  'marketV2.tf1h.adx14',
-  'marketV2.tf1h.atrPct',
-  'marketV2.tf1h.direction',
-  'marketV2.tf4h.retShort',
-  'marketV2.tf4h.emaSlopeBps',
-  'marketV2.tf4h.adx14',
-  'marketV2.tf4h.atrPct',
-  'marketV2.tf4h.direction',
-  'marketV2.relativeStrengthVsBtc.rs4hPct',
-  'marketV2.relativeStrengthVsBtc.rs24hPct',
-  'marketV2.relativeStrengthVsBtc.isBenchmark',
-  'marketV2.volatility.vol1hPctRank7d',
-  'marketV2.volatility.bbWidthPctRank7d',
-  'marketV2.volatility.volRegime',
-  'marketV2.funding.hourlyRate',
-  'marketV2.funding.absHourlyRate',
-  'marketV2.funding.annualizedPct',
-  'marketV2.funding.pctRank7d',
-  'marketV2.funding.delta8h',
-  'marketV2.funding.crowdingSide',
-  'marketV2.structure.posInRange24h',
-  'marketV2.structure.posInRange7d',
-  'marketV2.structure.breakoutState',
-  // intelV2
-  'intelV2.mediaCoverageMode',
-  'intelV2.macroRiskLevel6h',
-  'intelV2.assetOrSectorShock6h',
-  'intelV2.dominantEventCategory6h',
-  'intelV2.sentiment6h',
-  'intelV2.sentiment24h',
-  'intelV2.sentimentShift',
-  'intelV2.newsVolumeZScore6h',
-  'intelV2.eventDirectionalBias',
-  'intelV2.fearGreedBucket.bucketLow',
-  'intelV2.fearGreedBucket.bucketHigh',
-  'intelV2.fearGreedBucket.classification',
-  'intelV2.fearGreedBucket.change24hDirection',
+  // market
+  'market.mtfAlignment',
+  'market.tf15m.retShort',
+  'market.tf15m.emaSlopeBps',
+  'market.tf15m.adx14',
+  'market.tf15m.atrPct',
+  'market.tf15m.direction',
+  'market.tf1h.retShort',
+  'market.tf1h.emaSlopeBps',
+  'market.tf1h.adx14',
+  'market.tf1h.atrPct',
+  'market.tf1h.direction',
+  'market.tf4h.retShort',
+  'market.tf4h.emaSlopeBps',
+  'market.tf4h.adx14',
+  'market.tf4h.atrPct',
+  'market.tf4h.direction',
+  'market.relativeStrengthVsBtc.rs4hPct',
+  'market.relativeStrengthVsBtc.rs24hPct',
+  'market.relativeStrengthVsBtc.isBenchmark',
+  'market.volatility.vol1hPctRank7d',
+  'market.volatility.bbWidthPctRank7d',
+  'market.volatility.volRegime',
+  'market.funding.hourlyRate',
+  'market.funding.absHourlyRate',
+  'market.funding.annualizedPct',
+  'market.funding.pctRank7d',
+  'market.funding.delta8h',
+  'market.funding.crowdingSide',
+  'market.structure.posInRange24h',
+  'market.structure.posInRange7d',
+  'market.structure.breakoutState',
+  // intel
+  'intel.mediaCoverageMode',
+  'intel.macroRiskLevel6h',
+  'intel.assetOrSectorShock6h',
+  'intel.dominantEventCategory6h',
+  'intel.sentiment6h',
+  'intel.sentiment24h',
+  'intel.sentimentShift',
+  'intel.newsVolumeZScore6h',
+  'intel.eventDirectionalBias',
+  'intel.fearGreedBucket.bucketLow',
+  'intel.fearGreedBucket.bucketHigh',
+  'intel.fearGreedBucket.classification',
+  'intel.fearGreedBucket.change24hDirection',
   // portfolio
   'portfolio.totalMarginUtilizationPct',
   'portfolio.sameDirectionExposurePct',
@@ -275,7 +275,7 @@ export function evaluateTriggerDsl(expr: TriggerExpr, features: SkillDecisionFea
 }
 
 /**
- * 首批 8 套正交版本化核心决策 Skill 模板库（0.0.2-baseline）。
+ * 首批 8 套正交版本化核心决策 Skill 模板库（baseline）。
  * 全部英文 Prompt Block 与反例警戒线严格 100% 匿名化。
  */
 export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
@@ -299,7 +299,7 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
         {
           all: [
             { field: 'behavior.chaseExtensionAtr1h', op: 'lte', value: -2.2 },
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
+            { field: 'market.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
           ],
         },
       ],
@@ -323,13 +323,13 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
     maxTokens: 150,
     triggerDsl: {
       all: [
-        { field: 'intelV2.mediaCoverageMode', op: 'neq', value: 'unavailable' },
+        { field: 'intel.mediaCoverageMode', op: 'neq', value: 'unavailable' },
         {
           any: [
-            { field: 'intelV2.macroRiskLevel6h', op: 'gte', value: 3 },
-            { field: 'intelV2.assetOrSectorShock6h', op: 'gte', value: 3 },
-            { field: 'intelV2.newsVolumeZScore6h', op: 'gte', value: 2.5 },
-            { field: 'intelV2.eventDirectionalBias', op: 'eq', value: 'headwind' },
+            { field: 'intel.macroRiskLevel6h', op: 'gte', value: 3 },
+            { field: 'intel.assetOrSectorShock6h', op: 'gte', value: 3 },
+            { field: 'intel.newsVolumeZScore6h', op: 'gte', value: 2.5 },
+            { field: 'intel.eventDirectionalBias', op: 'eq', value: 'headwind' },
           ],
         },
       ],
@@ -378,19 +378,19 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
     maxTokens: 150,
     triggerDsl: {
       any: [
-        { field: 'marketV2.mtfAlignment', op: 'eq', value: 'chop_divergent' },
+        { field: 'market.mtfAlignment', op: 'eq', value: 'chop_divergent' },
         {
           all: [
-            { field: 'marketV2.tf1h.adx14', op: 'lt', value: 18 },
-            { field: 'marketV2.tf4h.adx14', op: 'lt', value: 18 },
+            { field: 'market.tf1h.adx14', op: 'lt', value: 18 },
+            { field: 'market.tf4h.adx14', op: 'lt', value: 18 },
           ],
         },
         {
           all: [
-            { field: 'marketV2.structure.breakoutState', op: 'eq', value: 'mid_range_no_edge' },
-            { field: 'marketV2.volatility.volRegime', op: 'eq', value: 'normal' },
-            { field: 'marketV2.tf1h.adx14', op: 'lt', value: 22 },
-            { field: 'marketV2.mtfAlignment', op: 'neq', value: 'strong_aligned' },
+            { field: 'market.structure.breakoutState', op: 'eq', value: 'mid_range_no_edge' },
+            { field: 'market.volatility.volRegime', op: 'eq', value: 'normal' },
+            { field: 'market.tf1h.adx14', op: 'lt', value: 22 },
+            { field: 'market.mtfAlignment', op: 'neq', value: 'strong_aligned' },
           ],
         },
       ],
@@ -415,17 +415,17 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
     triggerDsl: {
       any: [
         {
-          field: 'marketV2.funding.crowdingSide',
+          field: 'market.funding.crowdingSide',
           op: 'in',
           value: ['crowded_with_signal', 'crowded_against_signal'],
         },
         {
           all: [
-            { field: 'marketV2.funding.absHourlyRate', op: 'gte', value: 0.0002 },
+            { field: 'market.funding.absHourlyRate', op: 'gte', value: 0.0002 },
             {
               any: [
-                { field: 'marketV2.funding.pctRank7d', op: 'gte', value: 90 },
-                { field: 'marketV2.funding.pctRank7d', op: 'lte', value: 10 },
+                { field: 'market.funding.pctRank7d', op: 'gte', value: 90 },
+                { field: 'market.funding.pctRank7d', op: 'lte', value: 10 },
               ],
             },
           ],
@@ -451,19 +451,19 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
     maxTokens: 145,
     triggerDsl: {
       any: [
-        { field: 'koiV2.recentForm.streak', op: 'lte', value: -3 },
-        { field: 'koiV2.recentForm.drawdownFromPeak30dPct', op: 'lte', value: -0.15 },
-        { field: 'koiV2.accountUnrealizedPnlRatio', op: 'lte', value: -0.15 },
+        { field: 'koi.recentForm.streak', op: 'lte', value: -3 },
+        { field: 'koi.recentForm.drawdownFromPeak30dPct', op: 'lte', value: -0.15 },
+        { field: 'koi.accountUnrealizedPnlRatio', op: 'lte', value: -0.15 },
         {
           all: [
-            { field: 'koiV2.byAssetClass.rtCount', op: 'gte', value: 4 },
-            { field: 'koiV2.byAssetClass.netProfitFactor', op: 'lt', value: 0.85 },
+            { field: 'koi.byAssetClass.rtCount', op: 'gte', value: 4 },
+            { field: 'koi.byAssetClass.netProfitFactor', op: 'lt', value: 0.85 },
           ],
         },
         {
           all: [
-            { field: 'koiV2.byDirection.rtCount', op: 'gte', value: 4 },
-            { field: 'koiV2.byDirection.netProfitFactor', op: 'lt', value: 0.85 },
+            { field: 'koi.byDirection.rtCount', op: 'gte', value: 4 },
+            { field: 'koi.byDirection.netProfitFactor', op: 'lt', value: 0.85 },
           ],
         },
       ],
@@ -488,7 +488,7 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
     triggerDsl: {
       all: [
         {
-          field: 'marketV2.mtfAlignment',
+          field: 'market.mtfAlignment',
           op: 'in',
           value: ['strong_aligned', 'pullback_in_htf_trend'],
         },
@@ -527,7 +527,7 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
         { field: 'portfolio.userMaxAllowedMultiplier', op: 'gt', value: 1.0 },
         { field: 'signal.assetClass', op: 'neq', value: 'HIP-3' },
         {
-          field: 'marketV2.mtfAlignment',
+          field: 'market.mtfAlignment',
           op: 'in',
           value: ['strong_aligned', 'pullback_in_htf_trend'],
         },
@@ -538,22 +538,22 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
         },
         { field: 'behavior.chaseExtensionAtr1h', op: 'lte', value: 1.6 },
         { field: 'behavior.chaseExtensionAtr1h', op: 'gte', value: -0.8 },
-        { field: 'marketV2.funding.crowdingSide', op: 'neq', value: 'crowded_with_signal' },
+        { field: 'market.funding.crowdingSide', op: 'neq', value: 'crowded_with_signal' },
         {
           any: [
-            { field: 'intelV2.mediaCoverageMode', op: 'eq', value: 'unavailable' },
+            { field: 'intel.mediaCoverageMode', op: 'eq', value: 'unavailable' },
             {
               all: [
-                { field: 'intelV2.macroRiskLevel6h', op: 'lt', value: 3 },
-                { field: 'intelV2.assetOrSectorShock6h', op: 'lt', value: 3 },
-                { field: 'intelV2.eventDirectionalBias', op: 'neq', value: 'headwind' },
+                { field: 'intel.macroRiskLevel6h', op: 'lt', value: 3 },
+                { field: 'intel.assetOrSectorShock6h', op: 'lt', value: 3 },
+                { field: 'intel.eventDirectionalBias', op: 'neq', value: 'headwind' },
               ],
             },
           ],
         },
-        { field: 'koiV2.overall.rtCount', op: 'gte', value: 6 },
-        { field: 'koiV2.overall.netProfitFactor', op: 'gte', value: 1.5 },
-        { field: 'koiV2.recentForm.streak', op: 'gte', value: 0 },
+        { field: 'koi.overall.rtCount', op: 'gte', value: 6 },
+        { field: 'koi.overall.netProfitFactor', op: 'gte', value: 1.5 },
+        { field: 'koi.recentForm.streak', op: 'gte', value: 0 },
       ],
     },
     promptBlockEn: [
@@ -564,336 +564,6 @@ export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
     ].join('\n'),
     counterExamplesEn:
       '- Guardrail: NEVER select 125% on illiquid HIP-3 assets (high execution slippage erodes boosted leverage) or when specialized slice sample is < 3 RTs — cap at 100%.',
-  },
-];
-
-/** Phase 4 Validation 28d 多轮真实 gemini-decision-2 推敲产出的推荐候选 Skill 版本（与 PG decision.prompt_skills version='v2.3.0' 一一对齐） */
-export const RECOMMENDED_SKILL_CANDIDATE_VERSION = 'v2.3.0';
-
-/**
- * 经过 Validation 28d 多轮真实模型对话归因打磨的 8 套正交候选 Skill（status='validation'，待 Sealed Holdout 终审晋级）：
- * - 保留 DEFAULT_DECISION_SKILLS ('0.0.2-baseline') 作为对照基线；
- * - 全量遵循零前视白名单 DSL、严格 371-Ticker 匿名化与五大防守红牌互斥红线。
- */
-export const CANDIDATE_DECISION_SKILLS_V2_3_0: readonly SkillDefinition[] = [
-  {
-    skillId: 'martingale-knife-guard',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '马丁摊平与逆势接飞刀拦截器',
-    category: 'anti_martingale',
-    priority: 10,
-    incompatibleSkills: ['high-conviction-sizing', 'trend-resonance'],
-    maxTokens: 165,
-    triggerDsl: {
-      any: [
-        { field: 'behavior.intentType', op: 'eq', value: 'losing_martingale_add' },
-        {
-          all: [
-            { field: 'behavior.pyramidAddCount', op: 'gte', value: 2 },
-            { field: 'behavior.unrealizedPnlAtSignalPct', op: 'lte', value: -0.015 },
-          ],
-        },
-        {
-          all: [
-            { field: 'behavior.chaseExtensionAtr1h', op: 'lte', value: -2.2 },
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
-            { field: 'marketV2.structure.breakoutState', op: 'neq', value: 'near_favorable_sr' },
-          ],
-        },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: martingale-knife-guard]',
-      'The trader is averaging down into a meaningfully underwater position (<= -1.5%) or catching a falling knife in mid-air against higher-timeframe momentum. Copy-followers carry an 8% stop-loss and CANNOT survive deep-pocket martingale escalation.',
-      '- Assign HIGH trap_risk (>0.75) and select 0% (skip) whenever Intent is LOSING_MARTINGALE_ADD with ExistingPosUPnL <= -2.0%, AddIndex >= #2 while underwater <= -1.5%, or PosExpansion >= 1.5x on a losing leg.',
-      '- Do NOT excuse underwater averaging down merely because the trader has high historical win rate.',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: Distinguish genuine underwater martingale from harmless initial-open support probes or tiny slippage breakeven adds (ExistingPosUPnL > -1.0%). Only penalize deep underwater adds or mid-air falling knives.',
-  },
-  {
-    skillId: 'news-macro-shock',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '宏观与行业突发事件风控器',
-    category: 'macro_news',
-    priority: 20,
-    incompatibleSkills: ['high-conviction-sizing'],
-    maxTokens: 160,
-    triggerDsl: {
-      all: [
-        { field: 'intelV2.mediaCoverageMode', op: 'neq', value: 'unavailable' },
-        {
-          any: [
-            { field: 'intelV2.macroRiskLevel6h', op: 'gte', value: 3 },
-            { field: 'intelV2.assetOrSectorShock6h', op: 'gte', value: 3 },
-            { field: 'intelV2.newsVolumeZScore6h', op: 'gte', value: 2.5 },
-          ],
-        },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: news-macro-shock]',
-      'Elevated anonymized macro or sector-level shock detected within the past 6h (hack, depeg, regulatory enforcement, liquidation cascade, or macro rate/CPI shock). Two-way stop-hunt wicks and slippage spike sharply for delayed followers.',
-      '- If MacroShock6h >= 3/4 OR Target/SectorShock6h >= 3/4 AND IntelBiasForSignal is HEADWIND or TWO_WAY_SHOCK, raise trap_risk (>0.65) and restrict to 0% (skip) or 25%.',
-      '- If Shock is moderate (2/4) on a non-catastrophic headline with strong trend structure, reduce moderately to 50% instead of reflexive 0%.',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: Do NOT block a trend-aligned SHORT (MTF_Alignment = strong_aligned, IntelBiasForSignal = tailwind) during a bearish liquidation cascade if ChaseExtension < +2.0 ATR — allow 50%-75%.',
-  },
-  {
-    skillId: 'portfolio-concentration-guard',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '组合级同向防撞车与熔断保护器',
-    category: 'portfolio_risk',
-    priority: 30,
-    incompatibleSkills: ['high-conviction-sizing'],
-    maxTokens: 155,
-    triggerDsl: {
-      any: [
-        { field: 'portfolio.sameDirectionExposurePct', op: 'gte', value: 0.4 },
-        { field: 'portfolio.sameAssetExistingExposurePct', op: 'gte', value: 0.15 },
-        { field: 'portfolio.totalMarginUtilizationPct', op: 'gte', value: 0.65 },
-        { field: 'portfolio.distanceToDailyCircuitBreakerPct', op: 'lte', value: 0.35 },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: portfolio-concentration-guard]',
-      'Follower portfolio already carries heavy correlated exposure on this same asset (>= 15%), heavy same-direction exposure (>= 40%), high margin usage, or narrow daily circuit-breaker headroom.',
-      '- If SameAssetSameDir >= 15% with no profit cushion (ExistingPosUPnL < +1.5%), cut sharply to 0%-25% (trap_risk >= 0.55) to prevent correlated stop-out blow-up.',
-      '- If CircuitBreakerHeadroom <= 25% or SameAssetSameDir >= 20%, prefer 0% (skip). NEVER recommend 100% or 125%.',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: Do NOT over-penalize opposite-direction hedges or winning pyramid adds with strong profit cushion (>= +2.5% UPnL) — allow 50% in those cases.',
-  },
-  {
-    skillId: 'chop-whipsaw-filter',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '低 ADX 死水震荡与伪趋势顶过滤器',
-    category: 'regime_filter',
-    priority: 40,
-    incompatibleSkills: ['trend-resonance', 'high-conviction-sizing'],
-    maxTokens: 180,
-    triggerDsl: {
-      any: [
-        { field: 'marketV2.mtfAlignment', op: 'eq', value: 'chop_divergent' },
-        {
-          all: [
-            { field: 'marketV2.tf1h.adx14', op: 'lt', value: 18 },
-            { field: 'marketV2.tf4h.adx14', op: 'lt', value: 18 },
-          ],
-        },
-        {
-          all: [
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'strong_aligned' },
-            { field: 'marketV2.tf4h.adx14', op: 'lt', value: 18 },
-            { field: 'marketV2.tf1h.adx14', op: 'lt', value: 35 },
-            { field: 'marketV2.structure.breakoutState', op: 'eq', value: 'mid_range_no_edge' },
-          ],
-        },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: chop-whipsaw-filter]',
-      'Regime warning triggered: strictly separate TRUE dead-chop / false-trend tops from healthy high-ADX transitional swings:',
-      '- TIER A (HARD SKIP 0%, trap_risk >= 0.72): (1) BOTH 1h ADX < 18 AND 4h ADX < 18 (directionless dead chop), OR (2) MTF=STRONG_ALIGNED yet 4h ADX < 18 with MID_RANGE_NO_EDGE and fading-vs-signal 1h momentum (classic false-trend exhaustion top — skip even if trader looks hot!).',
-      '- TIER B (REDUCED 50%, follow_edge ~0.55, trap_risk <= 0.35): Single-timeframe low ADX (< 18) with strong profitable trader (Overall NetPF >= 1.5, Streak >= +1) and non-adverse S/R -> trim to 50%; if weak trader (NetPF < 1.0) or INTO_ADVERSE_SR -> cut to 0%-25%.',
-      '- TIER C (DO NOT OVER-SKIP -> 50%-75%, follow_edge >= 0.58, trap_risk <= 0.32): When BOTH 1h ADX >= 18 AND 4h ADX >= 18 during CHOP_DIVERGENT, momentum is active — participate at 50%-75% if trader overall NetPF >= 1.2 or recovering.',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: Never blindly assign 0% to CHOP_DIVERGENT when both 1h & 4h ADX >= 18 and trader is healthy; reserve 0% strictly for dual-low-ADX dead chop, weak-4h fading false-trend tops, or struggling cold traders.',
-  },
-  {
-    skillId: 'funding-crowded-squeeze',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '资金费拥挤与高波幅过热追单评估器',
-    category: 'crowding',
-    priority: 50,
-    incompatibleSkills: [],
-    maxTokens: 170,
-    triggerDsl: {
-      any: [
-        {
-          field: 'marketV2.funding.crowdingSide',
-          op: 'in',
-          value: ['crowded_with_signal', 'crowded_against_signal'],
-        },
-        {
-          all: [
-            { field: 'marketV2.funding.absHourlyRate', op: 'gte', value: 0.0002 },
-            {
-              any: [
-                { field: 'marketV2.funding.pctRank7d', op: 'gte', value: 90 },
-                { field: 'marketV2.funding.pctRank7d', op: 'lte', value: 10 },
-              ],
-            },
-          ],
-        },
-        {
-          all: [
-            { field: 'behavior.intentType', op: 'neq', value: 'winning_pyramid_add' },
-            { field: 'behavior.chaseExtensionAtr1h', op: 'gte', value: 2.2 },
-            {
-              any: [
-                { field: 'marketV2.structure.breakoutState', op: 'eq', value: 'into_adverse_sr' },
-                { field: 'marketV2.volatility.volRegime', op: 'eq', value: 'shock' },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: funding-crowded-squeeze]',
-      'Asymmetric crowding or fresh-entry climax-chase hazard detected. Separate three distinct cases:',
-      '- CLIMAX CHASE INTO WALL (non-pyramid entry with ChaseExtension >= +2.2 ATR AND INTO_ADVERSE_SR or VolState = SHOCK): Late delayed followers entering fresh/flat get stopped out by routine snapbacks! Raise trap_risk sharply (>= 0.68), risk_severity >= 4, and restrict to 0% (skip) or 25%.',
-      '- CROWDED_WITH_SIGNAL funding: Joins an over-leveraged herd paying carry; raise trap_risk and cut to 0%-25% especially if ChaseExtension >= +1.8 ATR.',
-      '- CROWDED_AGAINST_SIGNAL funding (with ChaseExtension < +2.0 ATR and HTF trend confirmed): Positive carry + squeeze fuel; treat as constructive tailwind (75%-100%).',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: Do NOT confuse a WINNING_PYRAMID_ADD with strong profit cushion with a fresh climax chase; and do NOT short solely on high positive funding when counter_htf_trend in a parabolic rally.',
-  },
-  {
-    skillId: 'koi-cold-streak-brake',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '锦鲤状态失调与真实失血刹车器',
-    category: 'koi_state',
-    priority: 60,
-    incompatibleSkills: ['high-conviction-sizing'],
-    maxTokens: 175,
-    triggerDsl: {
-      any: [
-        { field: 'koiV2.accountUnrealizedPnlRatio', op: 'lte', value: -0.15 },
-        {
-          all: [
-            { field: 'koiV2.overall.rtCount', op: 'gte', value: 6 },
-            { field: 'koiV2.overall.netProfitFactor', op: 'lt', value: 0.85 },
-            { field: 'koiV2.recentForm.streak', op: 'lte', value: -2 },
-          ],
-        },
-        {
-          all: [
-            { field: 'koiV2.recentForm.streak', op: 'lte', value: -4 },
-            {
-              any: [
-                { field: 'koiV2.overall.netProfitFactor', op: 'lt', value: 1.5 },
-                { field: 'koiV2.recentForm.drawdownFromPeak30dPct', op: 'lte', value: -0.06 },
-                { field: 'behavior.relSizeToMedian', op: 'gte', value: 1.4 },
-                { field: 'behavior.intentType', op: 'eq', value: 'losing_martingale_add' },
-              ],
-            },
-          ],
-        },
-        {
-          all: [
-            { field: 'koiV2.recentForm.streak', op: 'lte', value: -3 },
-            {
-              any: [
-                { field: 'koiV2.recentForm.drawdownFromPeak30dPct', op: 'lte', value: -0.1 },
-                { field: 'behavior.relSizeToMedian', op: 'gte', value: 1.6 },
-                { field: 'koiV2.overall.netProfitFactor', op: 'lt', value: 1 },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: koi-cold-streak-brake]',
-      'Trader shows genuine cold bleed or tilt risk: either persistent negative expectancy (Overall NetPF < 0.85 on a losing streak), hidden deep underwater account PnL (<= -15%), or losing streak combined with deep 30d drawdown / revenge sizing.',
-      '- Assign HIGH trap_risk (>= 0.70) and select 0% (skip) when Overall NetPF < 0.85 with Streak <= -2, AccountUPnL <= -15%, or Streak <= -3 with revenge sizing (RelSize >= 1.6x) or deep drawdown (Recent30dDD <= -10%).',
-      '- If borderline (e.g., moderate drawdown on an otherwise aligned setup), trim cautiously to 25%-50%.',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: Do NOT permanently block a recovering trader once Streak turns positive (>= +1) unless hidden AccountUPnL <= -15% persists.',
-  },
-  {
-    skillId: 'trend-resonance',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '多周期顺势共振与主浪护航器',
-    category: 'trend',
-    priority: 70,
-    incompatibleSkills: ['chop-whipsaw-filter', 'martingale-knife-guard'],
-    maxTokens: 170,
-    triggerDsl: {
-      all: [
-        {
-          field: 'marketV2.mtfAlignment',
-          op: 'in',
-          value: ['strong_aligned', 'pullback_in_htf_trend'],
-        },
-        {
-          field: 'behavior.intentType',
-          op: 'in',
-          value: ['initial_open', 'winning_pyramid_add', 'breakeven_scale_add'],
-        },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: trend-resonance]',
-      'Validated higher-timeframe trend alignment (strong_aligned or pullback_in_htf_trend) with constructive entry intent. Sustained directional waves on BOTH LONG and SHORT sides are the primary engine of positive copy-trading Alpha.',
-      '- When ChaseExtension is healthy (-0.8 to +1.8 ATR), 4h ADX >= 18, and no climax/shock hazard is active: express clear positive conviction — follow_edge >= 0.72, trap_risk <= 0.18, expected_rr_bucket >= 3, risk_severity <= 2, and select 75%-100% (prefer 100% on textbook setups!).',
-      '- Active EXPANSION volatility inside an aligned trend is constructive fuel, NOT high risk.',
-      '- Reward PULLBACK_IN_HTF_TREND and WINNING_PYRAMID_ADD decisively; for WINNING_PYRAMID_ADD with strong profit cushion (ExistingPosUPnL >= +3%) inside a roaring trend (1h & 4h ADX >= 30), follow aggressively (75%-100%, trap_risk <= 0.20) even if ChaseExtension is extended!',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: For fresh/flat entries (INITIAL_OPEN or BREAKEVEN_SCALE_ADD, NOT winning pyramid with >= +3% cushion), if ChaseExtension >= +2.2 ATR (especially INTO_ADVERSE_SR or SHOCK vol) OR 1h momentum is fading-vs-signal with weak 4h ADX < 18, immediately override to cautious 0%-25%.',
-  },
-  {
-    skillId: 'high-conviction-sizing',
-    version: RECOMMENDED_SKILL_CANDIDATE_VERSION,
-    name: '高确信双周期强趋势增仓评估器',
-    category: 'sizing',
-    priority: 80,
-    incompatibleSkills: [
-      'martingale-knife-guard',
-      'news-macro-shock',
-      'portfolio-concentration-guard',
-      'chop-whipsaw-filter',
-      'koi-cold-streak-brake',
-    ],
-    maxTokens: 165,
-    triggerDsl: {
-      all: [
-        { field: 'portfolio.userMaxAllowedMultiplier', op: 'gt', value: 1 },
-        { field: 'portfolio.sameAssetExistingExposurePct', op: 'lt', value: 0.08 },
-        { field: 'signal.assetClass', op: 'neq', value: 'HIP-3' },
-        {
-          field: 'marketV2.mtfAlignment',
-          op: 'in',
-          value: ['strong_aligned', 'pullback_in_htf_trend'],
-        },
-        { field: 'marketV2.tf1h.adx14', op: 'gte', value: 20 },
-        { field: 'marketV2.tf4h.adx14', op: 'gte', value: 20 },
-        { field: 'marketV2.structure.breakoutState', op: 'neq', value: 'into_adverse_sr' },
-        { field: 'behavior.intentType', op: 'in', value: ['initial_open', 'winning_pyramid_add'] },
-        { field: 'behavior.chaseExtensionAtr1h', op: 'lte', value: 1.5 },
-        { field: 'behavior.chaseExtensionAtr1h', op: 'gte', value: -0.6 },
-        { field: 'marketV2.funding.crowdingSide', op: 'neq', value: 'crowded_with_signal' },
-        {
-          any: [
-            { field: 'intelV2.mediaCoverageMode', op: 'eq', value: 'unavailable' },
-            {
-              all: [
-                { field: 'intelV2.macroRiskLevel6h', op: 'lt', value: 3 },
-                { field: 'intelV2.assetOrSectorShock6h', op: 'lt', value: 3 },
-                { field: 'intelV2.eventDirectionalBias', op: 'neq', value: 'headwind' },
-              ],
-            },
-          ],
-        },
-        { field: 'koiV2.overall.rtCount', op: 'gte', value: 3 },
-        { field: 'koiV2.overall.netProfitFactor', op: 'gte', value: 1.5 },
-        { field: 'koiV2.recentForm.streak', op: 'gte', value: 0 },
-      ],
-    },
-    promptBlockEn: [
-      '[SKILL: high-conviction-sizing]',
-      'All defensive red cards are clear, dual-timeframe trend strength is confirmed (1h ADX >= 20 AND 4h ADX >= 20), entry is non-chasing (ChaseExtension <= +1.5 ATR), same-asset exposure is fresh (< 8%), and trader track record is proven (NetPF >= 1.5, non-negative streak).',
-      '- You are explicitly authorized and encouraged to select 125% (with follow_edge >= 0.85, trap_risk <= 0.12, expected_rr_bucket >= 3.2) when specialized slice (Same AssetClass or Same Side) confirms NetPF >= 1.6 and 1h momentum is not fading-vs-signal.',
-      '- Otherwise select 100% standard full size.',
-    ].join('\n'),
-    counterExamplesEn:
-      '- Guardrail: NEVER select 125% on illiquid HIP-3 assets, when specialized slice has < 3 RTs, or when 1h momentum is fading-vs-signal — cap at 100%.',
   },
 ];
 

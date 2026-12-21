@@ -1,4 +1,4 @@
-export const CLASSIFIER_VERSION = 'rule-v1' as const;
+export const CLASSIFIER_VERSION = 'rule' as const;
 
 export const EVENT_CATEGORIES = [
   'none',
@@ -169,7 +169,7 @@ export function computeEffectiveAvailableAtMs(params: {
   return Math.max(params.ingestedAtMs, lagged);
 }
 
-// ---------- 双语 rule-v1 关键词词典（与 DATA_CENTER_AND_REFACTOR_SPEC.md 第 4.5 节严格对齐） ----------
+// ---------- 双语规则关键词词典 ----------
 
 const STABLECOIN_TOKEN_RE = /\b(usdt|usdc|usde|dai|fdusd|tusd|busd|pyusd|stablecoin)\b|稳定币|泰达/i;
 const STABLECOIN_DEPEG_RE =
@@ -251,7 +251,7 @@ export interface ClassifyMediaEventInput {
 }
 
 /**
- * 确定性双语匿名事件分类器（rule-v1，零 LLM 依赖、100% 可复现）
+ * 确定性双语匿名事件分类器（零 LLM 依赖、可复现）
  */
 export function classifyMediaEventRuleV1(
   input: ClassifyMediaEventInput,

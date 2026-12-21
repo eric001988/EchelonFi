@@ -769,12 +769,12 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
     try {
       const k1 = computeDecisionCacheKey({
         modelName: 'gemini-decision-2',
-        questionsVersion: '0.0.2-baseline',
+        questionsVersion: 'baseline',
         promptHash: 'abc123',
       });
       const k2 = computeDecisionCacheKey({
         modelName: 'gemini-decision-2',
-        questionsVersion: '0.0.2-baseline',
+        questionsVersion: 'baseline',
         promptHash: 'abc123',
       });
       assert.equal(k1, k2);
@@ -786,7 +786,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
       await assert.rejects(
         () =>
           cache1.get(
-            { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
+            { modelName: 'gemini-decision-2', questionsVersion: 'baseline', promptHash: 'abc123' },
             'live',
           ),
         /严禁用于 mode=live/,
@@ -794,7 +794,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
       assert.throws(
         () =>
           cache1.set(
-            { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
+            { modelName: 'gemini-decision-2', questionsVersion: 'baseline', promptHash: 'abc123' },
             { rawAnswers: {}, latencyMs: 10 },
             'shadow',
           ),
@@ -814,7 +814,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
         risk_severity: { type: 'score', score: 0.8 },
       };
       cache1.set(
-        { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
+        { modelName: 'gemini-decision-2', questionsVersion: 'baseline', promptHash: 'abc123' },
         { rawAnswers, latencyMs: 420 },
         'backtest_val',
       );
@@ -822,7 +822,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
       // 模拟全新进程重新加载同一文件缓存 -> 100% 命中
       const cache2 = new OfflineGeminiDecisionCache({ filePath: cacheFile });
       const hit = await cache2.get(
-        { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
+        { modelName: 'gemini-decision-2', questionsVersion: 'baseline', promptHash: 'abc123' },
         'backtest_val',
       );
       assert.ok(hit);
@@ -1058,12 +1058,12 @@ describe('三段切分 (42d/28d/20d)、Walk-Forward、Promotion Gate 与物理�
       signal_action: 'open',
       risk_preference: 'balanced',
       model_name: 'gemini-decision-2',
-      assembler_version: '0.0.2-baseline',
-      questions_schema_version: '0.0.2-baseline',
+      assembler_version: 'baseline',
+      questions_schema_version: 'baseline',
       matched_skill_ids: skills,
-      skill_versions: skills.map(() => '0.0.2-baseline'),
+      skill_versions: skills.map(() => 'baseline'),
       prompt_hash: `hash-${idx}`,
-      features_v2_json: '{}',
+      features_json: '{}',
       assembled_prompt_input: 'anon',
       questions_json: '{}',
       model_status: 'ok',
@@ -1319,7 +1319,7 @@ describe('三段切分 (42d/28d/20d)、Walk-Forward、Promotion Gate 与物理�
       app,
       config: {
         serviceName: 'ai-research-service',
-        version: '0.0.2',
+        
         port: 4105,
         host: '127.0.0.1',
         network: 'mainnet',

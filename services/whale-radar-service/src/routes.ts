@@ -268,7 +268,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
 
   const requireV2Deps = () => {
     if (!v2Repo || !chSource) {
-      throw new AppError('INTERNAL_ERROR', '锦鲤雷达 V2 数据中心组件尚未初始化', 503);
+      throw new AppError('INTERNAL_ERROR', '锦鲤雷达 数据中心组件尚未初始化', 503);
     }
     return { v2Repo, chSource };
   };
@@ -295,7 +295,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
   };
 
   /**
-   * [V2 主流程] 零排行榜数据中心驱动的锦鲤全量/定向重算：
+   * [主流程] 零排行榜数据中心驱动的锦鲤全量/定向重算：
    * 直接消费 PG radar.trader_candidates + CH echelon_research_ro（fills/funding/ledger/snapshots/candles），
    * 复用 decision-core reconstructRoundTrips + computeRoundTripMtM，落盘候选评估并投影优质锦鲤至 radar.whales。
    */
@@ -306,7 +306,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
     const targetNetwork = body.network ?? config.dataCenterNetwork;
 
     const output = await runRadarRescore(
-      { chSource: ch, v2Repo: vr, legacyRepo: repo },
+      { chSource: ch, v2Repo: vr, whaleRepo: repo },
       {
         network: targetNetwork,
         rulesetVersion: body.rulesetVersion,
@@ -325,7 +325,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
     return output.summary;
   });
 
-  /** [V2 主流程] 查询常驻增量结算调度器状态与待评估队列实时统计 */
+  /** [主流程] 查询常驻增量结算调度器状态与待评估队列实时统计 */
   app.get('/v1/radar/scheduler/status', async () => {
     const { v2Repo: vr } = requireV2Deps();
     const queueStats = await vr.getRescoreQueueStats(
@@ -354,7 +354,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
     };
   });
 
-  /** [V2 主流程] 分页查询本地数据中心候选池（含反作弊状态、双口径净期望、风格标签与状态分布） */
+  /** [主流程] 分页查询本地数据中心候选池（含反作弊状态、双口径净期望、风格标签与状态分布） */
   app.get('/v1/radar/candidates', async (request) => {
     const { v2Repo: vr } = requireV2Deps();
     const query = parseWithSchema(KoiCandidateListQuerySchema, request.query ?? {});
@@ -364,14 +364,14 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
     });
   });
 
-  /** [V2 规则集治理] 查询全部版本化筛选规则集与当前激活版本 */
+  /** [规则集治理] 查询全部版本化筛选规则集与当前激活版本 */
   app.get('/v1/radar/rulesets', async () => {
     const { v2Repo: vr } = requireV2Deps();
     await vr.ensureBaselineRuleset();
     return vr.listRulesets();
   });
 
-  /** [V2 规则集治理] 创建或更新版本化筛选规则集（默认 draft，禁止未经 Promotion Gate 直接跃升） */
+  /** [规则集治理] 创建或更新版本化筛选规则集（默认 draft，禁止未经 Promotion Gate 直接跃升） */
   app.post('/v1/radar/rulesets', async (request) => {
     assertAdminAuthorized(request, config.adminToken);
     const { v2Repo: vr } = requireV2Deps();
@@ -392,7 +392,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
   });
 
   /**
-   * [V2 规则集治理] Promotion Gate（晋级闸门）：
+   * [规则集治理] Promotion Gate（晋级闸门）：
    * 校验新增样本量门槛 + OOS 净可跟单期望/夏普/回撤相对线上基线与排行榜基准显著提升；
    * 全部达标才允许提交 pending_approval（落库 validation），否则归档 rejected（落库 archived）并输出逐项原因。
    */
@@ -437,7 +437,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
 
   /**
    * [兼容旧路由 - 已降级为对照基线入口] 同步 HL 官方排行榜到 radar.whales
-   * 锦鲤雷达 V2 主发现路径已全面切换为本地数据中心 POST /v1/radar/rescore。
+   * 锦鲤雷达 主发现路径已全面切换为本地数据中心 POST /v1/radar/rescore。
    */
   app.post('/v1/whales/sync-leaderboard', async (request) => {
     const body = parseWithSchema(SyncLeaderboardBodySchema, request.body ?? {});
@@ -532,57 +532,33 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
     };
   });
 
-  /** 刷新库内锦鲤指标（V2 优先基于本地数据中心重算，传 legacyRest=true 时保留旧 REST 刷新兼容路径） */
+  /** 刷新库内锦鲤指标（基于本地数据中心重算） */
   app.post('/v1/whales/refresh-metrics', async (request) => {
     const body = parseWithSchema(
       z
         .object({
           limit: z.coerce.number().int().min(1).max(500).default(100),
-          legacyRest: z.boolean().default(false),
         })
-        .default({ limit: 100, legacyRest: false }),
+        .default({ limit: 100 }),
       request.body ?? {},
     );
-    if (!body.legacyRest && v2Repo && chSource) {
-      const output = await runRadarRescore(
-        { chSource, v2Repo, legacyRepo: repo },
-        {
-          network: config.dataCenterNetwork,
-          limit: body.limit,
-          projectToWhales: true,
-        },
-      );
-      const summary = await repo.getActivitySummary();
-      return {
-        mode: 'radar_data_center',
-        rulesetVersion: output.summary.rulesetVersion,
-        totalChecked: output.summary.evaluatedCount,
-        updatedCount: output.projectedQualifiedCount + output.updatedExistingRejectedCount,
-        qualifiedTierCounts: output.summary.qualifiedTierCounts,
-        antiCheatStatusCounts: output.summary.antiCheatStatusCounts,
-        activeCount: summary.activeCount,
-        inactiveCount: summary.inactiveCount,
-        refreshedAt: new Date().toISOString(),
-      };
-    }
-
-    const rows = await repo.listWhaleAccountValues(body.limit);
-    const accountValueByAddr = new Map<string, number>();
-    for (const r of rows) {
-      if (r.accountValue > 0) accountValueByAddr.set(r.address, r.accountValue);
-    }
-    const profiles = await fetchWhaleTradingProfiles({
-      addresses: rows.map((r) => r.address),
-      accountValueByAddr,
-      network: config.leaderboardNetwork,
-      concurrency: 2,
-      minGapMs: 350,
-    });
-    const profileRes = await repo.updateWhaleTradingProfiles(profiles);
+    const { v2Repo: vr, chSource: ch } = requireV2Deps();
+    const output = await runRadarRescore(
+      { chSource: ch, v2Repo: vr, whaleRepo: repo },
+      {
+        network: config.dataCenterNetwork,
+        limit: body.limit,
+        projectToWhales: true,
+      },
+    );
     const summary = await repo.getActivitySummary();
     return {
-      totalChecked: rows.length,
-      updatedCount: profileRes.updatedCount,
+      mode: 'radar_data_center',
+      rulesetVersion: output.summary.rulesetVersion,
+      totalChecked: output.summary.evaluatedCount,
+      updatedCount: output.projectedQualifiedCount + output.updatedExistingRejectedCount,
+      qualifiedTierCounts: output.summary.qualifiedTierCounts,
+      antiCheatStatusCounts: output.summary.antiCheatStatusCounts,
       activeCount: summary.activeCount,
       inactiveCount: summary.inactiveCount,
       refreshedAt: new Date().toISOString(),

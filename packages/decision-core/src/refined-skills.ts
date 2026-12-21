@@ -11,8 +11,8 @@ import {
 } from './skills.js';
 
 /** 10 路赛马终版融合决策助手版本号（与 PG decision.prompt_skills.version 对齐） */
-export const REFINED_BASE_SKILL_VERSION = '0.0.2-portfolio';
-export const REFINED_SKILL_VERSION = '0.0.2-refined';
+export const REFINED_BASE_SKILL_VERSION = 'portfolio';
+export const REFINED_SKILL_VERSION = 'refined';
 export const REFINED_ASSEMBLER_VERSION = REFINED_BASE_SKILL_VERSION;
 export const REFINED_QUESTIONS_VERSION = REFINED_BASE_SKILL_VERSION;
 
@@ -50,7 +50,7 @@ export const REFINED_CLEAR_PRIOR_EN = [
 ].join('\n');
 
 /**
- * 10 路赛马跨流派高共识终版融合 Skill 模板库（0.0.2-portfolio，共 8 套严格正交互斥 Skill）：
+ * 10 路赛马跨流派高共识终版融合 Skill 模板库（portfolio，共 8 套严格正交互斥 Skill）：
  * - 全部 DSL 仅引用 ALLOWED_TRIGGER_DSL_FIELDS 零前视白名单字段；
  * - 全部文案 100% 匿名化（通过 PG 371-Ticker 动态安检门，不含 RiskPreference，三档共享 promptHash）；
  * - 严格划分 4 个无冲突决策通道：RED_TRAP_VETO / AMBER_STEPDOWN / GREEN_CLEAR_TRUST (1.00x) / BOOST_ELIGIBLE_WAVE (1.25x)。
@@ -85,8 +85,8 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         {
           all: [
             { field: 'behavior.chaseExtensionAtr1h', op: 'lte', value: -2.2 },
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
-            { field: 'marketV2.structure.breakoutState', op: 'neq', value: 'near_favorable_sr' },
+            { field: 'market.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
+            { field: 'market.structure.breakoutState', op: 'neq', value: 'near_favorable_sr' },
           ],
         },
       ],
@@ -113,19 +113,19 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
     maxTokens: 115,
     triggerDsl: {
       all: [
-        { field: 'intelV2.mediaCoverageMode', op: 'neq', value: 'unavailable' },
+        { field: 'intel.mediaCoverageMode', op: 'neq', value: 'unavailable' },
         {
           any: [
             {
               all: [
                 {
                   any: [
-                    { field: 'intelV2.macroRiskLevel6h', op: 'gte', value: 3 },
-                    { field: 'intelV2.assetOrSectorShock6h', op: 'gte', value: 3 },
+                    { field: 'intel.macroRiskLevel6h', op: 'gte', value: 3 },
+                    { field: 'intel.assetOrSectorShock6h', op: 'gte', value: 3 },
                   ],
                 },
                 {
-                  field: 'intelV2.eventDirectionalBias',
+                  field: 'intel.eventDirectionalBias',
                   op: 'in',
                   value: ['headwind', 'two_way_shock'],
                 },
@@ -135,14 +135,14 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
               all: [
                 { field: 'signal.side', op: 'eq', value: 'buy' },
                 {
-                  field: 'intelV2.dominantEventCategory6h',
+                  field: 'intel.dominantEventCategory6h',
                   op: 'in',
                   value: ['exchange_or_protocol_hack', 'stablecoin_depeg'],
                 },
                 {
                   any: [
-                    { field: 'intelV2.macroRiskLevel6h', op: 'gte', value: 3 },
-                    { field: 'intelV2.assetOrSectorShock6h', op: 'gte', value: 3 },
+                    { field: 'intel.macroRiskLevel6h', op: 'gte', value: 3 },
+                    { field: 'intel.assetOrSectorShock6h', op: 'gte', value: 3 },
                   ],
                 },
               ],
@@ -175,18 +175,18 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
       any: [
         {
           all: [
-            { field: 'marketV2.tf1h.adx14', op: 'lt', value: 18 },
-            { field: 'marketV2.tf4h.adx14', op: 'lt', value: 18 },
+            { field: 'market.tf1h.adx14', op: 'lt', value: 18 },
+            { field: 'market.tf4h.adx14', op: 'lt', value: 18 },
           ],
         },
         {
           all: [
-            { field: 'marketV2.tf4h.adx14', op: 'lt', value: 18 },
+            { field: 'market.tf4h.adx14', op: 'lt', value: 18 },
             {
               any: [
-                { field: 'marketV2.volatility.volRegime', op: 'neq', value: 'squeeze' },
+                { field: 'market.volatility.volRegime', op: 'neq', value: 'squeeze' },
                 {
-                  field: 'marketV2.structure.breakoutState',
+                  field: 'market.structure.breakoutState',
                   op: 'neq',
                   value: 'fresh_breakout_with_signal',
                 },
@@ -196,9 +196,9 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         },
         {
           all: [
-            { field: 'marketV2.tf1h.adx14', op: 'lt', value: 18 },
+            { field: 'market.tf1h.adx14', op: 'lt', value: 18 },
             {
-              field: 'marketV2.mtfAlignment',
+              field: 'market.mtfAlignment',
               op: 'in',
               value: ['chop_divergent', 'counter_htf_trend'],
             },
@@ -206,8 +206,8 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         },
         {
           all: [
-            { field: 'koiV2.styleTagPit', op: 'eq', value: 'multi_asset_rotator' },
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'chop_divergent' },
+            { field: 'koi.styleTagPit', op: 'eq', value: 'multi_asset_rotator' },
+            { field: 'market.mtfAlignment', op: 'eq', value: 'chop_divergent' },
           ],
         },
       ],
@@ -234,13 +234,13 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
     maxTokens: 120,
     triggerDsl: {
       any: [
-        { field: 'koiV2.accountUnrealizedPnlRatio', op: 'lte', value: -0.15 },
+        { field: 'koi.accountUnrealizedPnlRatio', op: 'lte', value: -0.15 },
         {
           all: [
-            { field: 'koiV2.recentForm.streak', op: 'lte', value: -2 },
+            { field: 'koi.recentForm.streak', op: 'lte', value: -2 },
             { field: 'behavior.relSizeToMedian', op: 'gte', value: 1.8 },
             {
-              field: 'marketV2.mtfAlignment',
+              field: 'market.mtfAlignment',
               op: 'in',
               value: ['chop_divergent', 'counter_htf_trend'],
             },
@@ -248,28 +248,28 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         },
         {
           all: [
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
+            { field: 'market.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
             {
               any: [
                 { field: 'behavior.chaseExtensionAtr1h', op: 'eq', value: null },
                 { field: 'behavior.chaseExtensionAtr1h', op: 'gt', value: -3.5 },
                 { field: 'behavior.intentType', op: 'neq', value: 'initial_open' },
-                { field: 'marketV2.structure.breakoutState', op: 'neq', value: 'near_favorable_sr' },
+                { field: 'market.structure.breakoutState', op: 'neq', value: 'near_favorable_sr' },
               ],
             },
             {
               any: [
                 {
                   all: [
-                    { field: 'koiV2.byDirection.rtCount', op: 'gte', value: 3 },
-                    { field: 'koiV2.byDirection.netProfitFactor', op: 'lt', value: 0.85 },
+                    { field: 'koi.byDirection.rtCount', op: 'gte', value: 3 },
+                    { field: 'koi.byDirection.netProfitFactor', op: 'lt', value: 0.85 },
                   ],
                 },
-                { field: 'koiV2.recentForm.streak', op: 'lte', value: -3 },
+                { field: 'koi.recentForm.streak', op: 'lte', value: -3 },
                 {
                   all: [
-                    { field: 'koiV2.overall.rtCount', op: 'gte', value: 6 },
-                    { field: 'koiV2.overall.netProfitFactor', op: 'lt', value: 0.75 },
+                    { field: 'koi.overall.rtCount', op: 'gte', value: 6 },
+                    { field: 'koi.overall.netProfitFactor', op: 'lt', value: 0.75 },
                   ],
                 },
               ],
@@ -278,10 +278,10 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         },
         {
           all: [
-            { field: 'koiV2.overall.rtCount', op: 'gte', value: 10 },
-            { field: 'koiV2.overall.netProfitFactor', op: 'lt', value: 0.75 },
+            { field: 'koi.overall.rtCount', op: 'gte', value: 10 },
+            { field: 'koi.overall.netProfitFactor', op: 'lt', value: 0.75 },
             {
-              field: 'marketV2.mtfAlignment',
+              field: 'market.mtfAlignment',
               op: 'in',
               value: ['chop_divergent', 'counter_htf_trend'],
             },
@@ -316,13 +316,13 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
           all: [
             { field: 'signal.side', op: 'eq', value: 'buy' },
             {
-              field: 'intelV2.fearGreedBucket.classification',
+              field: 'intel.fearGreedBucket.classification',
               op: 'in',
               value: ['fear', 'extreme_fear'],
             },
-            { field: 'marketV2.funding.hourlyRate', op: 'gt', value: 0 },
+            { field: 'market.funding.hourlyRate', op: 'gt', value: 0 },
             {
-              field: 'marketV2.mtfAlignment',
+              field: 'market.mtfAlignment',
               op: 'in',
               value: ['counter_htf_trend', 'chop_divergent'],
             },
@@ -333,13 +333,13 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
           all: [
             { field: 'signal.side', op: 'eq', value: 'sell' },
             {
-              field: 'intelV2.fearGreedBucket.classification',
+              field: 'intel.fearGreedBucket.classification',
               op: 'in',
               value: ['greed', 'extreme_greed'],
             },
-            { field: 'marketV2.funding.hourlyRate', op: 'lt', value: 0 },
+            { field: 'market.funding.hourlyRate', op: 'lt', value: 0 },
             {
-              field: 'marketV2.mtfAlignment',
+              field: 'market.mtfAlignment',
               op: 'in',
               value: ['counter_htf_trend', 'chop_divergent'],
             },
@@ -348,12 +348,12 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         // 同向资金费极端拥挤叠加追高或非顺势
         {
           all: [
-            { field: 'marketV2.funding.crowdingSide', op: 'eq', value: 'crowded_with_signal' },
+            { field: 'market.funding.crowdingSide', op: 'eq', value: 'crowded_with_signal' },
             {
               any: [
                 { field: 'behavior.chaseExtensionAtr1h', op: 'gte', value: 1.5 },
                 {
-                  field: 'marketV2.mtfAlignment',
+                  field: 'market.mtfAlignment',
                   op: 'in',
                   value: ['counter_htf_trend', 'chop_divergent'],
                 },
@@ -377,11 +377,11 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
           all: [
             { field: 'behavior.intentType', op: 'neq', value: 'winning_pyramid_add' },
             { field: 'behavior.chaseExtensionAtr1h', op: 'gte', value: 2.2 },
-            { field: 'marketV2.tf4h.adx14', op: 'lt', value: 30 },
+            { field: 'market.tf4h.adx14', op: 'lt', value: 30 },
             {
               any: [
-                { field: 'marketV2.structure.breakoutState', op: 'eq', value: 'into_adverse_sr' },
-                { field: 'marketV2.volatility.volRegime', op: 'eq', value: 'shock' },
+                { field: 'market.structure.breakoutState', op: 'eq', value: 'into_adverse_sr' },
+                { field: 'market.volatility.volRegime', op: 'eq', value: 'shock' },
               ],
             },
           ],
@@ -435,10 +435,10 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         },
         {
           all: [
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
+            { field: 'market.mtfAlignment', op: 'eq', value: 'counter_htf_trend' },
             { field: 'behavior.intentType', op: 'eq', value: 'initial_open' },
             { field: 'behavior.chaseExtensionAtr1h', op: 'lte', value: -3.5 },
-            { field: 'marketV2.structure.breakoutState', op: 'eq', value: 'near_favorable_sr' },
+            { field: 'market.structure.breakoutState', op: 'eq', value: 'near_favorable_sr' },
           ],
         },
       ],
@@ -469,11 +469,11 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
     triggerDsl: {
       all: [
         {
-          field: 'marketV2.mtfAlignment',
+          field: 'market.mtfAlignment',
           op: 'in',
           value: ['strong_aligned', 'pullback_in_htf_trend'],
         },
-        { field: 'marketV2.tf4h.adx14', op: 'gte', value: 18 },
+        { field: 'market.tf4h.adx14', op: 'gte', value: 18 },
         {
           field: 'behavior.intentType',
           op: 'in',
@@ -517,22 +517,22 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         { field: 'portfolio.sameDirectionExposurePct', op: 'lt', value: 0.3 },
         { field: 'signal.assetClass', op: 'neq', value: 'HIP-3' },
         {
-          field: 'marketV2.mtfAlignment',
+          field: 'market.mtfAlignment',
           op: 'in',
           value: ['strong_aligned', 'pullback_in_htf_trend'],
         },
-        { field: 'marketV2.tf1h.adx14', op: 'gte', value: 22 },
-        { field: 'marketV2.tf4h.adx14', op: 'gte', value: 22 },
-        { field: 'marketV2.volatility.volRegime', op: 'neq', value: 'shock' },
+        { field: 'market.tf1h.adx14', op: 'gte', value: 22 },
+        { field: 'market.tf4h.adx14', op: 'gte', value: 22 },
+        { field: 'market.volatility.volRegime', op: 'neq', value: 'shock' },
         {
           any: [
-            { field: 'marketV2.mtfAlignment', op: 'eq', value: 'pullback_in_htf_trend' },
+            { field: 'market.mtfAlignment', op: 'eq', value: 'pullback_in_htf_trend' },
             {
-              field: 'marketV2.structure.breakoutState',
+              field: 'market.structure.breakoutState',
               op: 'in',
               value: ['fresh_breakout_with_signal', 'near_favorable_sr'],
             },
-            { field: 'marketV2.tf1h.adx14', op: 'gte', value: 35 },
+            { field: 'market.tf1h.adx14', op: 'gte', value: 35 },
           ],
         },
         { field: 'behavior.intentType', op: 'in', value: ['initial_open', 'flip_entry'] },
@@ -540,29 +540,29 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
         { field: 'behavior.chaseExtensionAtr1h', op: 'lte', value: 1.8 },
         {
           any: [
-            { field: 'marketV2.funding.crowdingSide', op: 'eq', value: null },
-            { field: 'marketV2.funding.crowdingSide', op: 'neq', value: 'crowded_with_signal' },
+            { field: 'market.funding.crowdingSide', op: 'eq', value: null },
+            { field: 'market.funding.crowdingSide', op: 'neq', value: 'crowded_with_signal' },
           ],
         },
         {
           any: [
-            { field: 'intelV2.mediaCoverageMode', op: 'eq', value: 'unavailable' },
+            { field: 'intel.mediaCoverageMode', op: 'eq', value: 'unavailable' },
             {
               all: [
-                { field: 'intelV2.macroRiskLevel6h', op: 'lt', value: 3 },
-                { field: 'intelV2.assetOrSectorShock6h', op: 'lt', value: 3 },
-                { field: 'intelV2.eventDirectionalBias', op: 'neq', value: 'headwind' },
+                { field: 'intel.macroRiskLevel6h', op: 'lt', value: 3 },
+                { field: 'intel.assetOrSectorShock6h', op: 'lt', value: 3 },
+                { field: 'intel.eventDirectionalBias', op: 'neq', value: 'headwind' },
               ],
             },
           ],
         },
-        { field: 'koiV2.overall.rtCount', op: 'gte', value: 4 },
-        { field: 'koiV2.overall.netProfitFactor', op: 'gte', value: 1.5 },
-        { field: 'koiV2.recentForm.streak', op: 'gte', value: 0 },
+        { field: 'koi.overall.rtCount', op: 'gte', value: 4 },
+        { field: 'koi.overall.netProfitFactor', op: 'gte', value: 1.5 },
+        { field: 'koi.recentForm.streak', op: 'gte', value: 0 },
         {
           any: [
-            { field: 'koiV2.recentForm.drawdownFromPeak30dPct', op: 'eq', value: null },
-            { field: 'koiV2.recentForm.drawdownFromPeak30dPct', op: 'gt', value: -0.1 },
+            { field: 'koi.recentForm.drawdownFromPeak30dPct', op: 'eq', value: null },
+            { field: 'koi.recentForm.drawdownFromPeak30dPct', op: 'gt', value: -0.1 },
           ],
         },
       ],
@@ -578,7 +578,7 @@ export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
 ];
 
 /**
- * 终版融合精炼 5 题正反锚点 Rubric（0.0.2-portfolio）：
+ * 终版融合精炼 5 题正反锚点 Rubric（portfolio）：
  * - 100% 兼容 parseSkillModelAnswers 与 combineSkillDecision 冻结权重（0.45/0.35/0.20、0.60/0.40）；
  * - 内置「无罪推定 1.00x + 精准截毒 + 1.25x 防误溢」清晰正反校准锚点，不含 RiskPreference（三档共享 promptHash）。
  */
@@ -645,7 +645,7 @@ export const REFINED_BASE_DECISION_QUESTIONS: Decisions.CreateDecisionRequest['q
 };
 
 /**
- * 0.0.2-refined 外科手术精修 Skill 模板库（共 8 套正交互斥 Skill）：
+ * refined 外科手术精修 Skill 模板库（共 8 套正交互斥 Skill）：
  * - 完整保留 Sealed Holdout 20d 5/5 验真赚取正向 Alpha (+$769.02) 的五大风控与顺势核心 Skill；
  * - 精准根治 chop-whipsaw-filter 将滞后 56h 的 4h ADX < 18 凌驾于 strong_aligned 之上的深 V 错杀条款；
  * - 联动扩展 trend-resonance 允许 strong_aligned + 1h ADX >= 18 享受早期顺势主浪护航。
@@ -662,13 +662,13 @@ export const REFINED_DECISION_SKILLS: readonly SkillDefinition[] = REFINED_BASE_
             // 分支 1：双周期死鱼震荡（仅保留挤压突破豁免）
             {
               all: [
-                { field: 'marketV2.tf1h.adx14', op: 'lt', value: 18 },
-                { field: 'marketV2.tf4h.adx14', op: 'lt', value: 18 },
+                { field: 'market.tf1h.adx14', op: 'lt', value: 18 },
+                { field: 'market.tf4h.adx14', op: 'lt', value: 18 },
                 {
                   any: [
-                    { field: 'marketV2.volatility.volRegime', op: 'neq', value: 'squeeze' },
+                    { field: 'market.volatility.volRegime', op: 'neq', value: 'squeeze' },
                     {
-                      field: 'marketV2.structure.breakoutState',
+                      field: 'market.structure.breakoutState',
                       op: 'neq',
                       value: 'fresh_breakout_with_signal',
                     },
@@ -679,21 +679,21 @@ export const REFINED_DECISION_SKILLS: readonly SkillDefinition[] = REFINED_BASE_
             // 分支 2：弱 4h 叠加逆势/震荡分歧且 1h 尚未强势爆发
             {
               all: [
-                { field: 'marketV2.tf4h.adx14', op: 'lt', value: 18 },
+                { field: 'market.tf4h.adx14', op: 'lt', value: 18 },
                 {
-                  field: 'marketV2.mtfAlignment',
+                  field: 'market.mtfAlignment',
                   op: 'in',
                   value: ['counter_htf_trend', 'chop_divergent'],
                 },
-                { field: 'marketV2.tf1h.adx14', op: 'lt', value: 22 },
+                { field: 'market.tf1h.adx14', op: 'lt', value: 22 },
               ],
             },
             // 分支 3：弱 1h 叠加逆势/震荡分歧
             {
               all: [
-                { field: 'marketV2.tf1h.adx14', op: 'lt', value: 18 },
+                { field: 'market.tf1h.adx14', op: 'lt', value: 18 },
                 {
-                  field: 'marketV2.mtfAlignment',
+                  field: 'market.mtfAlignment',
                   op: 'in',
                   value: ['chop_divergent', 'counter_htf_trend'],
                 },
@@ -702,8 +702,8 @@ export const REFINED_DECISION_SKILLS: readonly SkillDefinition[] = REFINED_BASE_
             // 分支 4：多币轮动号在分歧震荡中频繁换手
             {
               all: [
-                { field: 'koiV2.styleTagPit', op: 'eq', value: 'multi_asset_rotator' },
-                { field: 'marketV2.mtfAlignment', op: 'eq', value: 'chop_divergent' },
+                { field: 'koi.styleTagPit', op: 'eq', value: 'multi_asset_rotator' },
+                { field: 'market.mtfAlignment', op: 'eq', value: 'chop_divergent' },
               ],
             },
           ],
@@ -725,17 +725,17 @@ export const REFINED_DECISION_SKILLS: readonly SkillDefinition[] = REFINED_BASE_
         triggerDsl: {
           all: [
             {
-              field: 'marketV2.mtfAlignment',
+              field: 'market.mtfAlignment',
               op: 'in',
               value: ['strong_aligned', 'pullback_in_htf_trend'],
             },
             {
               any: [
-                { field: 'marketV2.tf4h.adx14', op: 'gte', value: 18 },
+                { field: 'market.tf4h.adx14', op: 'gte', value: 18 },
                 {
                   all: [
-                    { field: 'marketV2.mtfAlignment', op: 'eq', value: 'strong_aligned' },
-                    { field: 'marketV2.tf1h.adx14', op: 'gte', value: 18 },
+                    { field: 'market.mtfAlignment', op: 'eq', value: 'strong_aligned' },
+                    { field: 'market.tf1h.adx14', op: 'gte', value: 18 },
                   ],
                 },
               ],
@@ -769,7 +769,7 @@ export const REFINED_DECISION_SKILLS: readonly SkillDefinition[] = REFINED_BASE_
   },
 );
 
-/** 0.0.2-refined 精修 5 题 Rubric（与放行早期强顺势启动浪语义 100% 自洽，保持冻结权重不变） */
+/** refined 精修 5 题 Rubric（与放行早期强顺势启动浪语义 100% 自洽，保持冻结权重不变） */
 export const REFINED_DECISION_QUESTIONS: Decisions.CreateDecisionRequest['questions'] = {
   ...REFINED_BASE_DECISION_QUESTIONS,
   follow_edge: {
@@ -804,7 +804,7 @@ function isSkillMatchResult(
 
 /** 零前视有效风格推导（沿用 PIT styleTagPit，并对低频长波段成长期补全） */
 function resolveEffectiveStyleLabel(features: SkillDecisionFeatures): string {
-  const { styleTagPit, overall } = features.koiV2;
+  const { styleTagPit, overall } = features.koi;
   if (styleTagPit === 'trend_swing' || styleTagPit === 'breakout_momentum') {
     return 'TREND_SWING(ride_waves_pullbacks)';
   }
@@ -827,7 +827,7 @@ function resolveEffectiveStyleLabel(features: SkillDecisionFeatures): string {
   return 'SWING_GENERAL';
 }
 
-function classifyIntentV3(features: SkillDecisionFeatures, isCleanTrust: boolean): string {
+function classifyIntent(features: SkillDecisionFeatures, isCleanTrust: boolean): string {
   const { intentType, unrealizedPnlAtSignalPct } = features.behavior;
   if (intentType === 'winning_pyramid_add') return 'WINNING_PYRAMID_ADD';
   if (intentType === 'losing_martingale_add') {
@@ -842,7 +842,7 @@ function classifyIntentV3(features: SkillDecisionFeatures, isCleanTrust: boolean
   return 'SCALE_ADD';
 }
 
-function classifyExtensionV3(chase: number | null): string {
+function classifyExtension(chase: number | null): string {
   if (chase === null || !Number.isFinite(chase)) return 'NA';
   if (chase <= -3.5) return 'EXTREME_DIP(<=-3.5ATR)';
   if (chase <= -1.8) return 'DEEP_COUNTER(-3.5..-1.8ATR)';
@@ -852,7 +852,7 @@ function classifyExtensionV3(chase: number | null): string {
   return 'OVEREXTENDED(>=+2.2ATR)';
 }
 
-function bucketAdxPairV3(adx1h: number | null, adx4h: number | null): string {
+function bucketAdxPair(adx1h: number | null, adx4h: number | null): string {
   if (adx1h === null || adx4h === null) return 'NA';
   if (adx1h < 18 && adx4h < 18) return 'DUAL_WEAK<18';
   if (adx4h < 18) return 'WEAK_4H<18';
@@ -862,18 +862,18 @@ function bucketAdxPairV3(adx1h: number | null, adx4h: number | null): string {
 }
 
 /** 多空对称条件支撑阻力 + 多周期结构投影（彻底平反强趋势宽带突破、揭露逆势破位飞刀） */
-function classifyStructureV3(
+function classifyStructure(
   features: SkillDecisionFeatures,
   isCleanTrust: boolean,
   isCapitulationProbe: boolean,
 ): { mtf: string; condSr: string; rs: string } {
-  const { marketV2, signal, behavior } = features;
-  const a1 = marketV2.tf1h?.adx14 ?? null;
-  const a4 = marketV2.tf4h?.adx14 ?? null;
-  const mtfRaw = marketV2.mtfAlignment;
-  const brk = marketV2.structure.breakoutState;
-  const vol = marketV2.volatility.volRegime;
-  const bbRank = marketV2.volatility.bbWidthPctRank7d;
+  const { market, signal, behavior } = features;
+  const a1 = market.tf1h?.adx14 ?? null;
+  const a4 = market.tf4h?.adx14 ?? null;
+  const mtfRaw = market.mtfAlignment;
+  const brk = market.structure.breakoutState;
+  const vol = market.volatility.volRegime;
+  const bbRank = market.volatility.bbWidthPctRank7d;
 
   let mtf: string;
   if (isCapitulationProbe) {
@@ -933,7 +933,7 @@ function classifyStructureV3(
 
   // 信号方向对齐相对强弱（多单跑赢基准=LEADER，空单跑输基准=LEADER，100% 多空对称）
   let rs = 'NA';
-  const rel = marketV2.relativeStrengthVsBtc;
+  const rel = market.relativeStrengthVsBtc;
   if (rel) {
     if (rel.isBenchmark) {
       rs = 'BENCHMARK';
@@ -949,12 +949,12 @@ function classifyStructureV3(
   return { mtf, condSr, rs };
 }
 
-function classifyTraderEdgeV3(
+function classifyTraderEdge(
   features: SkillDecisionFeatures,
   isCleanTrust: boolean,
   isCapitulationProbe: boolean,
 ): string {
-  const { overall, byDirection, recentForm, accountUnrealizedPnlRatio } = features.koiV2;
+  const { overall, byDirection, recentForm, accountUnrealizedPnlRatio } = features.koi;
   const { relSizeToMedian } = features.behavior;
 
   if (accountUnrealizedPnlRatio !== null && accountUnrealizedPnlRatio <= -0.15) {
@@ -982,8 +982,8 @@ function classifyTraderEdgeV3(
   }
 
   const alignedMtf =
-    features.marketV2.mtfAlignment === 'strong_aligned' ||
-    features.marketV2.mtfAlignment === 'pullback_in_htf_trend';
+    features.market.mtfAlignment === 'strong_aligned' ||
+    features.market.mtfAlignment === 'pullback_in_htf_trend';
   if (!alignedMtf && recentForm.streak <= -2 && (relSizeToMedian ?? 0) >= 1.8) {
     return 'TILT_OVERSIZED';
   }
@@ -995,14 +995,14 @@ function classifyTraderEdgeV3(
 }
 
 /** 牛熊 100% 对称宏观情绪 + 真实资金费 Carry + 匿名突发冲击编码 */
-function classifyMacroCarryV3(features: SkillDecisionFeatures): {
+function classifyMacroCarry(features: SkillDecisionFeatures): {
   macroFlow: string;
   carry: string;
   crowd: string;
   shock: string;
 } {
-  const { signal, marketV2, intelV2 } = features;
-  const fgCls = intelV2.fearGreedBucket?.classification ?? null;
+  const { signal, market, intel } = features;
+  const fgCls = intel.fearGreedBucket?.classification ?? null;
   let macroFlow = 'NEUTRAL';
   if (fgCls) {
     if (signal.side === 'buy') {
@@ -1016,7 +1016,7 @@ function classifyMacroCarryV3(features: SkillDecisionFeatures): {
     }
   }
 
-  const rate = marketV2.funding?.hourlyRate ?? null;
+  const rate = market.funding?.hourlyRate ?? null;
   let carry = 'FLAT_CARRY';
   if (rate !== null && Number.isFinite(rate)) {
     const signedCarry = signal.side === 'buy' ? -rate : rate; // >0 收息, <0 付费
@@ -1025,11 +1025,11 @@ function classifyMacroCarryV3(features: SkillDecisionFeatures): {
   }
 
   const aligned =
-    marketV2.mtfAlignment === 'strong_aligned' ||
-    marketV2.mtfAlignment === 'pullback_in_htf_trend';
+    market.mtfAlignment === 'strong_aligned' ||
+    market.mtfAlignment === 'pullback_in_htf_trend';
   let crowd = 'NEUTRAL';
   if (
-    marketV2.funding?.crowdingSide === 'crowded_with_signal' ||
+    market.funding?.crowdingSide === 'crowded_with_signal' ||
     (carry === 'PAYING_CARRY' &&
       (macroFlow === 'COUNTER' || macroFlow === 'COUNTER_EXTREME') &&
       !aligned)
@@ -1041,20 +1041,20 @@ function classifyMacroCarryV3(features: SkillDecisionFeatures): {
     crowd = 'UNCROWDED_TAILWIND';
   }
 
-  const mLv = intelV2.macroRiskLevel6h ?? 0;
-  const sLv = intelV2.assetOrSectorShock6h ?? 0;
+  const mLv = intel.macroRiskLevel6h ?? 0;
+  const sLv = intel.assetOrSectorShock6h ?? 0;
   const shock =
-    intelV2.mediaCoverageMode !== 'unavailable' &&
+    intel.mediaCoverageMode !== 'unavailable' &&
     (mLv >= 3 || sLv >= 3) &&
-    (intelV2.eventDirectionalBias === 'headwind' ||
-      intelV2.eventDirectionalBias === 'two_way_shock')
-      ? `ADVERSE_SHOCK(${intelV2.eventDirectionalBias.toUpperCase()})`
+    (intel.eventDirectionalBias === 'headwind' ||
+      intel.eventDirectionalBias === 'two_way_shock')
+      ? `ADVERSE_SHOCK(${intel.eventDirectionalBias.toUpperCase()})`
       : 'BENIGN';
 
   return { macroFlow, carry, crowd, shock };
 }
 
-function classifyPortfolioV3(features: SkillDecisionFeatures): { budget: string; dayState: string } {
+function classifyPortfolio(features: SkillDecisionFeatures): { budget: string; dayState: string } {
   const {
     sameAssetExistingExposurePct,
     sameDirectionExposurePct,
@@ -1080,7 +1080,7 @@ function classifyPortfolioV3(features: SkillDecisionFeatures): { budget: string;
 }
 
 /**
- * 10 路赛马终版融合高信噪比 Prompt Assembler（0.0.2-portfolio）：
+ * 10 路赛马终版融合高信噪比 Prompt Assembler（portfolio）：
  * - 精炼 Prompt（~550–780 tokens），最多命中 2 个互斥核心 Skill，彻底根治概念分裂；
  * - 100% 多空对称、方向归一化、条件支撑阻力、零前视风格聚焦、牛熊对称 Carry；
  * - 不注入 RiskPreference（三档共享同一 promptHash），强制通过 371-Ticker 动态匿名化安检门。
@@ -1129,10 +1129,10 @@ export function assembleRefinedDecisionPrompt(
   const isCleanTrust = !hasRedTrap && !hasAmberStepdown;
   const isCapitulationProbe =
     hasAmberStepdown &&
-    features.marketV2.mtfAlignment === 'counter_htf_trend' &&
+    features.market.mtfAlignment === 'counter_htf_trend' &&
     features.behavior.intentType === 'initial_open' &&
     (features.behavior.chaseExtensionAtr1h ?? 0) <= -3.5 &&
-    features.marketV2.structure.breakoutState === 'near_favorable_sr';
+    features.market.structure.breakoutState === 'near_favorable_sr';
 
   const gateLine = hasRedTrap
     ? `[GATE] RED_TRAP_VETO (${matchedSkillIds.join(', ')}) -> DEFAULT SKIP 0%`
@@ -1142,17 +1142,17 @@ export function assembleRefinedDecisionPrompt(
         ? `[GATE] BOOST_ELIGIBLE_WAVE (${matchedSkillIds.join(', ')}) -> AUTHORIZED 125% FRESH DUAL-ADX SWEET-SPOT`
         : `[GATE] GREEN_CLEAR_TRUST (${matchedSkillIds.join(', ') || 'clear-prior'}) -> DEFAULT 100% LOCK (rr Level 2, no accidental 125%)`;
 
-  const intentStr = classifyIntentV3(features, isCleanTrust);
-  const extStr = classifyExtensionV3(features.behavior.chaseExtensionAtr1h);
-  const struct = classifyStructureV3(features, isCleanTrust, isCapitulationProbe);
-  const adxPair = bucketAdxPairV3(
-    features.marketV2.tf1h?.adx14 ?? null,
-    features.marketV2.tf4h?.adx14 ?? null,
+  const intentStr = classifyIntent(features, isCleanTrust);
+  const extStr = classifyExtension(features.behavior.chaseExtensionAtr1h);
+  const struct = classifyStructure(features, isCleanTrust, isCapitulationProbe);
+  const adxPair = bucketAdxPair(
+    features.market.tf1h?.adx14 ?? null,
+    features.market.tf4h?.adx14 ?? null,
   );
   const styleStr = resolveEffectiveStyleLabel(features);
-  const traderEdge = classifyTraderEdgeV3(features, isCleanTrust, isCapitulationProbe);
-  const macro = classifyMacroCarryV3(features);
-  const port = classifyPortfolioV3(features);
+  const traderEdge = classifyTraderEdge(features, isCleanTrust, isCapitulationProbe);
+  const macro = classifyMacroCarry(features);
+  const port = classifyPortfolio(features);
 
   // 形态自适应正交压缩：
   // - RED_TRAP_VETO 聚焦核心毒源轴（去除正交无关的细碎尾数组合，仅保留反例豁免所需判别信息如 SQUEEZE_FRESH_BREAKOUT），

@@ -52,7 +52,7 @@ import {
 
 const BASE_MS = Date.UTC(2026, 9, 15, 10, 12, 0); // 10:12:00 UTC
 
-describe('双语 rule-v1 匿名事件分类器', () => {
+describe('双语规则匿名事件分类器', () => {
   it('覆盖全部 8 类 event_category 且输出合法的 impact_scope / severity / sentiment', () => {
     const cases: Array<{
       title: string;

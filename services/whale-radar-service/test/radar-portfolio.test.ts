@@ -218,7 +218,7 @@ function makeV3Input(overrides: Partial<KoiEvaluationInput> = {}): KoiEvaluation
   };
 }
 
-describe('锦鲤雷达 0.0.2-portfolio：五大正交融合精华与组合去重', () => {
+describe('锦鲤雷达 portfolio：五大正交融合精华与组合去重', () => {
   it('健康主流波段锦鲤通过全部 v3 护栏并输出完整 v3Diagnostics', () => {
     const res = evaluateKoiCandidate(makeV3Input());
     assert.equal(res.antiCheatStatus, 'passed', `不应拒绝: ${res.rejectReasons.join(',')}`);
@@ -596,6 +596,6 @@ describe('锦鲤雷达 0.0.2-portfolio：五大正交融合精华与组合去重
       ...cleanInput,
       ruleset: DEFAULT_KOI_RULESET_CONFIG,
     });
-    assert.equal(baselineCheck.rulesetVersion, '0.0.2-baseline');
+    assert.equal(baselineCheck.rulesetVersion, 'baseline');
   });
 });

@@ -15,9 +15,9 @@ import {
 } from './skills.js';
 import type { ModelStatus, RiskPreference, RuleVerdict, UserLimits } from './types.js';
 
-export const SKILL_QUESTIONS_SCHEMA_VERSION = '0.0.2-baseline';
+export const SKILL_QUESTIONS_SCHEMA_VERSION = 'baseline';
 
-/** V2 6 档离散仓位标签到执行倍数的映射（含 125% 高确信放大档） */
+/** 6 档离散仓位标签到执行倍数的映射（含 125% 高确信放大档） */
 export const SKILL_POSITION_TIER_TO_MULTIPLIER: Readonly<Record<string, number>> = {
   '0%': 0,
   '25%': 0.25,
@@ -36,7 +36,7 @@ export interface SkillRiskGateParams {
   convHigh: number;
 }
 
-/** 三档风险偏好确定性后处理门控（对齐 DECISION_BOT_V2_SKILLS_DESIGN 第 5.3 节） */
+/** 三档风险偏好确定性后处理门控（对齐 确定性合成器规范） */
 export const SKILL_RISK_GATE_PARAMS: Readonly<Record<RiskPreference, SkillRiskGateParams>> = {
   conservative: {
     minEdgeProb: 0.62,
@@ -229,7 +229,7 @@ function safeJsonStringify(value: unknown, fallback: string): string {
   }
 }
 
-/** 校验 V2 模型裁决是否包含全部 5 题完整可用输出 */
+/** 校验 模型裁决是否包含全部 5 题完整可用输出 */
 export function isSkillModelUsable(verdict: SkillModelVerdict): boolean {
   return (
     verdict.status === 'ok' &&
@@ -259,7 +259,7 @@ export function parseSkillModelAnswers(
   | 'riskScore1To5'
 > {
   if (!answers || typeof answers !== 'object') {
-    throw new Error('gemini-decision-2 V2 响应缺少 answers 字段');
+    throw new Error('gemini-decision-2 响应缺少 answers 字段');
   }
 
   type RawAns = {
@@ -275,26 +275,26 @@ export function parseSkillModelAnswers(
   const rawEdge = edgeAns?.type === 'noul' ? parseStrictFiniteNumber(edgeAns.noul) : null;
   const followEdgeProb = rawEdge !== null ? round(clamp(rawEdge, 0, 1), 6) : null;
   if (followEdgeProb === null) {
-    throw new Error('gemini-decision-2 V2 响应缺少有效的 follow_edge noul 概率');
+    throw new Error('gemini-decision-2 响应缺少有效的 follow_edge noul 概率');
   }
 
   const trapAns = get('trap_risk');
   const rawTrap = trapAns?.type === 'noul' ? parseStrictFiniteNumber(trapAns.noul) : null;
   const trapRiskProb = rawTrap !== null ? round(clamp(rawTrap, 0, 1), 6) : null;
   if (trapRiskProb === null) {
-    throw new Error('gemini-decision-2 V2 响应缺少有效的 trap_risk noul 概率');
+    throw new Error('gemini-decision-2 响应缺少有效的 trap_risk noul 概率');
   }
 
   const rrAns = get('expected_rr_bucket');
   const rawRr = rrAns?.type === 'score' ? parseStrictFiniteNumber(rrAns.score) : null;
   const expectedRrScore = rawRr !== null ? round(clamp(rawRr, 0, 4), 6) : null;
   if (expectedRrScore === null) {
-    throw new Error('gemini-decision-2 V2 响应缺少有效的 expected_rr_bucket score');
+    throw new Error('gemini-decision-2 响应缺少有效的 expected_rr_bucket score');
   }
 
   const tierAns = get('position_tier');
   if (tierAns?.type !== 'choice') {
-    throw new Error('gemini-decision-2 V2 响应缺少有效的 position_tier choice');
+    throw new Error('gemini-decision-2 响应缺少有效的 position_tier choice');
   }
   const positionTierChoice =
     typeof tierAns.choice === 'string' && tierAns.choice in SKILL_POSITION_TIER_TO_MULTIPLIER
@@ -324,7 +324,7 @@ export function parseSkillModelAnswers(
 
   if (positionExpectedMultiplier === null) {
     if (positionTierChoice === null) {
-      throw new Error('gemini-decision-2 V2 响应 position_tier 缺少有效 choice 或 probabilities');
+      throw new Error('gemini-decision-2 响应 position_tier 缺少有效 choice 或 probabilities');
     }
     const fallbackMult = SKILL_POSITION_TIER_TO_MULTIPLIER[positionTierChoice]!;
     positionTierProbabilities = { [positionTierChoice]: 1 };
@@ -335,7 +335,7 @@ export function parseSkillModelAnswers(
   const rawRisk = riskAns?.type === 'score' ? parseStrictFiniteNumber(riskAns.score) : null;
   const riskSeverityContinuous = rawRisk !== null ? round(clamp(rawRisk + 1, 1, 5), 4) : null;
   if (riskSeverityContinuous === null) {
-    throw new Error('gemini-decision-2 V2 响应缺少有效的 risk_severity score');
+    throw new Error('gemini-decision-2 响应缺少有效的 risk_severity score');
   }
 
   const riskScore1To5 = Math.max(1, Math.min(5, Math.round(riskSeverityContinuous)));
@@ -353,7 +353,7 @@ export function parseSkillModelAnswers(
 }
 
 /**
- * V2 统一硬风控否决（仅做用户限制与极端资金费否决，无软打分、无规则替代裁决）
+ * 统一硬风控否决（仅做用户限制与极端资金费否决，无软打分、无规则替代裁决）
  */
 export function evaluateSkillHardVeto(
   features: SkillDecisionFeatures,
@@ -370,7 +370,7 @@ export function evaluateSkillHardVeto(
   if (limits.whaleStatus === 'demoted' || limits.whaleStatus === 'eliminated') {
     vetoReasons.push(`锦鲤状态为 ${limits.whaleStatus}`);
   }
-  const funding = features.marketV2.funding;
+  const funding = features.market.funding;
   if (funding !== null && funding.absHourlyRate >= EXTREME_FUNDING_ABS) {
     vetoReasons.push(`资金费率达到极端水平 (${(funding.hourlyRate * 100).toFixed(4)}%)`);
   }
@@ -378,7 +378,7 @@ export function evaluateSkillHardVeto(
 }
 
 /**
- * V2 模型调用（实盘与回测共用）：
+ * 模型调用（实盘与回测共用）：
  * - 彻底无毫秒级延迟限制，仅保留 60s 防挂死兜底（MODEL_HANG_GUARD_MS）；
  * - 完整提取并保存 ChoiceAnswer.probabilities、ScoreAnswer.score、noul 及原始 rawResponse JSON；
  * - 无 key / 报错 / 解析失败 / 防挂死一律返回不可用，由 combineSkillDecision 保守 skip (0%)。
@@ -494,7 +494,7 @@ export async function evaluateWithSkillModel(
 }
 
 /**
- * V2 确定性合成器（对齐 DECISION_BOT_V2_SKILLS_DESIGN 第 5.3 节）：
+ * 确定性合成器（对齐 确定性合成器规范）：
  * - Step 1: 三档双门槛风险门控（follow_edge / trap_risk / risk_severity）
  * - Step 2: 连续概率期望融合 + 6 档清晰量化（0 / 0.25 / 0.5 / 0.75 / 1.0 / 1.25）
  * - Step 3: 1.25x 四重确定性安全护栏（conservative 恒封顶 1.0x、绝不突破用户上限、马丁/高严重度事件/高敞口/防守红牌禁放大）
@@ -622,9 +622,9 @@ export function combineSkillDecision(
       boostBlockedReasons.push('马丁浮亏加仓禁止 1.25x 放大');
     }
     if (
-      (features.intelV2.macroRiskLevel6h ?? 0) >= 3 ||
-      (features.intelV2.assetOrSectorShock6h ?? 0) >= 3 ||
-      features.intelV2.eventDirectionalBias === 'headwind'
+      (features.intel.macroRiskLevel6h ?? 0) >= 3 ||
+      (features.intel.assetOrSectorShock6h ?? 0) >= 3 ||
+      features.intel.eventDirectionalBias === 'headwind'
     ) {
       boostBlockedReasons.push('高严重度宏观/行业事件或逆风冲击禁止 1.25x 放大');
     }
@@ -636,7 +636,7 @@ export function combineSkillDecision(
     ) {
       boostBlockedReasons.push('组合高敞口或临近熔断禁止 1.25x 放大');
     }
-    if (features.marketV2.funding?.crowdingSide === 'crowded_with_signal') {
+    if (features.market.funding?.crowdingSide === 'crowded_with_signal') {
       boostBlockedReasons.push('同向资金费极端拥挤禁止 1.25x 放大');
     }
     if (features.signal.assetClass === 'HIP-3') {

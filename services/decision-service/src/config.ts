@@ -41,7 +41,7 @@ export interface DecisionConfig {
   chHotWindowEnabled?: boolean;
   /** V2 可选：是否在 /v1/evaluate 旧入口也启用 V2 内核（生产默认 true，单测默认兼容 V1） */
   enableSkillEngineOnDefaultEvaluate?: boolean;
-  /** 可选：实盘 live 决策时异步并行跑 Shadow 观察的候选 Skill 版本（例如 0.0.2-refined） */
+  /** 可选：实盘 live 决策时异步并行跑 Shadow 观察的候选 Skill 版本（例如 refined） */
   shadowCandidateVersion?: string | null;
 }
 

@@ -501,7 +501,7 @@ async function verifyMigrations(config: MigrationConfig): Promise<void> {
     'raw_answers_json',
     'error_message',
     'matched_skill_ids',
-    'features_v2_json',
+    'features_json',
     'latency_ms',
   ];
   for (const tbl of ['model_decisions', 'v_model_decision_dataset']) {

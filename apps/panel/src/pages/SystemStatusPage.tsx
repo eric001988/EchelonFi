@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  CONTRACT_VERSION,
   type ExecutionDto,
   type GlobalRiskStateDto,
   type IngestStatusResponse,
@@ -127,9 +126,6 @@ export function SystemStatusPage() {
 
   const onlineCount = services.filter((s) => s.online).length;
   const totalServices = services.length || 8;
-  const compatibleCount = services.filter(
-    (s) => s.online && s.health?.contractVersion === CONTRACT_VERSION,
-  ).length;
 
   const dcUniverse = (dcStatus?.universe ?? null) as Record<string, number> | null;
   const dcWs = (dcStatus?.wsDaemon ?? null) as Record<string, unknown> | null;
@@ -147,7 +143,7 @@ export function SystemStatusPage() {
         <div>
           <h1 className="page-title">系统监控与健康矩阵</h1>
           <p className="page-desc">
-            实时巡检 8 个微服务 (4101–4108) 健康状态、@echelonfi/contracts ({CONTRACT_VERSION}) 兼容性、常驻 371 永续交易数据中心 (4108) 与 4 线程消息情报中心 (4104)。
+            实时巡检 8 个微服务 (4101–4108) 健康状态、常驻 371 永续交易数据中心 (4108) 与 4 线程消息情报中心 (4104)。
           </p>
         </div>
         <div className="header-actions">
@@ -180,14 +176,11 @@ export function SystemStatusPage() {
       {/* 核心指标卡片 */}
       <div className="grid-4">
         <div className="stat-card">
-          <span className="stat-label">微服务在线 / 契约兼容</span>
+          <span className="stat-label">微服务在线状态</span>
           <span className="stat-value">
-            {onlineCount} / {totalServices}{' '}
-            <small className="text-muted" style={{ fontSize: 12 }}>
-              (兼容 {compatibleCount})
-            </small>
+            {onlineCount} / {totalServices}
           </span>
-          <span className="stat-meta">面板契约版本: v{CONTRACT_VERSION}</span>
+          <span className="stat-meta">Ports 4101–4108</span>
         </div>
 
         <div className="stat-card">
@@ -226,7 +219,7 @@ export function SystemStatusPage() {
       {/* 8 微服务 /health 状态矩阵 */}
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">8 个微服务 /health 状态与契约兼容性矩阵 (Ports 4101–4108)</h2>
+          <h2 className="card-title">8 个微服务 /health 状态矩阵 (Ports 4101–4108)</h2>
           <StatusBadge tone={onlineCount === totalServices ? 'ok' : 'warn'}>
             {onlineCount === totalServices ? '全链路就绪' : `在线 ${onlineCount} / ${totalServices}`}
           </StatusBadge>
@@ -239,15 +232,12 @@ export function SystemStatusPage() {
                 <th>服务名称</th>
                 <th>端口</th>
                 <th>连接 / 健康状态</th>
-                <th>Contract Version</th>
                 <th>运行时间 / RTT</th>
                 <th>依赖明细 (PG / CH / Redis / HL)</th>
               </tr>
             </thead>
             <tbody>
               {services.map((svc) => {
-                const cv = svc.health?.contractVersion ?? svc.versionInfo?.contractVersion ?? '-';
-                const compatible = svc.online && cv === CONTRACT_VERSION;
                 const deps = svc.health?.dependencies
                   ? Object.entries(svc.health.dependencies)
                   : [];
@@ -257,7 +247,7 @@ export function SystemStatusPage() {
                     <td>
                       <div style={{ fontWeight: 600 }}>{svc.label}</div>
                       <div className="mono text-muted" style={{ fontSize: 11 }}>
-                        {svc.health?.service ?? svc.key} {svc.health?.version ? `v${svc.health.version}` : ''}
+                        {svc.health?.service ?? svc.key}
                       </div>
                     </td>
                     <td className="mono">{svc.port}</td>
@@ -275,15 +265,6 @@ export function SystemStatusPage() {
                             </div>
                           )}
                         </div>
-                      )}
-                    </td>
-                    <td className="mono">
-                      {svc.online ? (
-                        <StatusBadge tone={compatible ? 'ok' : 'warn'}>
-                          {cv} {compatible ? '(兼容)' : '(版本不一致)'}
-                        </StatusBadge>
-                      ) : (
-                        '-'
                       )}
                     </td>
                     <td className="mono">

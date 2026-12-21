@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import type { NetworkMode } from '@echelonfi/contracts';
 import {
   createClickHousePitSource,
-  enforcePointInTimeV2,
+  enforceRichPointInTime,
   type ExtendedPointInTimeSource,
   type RichPitFill,
 } from '@echelonfi/decision-core';
@@ -60,7 +60,7 @@ export async function loadDynamicUniverseTickers(
  * - 优先走 ClickHousePitSource（只读账号 echelon_research_ro，毫秒级本地高速读取）；
  * - 仅在接近实时（nowMs - asOfMs <= 20min）且 CH 成交水位线滞后 > 30s 时，
  *   用同口径 HL REST userFillsByTime(aggregateByTime: true, endTime: asOfMs - 1) 补齐近端热窗成交；
- * - 全链路再经 enforcePointInTimeV2 二次强制零前视截断。
+ * - 全链路再经 enforceRichPointInTime 二次强制零前视截断。
  */
 export function createLiveHybridPitSource(opts: {
   network: NetworkMode;
@@ -175,5 +175,5 @@ export function createLiveHybridPitSource(opts: {
       chSource.macroIndexAt(indexKey, asOfMs, maxStalenessMs),
   };
 
-  return enforcePointInTimeV2(hybrid);
+  return enforceRichPointInTime(hybrid);
 }

@@ -135,7 +135,7 @@ export interface LoadLocalDatasetParams {
   whaleAddresses: readonly string[];
   startTimeMs: number;
   endTimeMs: number;
-  /** 热身期天数，默认 30 天（覆盖 koiV2 30d 画像） */
+  /** 热身期天数，默认 30 天（覆盖 koi 30d 画像） */
   warmupDays?: number;
   /** 事后归因前向 K 线额外覆盖窗口（默认 24h，PIT 查询严格 <= asOfMs 绝不泄露） */
   attributionForwardMs?: number;

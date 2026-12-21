@@ -27,7 +27,7 @@ export interface ModelDecisionChRow {
   matched_skill_ids: string[];
   skill_versions: string[];
   prompt_hash: string;
-  features_v2_json: string;
+  features_json: string;
   assembled_prompt_input: string;
   questions_json: string;
   model_status: string;
@@ -87,7 +87,7 @@ function rowToConversationDto(raw: Record<string, unknown>): ModelConversationDt
     matchedSkillIds: strArr(raw.matched_skill_ids),
     skillVersions: strArr(raw.skill_versions),
     promptHash: String(raw.prompt_hash ?? ''),
-    featuresJson: String(raw.features_v2_json ?? '{}'),
+    featuresJson: String(raw.features_json ?? '{}'),
     assembledPromptInput: String(raw.assembled_prompt_input ?? ''),
     questionsJson: String(raw.questions_json ?? '[]'),
     modelStatus: String(raw.model_status ?? ''),
@@ -206,7 +206,7 @@ export class ClickHouseConversationStore implements ModelConversationStore {
           experiment_round_id, as_of_ms, trader_address, coin, asset_class, side,
           signal_action, risk_preference, model_name, assembler_version,
           questions_schema_version, matched_skill_ids, skill_versions, prompt_hash,
-          features_v2_json, assembled_prompt_input, questions_json, model_status,
+          features_json, assembled_prompt_input, questions_json, model_status,
           latency_ms, raw_response_json, raw_answers_json, error_message,
           follow_probability, risk_score_1_to_5, raw_expected_multiplier,
           final_action, final_size_multiplier, is_boosted, decision_basis,

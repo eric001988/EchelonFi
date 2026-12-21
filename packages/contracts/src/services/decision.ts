@@ -6,7 +6,7 @@ import { MarketSnapshotDtoSchema } from './intel.js';
 export const RiskPreferenceSchema = z.enum(['conservative', 'balanced', 'aggressive']);
 export type RiskPreference = z.infer<typeof RiskPreferenceSchema>;
 
-/** V2 决策模式 */
+/** 决策模式 */
 export const DecisionModeSchema = z.enum([
   'live',
   'shadow',
@@ -16,7 +16,7 @@ export const DecisionModeSchema = z.enum([
 ]);
 export type DecisionMode = z.infer<typeof DecisionModeSchema>;
 
-/** V2 决策依据 */
+/** 决策依据 */
 export const DecisionBasisSchema = z.enum([
   'hard_veto',
   'model_unavailable',
@@ -62,25 +62,25 @@ export const EvaluateRequestSchema = z.object({
   signalTimeMs: z.number().int().positive().optional(),
   /** 决策时刻 t：特征只使用 t 之前已可观测的数据；实盘缺省为服务端收到请求的时刻，历史回放传历史时刻 */
   asOfMs: z.number().int().positive().optional(),
-  /** V2 可选：触发本次决策关联用户 ID */
+  /** 可选：触发本次决策关联用户 ID */
   userId: z.string().min(1).optional(),
-  /** V2 可选：触发本次决策关联跟单订阅 ID */
+  /** 可选：触发本次决策关联跟单订阅 ID */
   subscriptionId: z.string().min(1).optional(),
-  /** V2 可选：当前信号成交原生 tid（用于严格隔离出历史统计） */
+  /** 可选：当前信号成交原生 tid（用于严格隔离出历史统计） */
   tid: z.union([z.string(), z.number()]).optional(),
-  /** V2 可选：当前信号成交原生 oid（去碎单同单续成交判定） */
+  /** 可选：当前信号成交原生 oid（去碎单同单续成交判定） */
   oid: z.union([z.string(), z.number()]).optional(),
-  /** V2 可选：当前信号成交原生 twapId */
+  /** 可选：当前信号成交原生 twapId */
   twapId: z.union([z.string(), z.number()]).optional(),
-  /** V2 可选：HL 原生 startPosition（成交前净持仓量） */
+  /** 可选：HL 原生 startPosition（成交前净持仓量） */
   startPosition: z.number().optional(),
-  /** V2 可选：HL 原生 dir（如 'Open Long' / 'Long > Short'） */
+  /** 可选：HL 原生 dir（如 'Open Long' / 'Long > Short'） */
   dir: z.string().optional(),
-  /** V2 可选：用户组合与风控状态 */
+  /** 可选：用户组合与风控状态 */
   portfolioContext: PortfolioContextSchema.optional(),
-  /** V2 可选：执行模式（默认 live / shadow） */
+  /** 可选：执行模式（默认 live / shadow） */
   mode: DecisionModeSchema.optional(),
-  /** V2 可选：关联实验轮次 ID（离线回测用） */
+  /** 可选：关联实验轮次 ID（离线回测用） */
   experimentRoundId: z.string().optional(),
 });
 export type EvaluateRequest = z.infer<typeof EvaluateRequestSchema>;
@@ -110,13 +110,13 @@ export const ShadowModelResultSchema = z.object({
   promptInput: z.string().nullable().optional(),
   /** 模型返回的原始反馈对象（含各维度概率与选项） */
   rawFeedback: z.record(z.string(), z.unknown()).nullable().optional(),
-  /** V2 可选：反向陷阱概率 trap_risk */
+  /** 可选：反向陷阱概率 trap_risk */
   trapRiskProbability: z.number().min(0).max(1).nullable().optional(),
-  /** V2 可选：预期盈亏比连续期望分 expected_rr_bucket (0..4) */
+  /** 可选：预期盈亏比连续期望分 expected_rr_bucket (0..4) */
   expectedRrScore: z.number().min(0).max(4).nullable().optional(),
-  /** V2 可选：发给模型的完整问题集 JSON */
+  /** 可选：发给模型的完整问题集 JSON */
   questionsJson: z.string().nullable().optional(),
-  /** V2 可选：模型原始返回报文 JSON */
+  /** 可选：模型原始返回报文 JSON */
   rawResponseJson: z.string().nullable().optional(),
 });
 export type ShadowModelResult = z.infer<typeof ShadowModelResultSchema>;
@@ -144,23 +144,23 @@ export const EvaluateResponseSchema = z.object({
   snapshotTime: z.string().nullable().optional(),
   /** decision-core 构造的时点特征（含各数据源时间戳），用于逐笔复现与审计 */
   features: z.record(z.string(), z.unknown()).nullable().optional(),
-  /** V2 可选血缘：命中的 Skill ID 列表 */
+  /** 可选血缘：命中的 Skill ID 列表 */
   matchedSkillIds: z.array(z.string()).optional(),
-  /** V2 可选血缘：与 matchedSkillIds 一一对齐的版本号列表 */
+  /** 可选血缘：与 matchedSkillIds 一一对齐的版本号列表 */
   skillVersions: z.array(z.string()).optional(),
-  /** V2 可选血缘：Prompt Assembler 版本号 */
+  /** 可选血缘：Prompt Assembler 版本号 */
   assemblerVersion: z.string().nullable().optional(),
-  /** V2 可选血缘：问题集 Schema 版本号 */
+  /** 可选血缘：问题集 Schema 版本号 */
   questionsSchemaVersion: z.string().nullable().optional(),
-  /** V2 可选血缘：匿名化 Prompt 的 SHA-256 哈希 */
+  /** 可选血缘：匿名化 Prompt 的 SHA-256 哈希 */
   promptHash: z.string().nullable().optional(),
-  /** V2 可选血缘：决策依据 */
+  /** 可选血缘：决策依据 */
   decisionBasis: DecisionBasisSchema.optional(),
-  /** V2 可选血缘：是否触发 1.25x 高确信放大 */
+  /** 可选血缘：是否触发 1.25x 高确信放大 */
   isBoosted: z.boolean().optional(),
-  /** V2 可选血缘：完整 SkillDecisionFeatures 匿名快照 */
+  /** 可选血缘：完整 SkillDecisionFeatures 匿名快照 */
   richFeatures: z.record(z.string(), z.unknown()).nullable().optional(),
-  /** V2 可选血缘：发给决策模型的完整问题集 JSON */
+  /** 可选血缘：发给决策模型的完整问题集 JSON */
   questionsJson: z.string().nullable().optional(),
 });
 export type EvaluateResponse = z.infer<typeof EvaluateResponseSchema>;

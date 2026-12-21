@@ -1,5 +1,5 @@
 -- ============================================================================
--- EchelonFi 0.0.2 ClickHouse 本地数据中心幂等迁移脚本 (002_data_center.sql)
+-- EchelonFi ClickHouse 本地数据中心幂等迁移脚本 (002_data_center.sql)
 -- 适用版本：ClickHouse 24.8+（已验证 24.8.14.39 原生支持 SQL SECURITY DEFINER）
 --
 -- 设计原则与红线：
@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS echelonfi_raw.intel_media_items
     severity_level            UInt8,                  -- 0..4
     sentiment_score           Float32,                -- -1.0..+1.0
     asset_tags                Array(LowCardinality(String)), -- 仅用于 SQL has(asset_tags, coin) 过滤，严禁入 Prompt
-    classifier_version        LowCardinality(String) DEFAULT 'rule-v1'
+    classifier_version        LowCardinality(String) DEFAULT 'rule'
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(toDateTime(intDiv(published_at_ms, 1000), 'UTC'))
@@ -301,7 +301,7 @@ CREATE TABLE IF NOT EXISTS echelonfi.intel_asset_category_events
     ingested_at_ms            Int64,
     effective_available_at_ms Int64,
     is_backfilled             UInt8 DEFAULT 0,
-    classifier_version        LowCardinality(String) DEFAULT 'rule-v1',
+    classifier_version        LowCardinality(String) DEFAULT 'rule',
 
     INDEX idx_intel_ace_category event_category TYPE set(32) GRANULARITY 4,
     INDEX idx_intel_ace_avail_minmax effective_available_at_ms TYPE minmax GRANULARITY 4,
@@ -386,7 +386,7 @@ CREATE TABLE IF NOT EXISTS echelonfi.model_decisions
     matched_skill_ids         Array(LowCardinality(String)),
     skill_versions            Array(LowCardinality(String)),
     prompt_hash               String,                -- sha256(assembled_prompt_input)，兼作 Phase 4 幂等缓存键
-    features_v2_json          String,                -- 完整 SkillDecisionFeatures 匿名快照
+    features_json          String,                -- 完整 SkillDecisionFeatures 匿名快照
     assembled_prompt_input    String,                -- 100% 匿名化的实际输入文本
     questions_json            String DEFAULT '[]',   -- 发给决策模型的完整问题列表 JSON
 

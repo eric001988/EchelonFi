@@ -193,7 +193,7 @@ function makeV2Answers(overrides: {
 }
 
 describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
-  it('完整构造 koiV2 / behavior / marketV2 / intelV2 / portfolio，含 Unified Account 零双算与 15m 缺失优雅降级', async () => {
+  it('完整构造 koi / behavior / market / intel / portfolio，含 Unified Account 零双算与 15m 缺失优雅降级', async () => {
     const bars1h = makeTrendBars(168, BASE_HOUR, HOUR_MS, 100, 0.004);
     const bars4h = makeTrendBars(48, BASE_4H, HOUR4_MS, 80, 0.014);
     const bars15mPullback = makeTrendBars(32, BASE_15M, MIN15_MS, bars1h[bars1h.length - 1]!.close * 1.02, -0.0015);
@@ -291,28 +291,28 @@ describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
     );
 
     assert.equal(f.signal.assetClass, 'major');
-    assert.equal(f.koiV2.overall.rtCount, 8);
-    assert.equal(f.koiV2.byAssetClass.rtCount, 8);
-    assert.equal(f.koiV2.byDirection.rtCount, 8);
-    assert.equal(f.koiV2.recentForm.streak, 5); // idx 3,4,5,6,7 连胜 5 轮
-    assert.equal(f.koiV2.styleTagPit, 'single_asset_specialist');
-    assert.equal(f.koiV2.accountUnrealizedPnlRatio, -0.1); // Unified Account 零双算 -12k / 120k
+    assert.equal(f.koi.overall.rtCount, 8);
+    assert.equal(f.koi.byAssetClass.rtCount, 8);
+    assert.equal(f.koi.byDirection.rtCount, 8);
+    assert.equal(f.koi.recentForm.streak, 5); // idx 3,4,5,6,7 连胜 5 轮
+    assert.equal(f.koi.styleTagPit, 'single_asset_specialist');
+    assert.equal(f.koi.accountUnrealizedPnlRatio, -0.1); // Unified Account 零双算 -12k / 120k
 
     assert.equal(f.behavior.intentType, 'initial_open');
     assert.equal(f.behavior.pyramidAddCount, 0);
     assert.ok(f.behavior.chaseExtensionAtr1h !== null);
     assert.ok(f.behavior.relSizeToMedian !== null && f.behavior.relSizePctRank30d !== null);
 
-    assert.equal(f.marketV2.mtfAlignment, 'pullback_in_htf_trend');
-    assert.ok(f.marketV2.relativeStrengthVsBtc && !f.marketV2.relativeStrengthVsBtc.isBenchmark);
-    assert.ok((f.marketV2.relativeStrengthVsBtc!.rs24hPct ?? 0) > 0);
-    assert.equal(f.marketV2.funding?.crowdingSide, 'neutral'); // |rate|=0.00008 < 0.0002
+    assert.equal(f.market.mtfAlignment, 'pullback_in_htf_trend');
+    assert.ok(f.market.relativeStrengthVsBtc && !f.market.relativeStrengthVsBtc.isBenchmark);
+    assert.ok((f.market.relativeStrengthVsBtc!.rs24hPct ?? 0) > 0);
+    assert.equal(f.market.funding?.crowdingSide, 'neutral'); // |rate|=0.00008 < 0.0002
 
-    assert.equal(f.intelV2.mediaCoverageMode, 'macro_and_exchange_only');
-    assert.equal(f.intelV2.newsVolumeZScore6h, null, '稀疏公告模式必须强制 newsVolumeZScore6h = null');
-    assert.equal(f.intelV2.eventDirectionalBias, 'tailwind');
-    assert.equal(f.intelV2.fearGreedBucket?.rangeLabel, '70-75');
-    assert.equal(f.intelV2.fearGreedBucket?.change24hDirection, 'rising_fast');
+    assert.equal(f.intel.mediaCoverageMode, 'macro_and_exchange_only');
+    assert.equal(f.intel.newsVolumeZScore6h, null, '稀疏公告模式必须强制 newsVolumeZScore6h = null');
+    assert.equal(f.intel.eventDirectionalBias, 'tailwind');
+    assert.equal(f.intel.fearGreedBucket?.rangeLabel, '70-75');
+    assert.equal(f.intel.fearGreedBucket?.change24hDirection, 'rising_fast');
 
     assert.equal(f.portfolio.distanceToDailyCircuitBreakerPct, 0.8);
 
@@ -331,8 +331,8 @@ describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
       whaleSz: 10,
       asOfMs: T0,
     });
-    assert.equal(fNo15m.marketV2.tf15m, null);
-    assert.equal(fNo15m.marketV2.mtfAlignment, 'strong_aligned');
+    assert.equal(fNo15m.market.tf15m, null);
+    assert.equal(fNo15m.market.mtfAlignment, 'strong_aligned');
 
     // 普通独立账户绝不用闲置 Spot USDC 稀释永续浮亏
     const normalSnap: PitPositionSnapshot = {
@@ -351,8 +351,8 @@ describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
       whaleSz: 0.1,
       asOfMs: T0,
     });
-    assert.equal(fNormal.koiV2.accountUnrealizedPnlRatio, -0.12); // -12k / 100k，不含 spot 20k
-    assert.equal(fNormal.marketV2.relativeStrengthVsBtc?.isBenchmark, true);
+    assert.equal(fNormal.koi.accountUnrealizedPnlRatio, -0.12); // -12k / 100k，不含 spot 20k
+    assert.equal(fNormal.market.relativeStrengthVsBtc?.isBenchmark, true);
   });
 
   it('behavior 7 枚举 intentType 完备互斥 + 同 oid/twapId/5s 去碎单不误递增 pyramidAddCount', async () => {
@@ -500,7 +500,7 @@ describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
       whaleSz: 10,
       asOfMs: T0,
     });
-    assert.equal(fLow.marketV2.funding?.crowdingSide, 'neutral');
+    assert.equal(fLow.market.funding?.crowdingSide, 'neutral');
 
     // 高费率同向极值（rate=0.00035 >= 0.0002 且 P>=90）-> crowded_with_signal；反方向空单 -> crowded_against_signal
     const srcHighRate = createRichArrayPitSource({
@@ -515,7 +515,7 @@ describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
       whaleSz: 10,
       asOfMs: T0,
     });
-    assert.equal(fHighBuy.marketV2.funding?.crowdingSide, 'crowded_with_signal');
+    assert.equal(fHighBuy.market.funding?.crowdingSide, 'crowded_with_signal');
 
     const fHighSell = await buildSkillDecisionFeatures(srcHighRate, {
       whale: WHALE,
@@ -526,7 +526,7 @@ describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
       whaleSz: 10,
       asOfMs: T0,
     });
-    assert.equal(fHighSell.marketV2.funding?.crowdingSide, 'crowded_against_signal');
+    assert.equal(fHighSell.market.funding?.crowdingSide, 'crowded_against_signal');
   });
 });
 
@@ -542,7 +542,7 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
         whaleLeverage: 5,
         whalePxRaw: 173.45,
       },
-      koiV2: {
+      koi: {
         lookbackDays: 30,
         fillsTruncated: false,
         tierPit: 'A',
@@ -603,7 +603,7 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
         relSizeToMedian: 1.1,
         relSizePctRank30d: 64,
       },
-      marketV2: {
+      market: {
         tf15m: {
           interval: '15m',
           closedBarCount: 32,
@@ -663,7 +663,7 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
           breakoutState: 'near_favorable_sr',
         },
       },
-      intelV2: {
+      intel: {
         mediaCoverageMode: 'full_rss_and_macro',
         macroRiskLevel6h: 0,
         assetOrSectorShock6h: 0,
@@ -705,11 +705,11 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
     const clean = makeCleanFeaturesBase();
     const res1 = matchDecisionSkills(clean);
     assert.deepEqual(res1.matchedSkillIds, ['trend-resonance', 'high-conviction-sizing']);
-    assert.deepEqual(res1.skillVersions, ['0.0.2-baseline', '0.0.2-baseline']);
+    assert.deepEqual(res1.skillVersions, ['baseline', 'baseline']);
 
     // 2. 反向逼空燃料允许与 trend-resonance + high-conviction-sizing 合法共存（3 槽满配）
     const squeezeFuel = makeCleanFeaturesBase();
-    squeezeFuel.marketV2.funding = {
+    squeezeFuel.market.funding = {
       hourlyRate: -0.00035,
       absHourlyRate: 0.00035,
       annualizedPct: -306.6,
@@ -728,9 +728,9 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
     // 3. 马丁加仓 + 突发黑天鹅 + 组合拥挤 + 连亏 -> 按 priority ASC 截取前 3 个，同时互斥屏蔽 trend-resonance 与 high-conviction-sizing
     const multiHazard = makeCleanFeaturesBase();
     multiHazard.behavior.intentType = 'losing_martingale_add';
-    multiHazard.intelV2.macroRiskLevel6h = 4;
+    multiHazard.intel.macroRiskLevel6h = 4;
     multiHazard.portfolio.sameDirectionExposurePct = 0.55;
-    multiHazard.koiV2.recentForm.streak = -4;
+    multiHazard.koi.recentForm.streak = -4;
     const res3 = matchDecisionSkills(multiHazard);
     assert.deepEqual(res3.matchedSkillIds, [
       'martingale-knife-guard',
@@ -750,13 +750,13 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
 
     // 4. 震荡市触发 chop-whipsaw-filter
     const chop = makeCleanFeaturesBase();
-    chop.marketV2.mtfAlignment = 'chop_divergent';
+    chop.market.mtfAlignment = 'chop_divergent';
     const res4 = matchDecisionSkills(chop);
     assert.deepEqual(res4.matchedSkillIds, ['chop-whipsaw-filter']);
 
     // 5. 中性平淡无 Skill 命中 -> 挂载精简 BASE_NEUTRAL_RUBRIC_EN
     const neutral = makeCleanFeaturesBase();
-    neutral.marketV2.mtfAlignment = 'counter_htf_trend';
+    neutral.market.mtfAlignment = 'counter_htf_trend';
     neutral.behavior.chaseExtensionAtr1h = -0.5;
     const res5 = matchDecisionSkills(neutral);
     assert.deepEqual(res5.matchedSkillIds, []);
@@ -841,7 +841,7 @@ describe('SKILL_DECISION_QUESTIONS 5 题评估、概率期望融合与 1.25x 四
       whaleLeverage: 5,
       whalePxRaw: 173.45,
     },
-    koiV2: {
+    koi: {
       lookbackDays: 30,
       fillsTruncated: false,
       tierPit: 'S',
@@ -898,7 +898,7 @@ describe('SKILL_DECISION_QUESTIONS 5 题评估、概率期望融合与 1.25x 四
       relSizeToMedian: 1.2,
       relSizePctRank30d: 70,
     },
-    marketV2: {
+    market: {
       tf15m: {
         interval: '15m',
         closedBarCount: 32,
@@ -950,7 +950,7 @@ describe('SKILL_DECISION_QUESTIONS 5 题评估、概率期望融合与 1.25x 四
         breakoutState: 'fresh_breakout_with_signal',
       },
     },
-    intelV2: {
+    intel: {
       mediaCoverageMode: 'full_rss_and_macro',
       macroRiskLevel6h: 0,
       assetOrSectorShock6h: 0,
@@ -1091,7 +1091,7 @@ describe('SKILL_DECISION_QUESTIONS 5 题评估、概率期望融合与 1.25x 四
     );
 
     const fShock = baseFeatures();
-    fShock.intelV2.macroRiskLevel6h = 3;
+    fShock.intel.macroRiskLevel6h = 3;
     assert.equal(
       combineSkillDecision(passRule, strongVerdict, fShock, { riskPreference: 'balanced' }).sizeMultiplier,
       1.0,
@@ -1147,7 +1147,7 @@ describe('SKILL_DECISION_QUESTIONS 5 题评估、概率期望融合与 1.25x 四
     //    即使 crowdingSide === 'neutral'（如 V3 逆宏观付费拥挤/高位追拉子句），命中该红牌也强制拦截 1.25x 降回 1.0x
     assert.equal(DEFENSIVE_RED_CARD_SKILL_IDS.has('funding-crowded-squeeze'), true);
     const fCrowdedSkill = baseFeatures();
-    assert.equal(fCrowdedSkill.marketV2.funding?.crowdingSide, 'neutral');
+    assert.equal(fCrowdedSkill.market.funding?.crowdingSide, 'neutral');
     const blockedByCrowdingRedCard = combineSkillDecision(
       passRule,
       strongVerdict,

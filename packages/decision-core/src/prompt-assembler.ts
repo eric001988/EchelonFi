@@ -6,7 +6,7 @@ import type { SkillDecisionFeatures, SliceStats, TimeframeStats } from './rich-f
 import { SKILL_DECISION_QUESTIONS, SKILL_QUESTIONS_SCHEMA_VERSION } from './skill-model.js';
 import type { SkillDefinition, SkillMatchResult, SuppressedSkill } from './skills.js';
 
-export const PROMPT_ASSEMBLER_VERSION = '0.0.2-baseline';
+export const PROMPT_ASSEMBLER_VERSION = 'baseline';
 
 /** 当无任何专项 Skill 命中时挂载的精简基准准则（100% 匿名化） */
 export const BASE_NEUTRAL_RUBRIC_EN = [
@@ -149,7 +149,7 @@ function isSkillMatchResult(
 }
 
 /**
- * 决策机器人 V2 实时提示词组装器 + 静态匿名化安检门：
+ * 决策机器人 实时提示词组装器 + 静态匿名化安检门：
  * 1. 生成固定 6 段高信噪比 100% 匿名化文本（不注入 RiskPreference，消除双重偏移且三档共享 promptHash）；
  * 2. 内置强制执行 assertPromptAnonymized（扫描动态 371+ Ticker / 地址 / 年份 / 月份 / 绝对价格 / 原文实体）；
  * 3. 输出确定性 promptHash = sha256(input)、questionsJson、matchedSkillIds、skillVersions 与 estimatedTokens。
@@ -173,7 +173,7 @@ export function assembleDecisionPrompt(
   const questions = options.questions ?? SKILL_DECISION_QUESTIONS;
   const questionsSchemaVersion = options.questionsSchemaVersion ?? SKILL_QUESTIONS_SCHEMA_VERSION;
 
-  const { signal, koiV2, behavior, marketV2, intelV2, portfolio } = features;
+  const { signal, koi, behavior, market, intel, portfolio } = features;
   const sideLabel = signal.side === 'buy' ? 'LONG' : 'SHORT';
 
   // Section 1: Signal & Trader Action Semantics
@@ -187,42 +187,42 @@ export function assembleDecisionPrompt(
     '=== [1] SIGNAL & TRADER ACTION SEMANTICS (anonymized, point-in-time) ===',
     `Action: ${signal.action.toUpperCase()} ${sideLabel} | AssetClass: ${signal.assetClass} perpetual | TraderLev: ${signal.whaleLeverage === null ? 'unknown' : `${signal.whaleLeverage}x`} | RelSize: ${relSizeText}`,
     `Intent: ${behavior.intentType.toUpperCase()} | ExistingPosUPnL: ${fmtSignedPct(behavior.unrealizedPnlAtSignalPct, 1)} | AdverseMove: ${behavior.adverseMoveAtr1h === null ? 'N/A' : `${behavior.adverseMoveAtr1h.toFixed(2)} ATR`} | AddIndexInRound: #${behavior.pyramidAddCount} | PosExpansion: ${fmtRatioCapped(behavior.positionScaleRatio)}`,
-    `ChaseExtension(vs 1h EMA20): ${behavior.chaseExtensionAtr1h === null ? 'N/A' : `${fmtSignedNum(behavior.chaseExtensionAtr1h, 2)} ATR${describeChaseTag(behavior.chaseExtensionAtr1h)}`} | LastTradeAge: ${fmtRelativeAge(features.asOfMs, koiV2.lastFillTimeMs)}`,
+    `ChaseExtension(vs 1h EMA20): ${behavior.chaseExtensionAtr1h === null ? 'N/A' : `${fmtSignedNum(behavior.chaseExtensionAtr1h, 2)} ATR${describeChaseTag(behavior.chaseExtensionAtr1h)}`} | LastTradeAge: ${fmtRelativeAge(features.asOfMs, koi.lastFillTimeMs)}`,
   ];
 
   // Section 2: Trader Point-In-Time Specialized Profile
   const last5Text =
-    koiV2.recentForm.last5Outcomes.length > 0
-      ? `[${koiV2.recentForm.last5Outcomes.join(',')}]`
+    koi.recentForm.last5Outcomes.length > 0
+      ? `[${koi.recentForm.last5Outcomes.join(',')}]`
       : 'N/A';
   const streakText =
-    koiV2.recentForm.streak > 0
-      ? `+${koiV2.recentForm.streak}`
-      : koiV2.recentForm.streak <= -3
-        ? `${koiV2.recentForm.streak} (cold)`
-        : `${koiV2.recentForm.streak}`;
+    koi.recentForm.streak > 0
+      ? `+${koi.recentForm.streak}`
+      : koi.recentForm.streak <= -3
+        ? `${koi.recentForm.streak} (cold)`
+        : `${koi.recentForm.streak}`;
   const accUpnlTag =
-    koiV2.accountUnrealizedPnlRatio !== null && koiV2.accountUnrealizedPnlRatio <= -0.15
+    koi.accountUnrealizedPnlRatio !== null && koi.accountUnrealizedPnlRatio <= -0.15
       ? ' (heavy underwater)'
       : '';
   const sec2 = [
-    `=== [2] TRADER POINT-IN-TIME SPECIALIZED PROFILE (past ${koiV2.lookbackDays}d, closed RTs before t only) ===`,
-    `Tier(PIT): ${koiV2.tierPit} | Style(PIT): ${koiV2.styleTagPit} | Overall: ${koiV2.overall.rtCount} RTs, ${koiV2.overall.tradesPerDay.toFixed(1)}/d, HoldMed ${fmtHoldMin(koiV2.overall.medianHoldMin)}, WR ${fmtUnsignedPct(koiV2.overall.winRate, 1)}, NetPF ${fmtMetricCapped(koiV2.overall.netProfitFactor)}, Payoff ${fmtMetricCapped(koiV2.overall.payoffRatio)}${koiV2.fillsTruncated ? ' [truncated]' : ''}`,
-    fmtSliceBrief(`Same AssetClass(${signal.assetClass})`, koiV2.byAssetClass),
-    fmtSliceBrief(`Same Side(${sideLabel})`, koiV2.byDirection),
-    fmtSliceBrief(`Same Regime(${koiV2.currentRegimeBucket1h})`, koiV2.byRegime),
-    `RecentForm: Last5=${last5Text}, Streak=${streakText}, Recent30dDD=${fmtSignedPct(koiV2.recentForm.drawdownFromPeak30dPct, 1)}, AccountUPnL=${fmtSignedPct(koiV2.accountUnrealizedPnlRatio, 1)}${accUpnlTag}`,
+    `=== [2] TRADER POINT-IN-TIME SPECIALIZED PROFILE (past ${koi.lookbackDays}d, closed RTs before t only) ===`,
+    `Tier(PIT): ${koi.tierPit} | Style(PIT): ${koi.styleTagPit} | Overall: ${koi.overall.rtCount} RTs, ${koi.overall.tradesPerDay.toFixed(1)}/d, HoldMed ${fmtHoldMin(koi.overall.medianHoldMin)}, WR ${fmtUnsignedPct(koi.overall.winRate, 1)}, NetPF ${fmtMetricCapped(koi.overall.netProfitFactor)}, Payoff ${fmtMetricCapped(koi.overall.payoffRatio)}${koi.fillsTruncated ? ' [truncated]' : ''}`,
+    fmtSliceBrief(`Same AssetClass(${signal.assetClass})`, koi.byAssetClass),
+    fmtSliceBrief(`Same Side(${sideLabel})`, koi.byDirection),
+    fmtSliceBrief(`Same Regime(${koi.currentRegimeBucket1h})`, koi.byRegime),
+    `RecentForm: Last5=${last5Text}, Streak=${streakText}, Recent30dDD=${fmtSignedPct(koi.recentForm.drawdownFromPeak30dPct, 1)}, AccountUPnL=${fmtSignedPct(koi.accountUnrealizedPnlRatio, 1)}${accUpnlTag}`,
   ];
 
   // Section 3: Multi-Timeframe Closed Market Structure (never mention benchmark coin ticker!)
   let rsLine: string;
-  if (!marketV2.relativeStrengthVsBtc) {
+  if (!market.relativeStrengthVsBtc) {
     rsLine = 'RelStrengthVsBenchmark: N/A';
-  } else if (marketV2.relativeStrengthVsBtc.isBenchmark) {
+  } else if (market.relativeStrengthVsBtc.isBenchmark) {
     rsLine = 'RelStrengthVsBenchmark: BENCHMARK_ASSET';
   } else {
-    const r4 = marketV2.relativeStrengthVsBtc.rs4hPct;
-    const r24 = marketV2.relativeStrengthVsBtc.rs24hPct;
+    const r4 = market.relativeStrengthVsBtc.rs4hPct;
+    const r24 = market.relativeStrengthVsBtc.rs24hPct;
     const leadRef = r24 ?? r4;
     const tag =
       leadRef === null
@@ -236,49 +236,49 @@ export function assembleDecisionPrompt(
   }
 
   const volRankStr =
-    marketV2.volatility.vol1hPctRank7d === null
+    market.volatility.vol1hPctRank7d === null
       ? 'N/A'
-      : `P${Math.round(marketV2.volatility.vol1hPctRank7d)}`;
+      : `P${Math.round(market.volatility.vol1hPctRank7d)}`;
   const bbRankStr =
-    marketV2.volatility.bbWidthPctRank7d === null
+    market.volatility.bbWidthPctRank7d === null
       ? 'N/A'
-      : `P${Math.round(marketV2.volatility.bbWidthPctRank7d)}`;
-  const rangeStr = `24h=${marketV2.structure.posInRange24h === null ? 'N/A' : marketV2.structure.posInRange24h.toFixed(2)}, 7d=${marketV2.structure.posInRange7d === null ? 'N/A' : marketV2.structure.posInRange7d.toFixed(2)} [${marketV2.structure.breakoutState.toUpperCase()}]`;
+      : `P${Math.round(market.volatility.bbWidthPctRank7d)}`;
+  const rangeStr = `24h=${market.structure.posInRange24h === null ? 'N/A' : market.structure.posInRange24h.toFixed(2)}, 7d=${market.structure.posInRange7d === null ? 'N/A' : market.structure.posInRange7d.toFixed(2)} [${market.structure.breakoutState.toUpperCase()}]`;
 
-  const annPct = marketV2.funding ? Math.round(marketV2.funding.annualizedPct) : 0;
+  const annPct = market.funding ? Math.round(market.funding.annualizedPct) : 0;
   const annStr =
     Math.abs(annPct) > 999
       ? `${annPct >= 0 ? '+999' : '-999'}%+`
       : `${annPct >= 0 ? '+' : ''}${annPct}%`;
-  const fundingLine = marketV2.funding
-    ? `Funding(hourly): ${marketV2.funding.hourlyRate >= 0 ? '+' : ''}${(marketV2.funding.hourlyRate * 100).toFixed(4)}% (ann ${annStr}, 7d ${marketV2.funding.pctRank7d === null ? 'N/A' : `P${Math.round(marketV2.funding.pctRank7d)}`}, ${describeFundingTrend(marketV2.funding.delta8h)}) [${marketV2.funding.crowdingSide.toUpperCase()}]`
+  const fundingLine = market.funding
+    ? `Funding(hourly): ${market.funding.hourlyRate >= 0 ? '+' : ''}${(market.funding.hourlyRate * 100).toFixed(4)}% (ann ${annStr}, 7d ${market.funding.pctRank7d === null ? 'N/A' : `P${Math.round(market.funding.pctRank7d)}`}, ${describeFundingTrend(market.funding.delta8h)}) [${market.funding.crowdingSide.toUpperCase()}]`
     : 'Funding(hourly): N/A';
 
-  const lagLine = `DataLag: 15m=${marketV2.tf15m ? `${marketV2.tf15m.lagMinutes}m` : 'N/A'}, 1h=${marketV2.tf1h ? `${marketV2.tf1h.lagMinutes}m` : 'N/A'}, 4h=${marketV2.tf4h ? `${marketV2.tf4h.lagMinutes}m` : 'N/A'}`;
+  const lagLine = `DataLag: 15m=${market.tf15m ? `${market.tf15m.lagMinutes}m` : 'N/A'}, 1h=${market.tf1h ? `${market.tf1h.lagMinutes}m` : 'N/A'}, 4h=${market.tf4h ? `${market.tf4h.lagMinutes}m` : 'N/A'}`;
 
   const sec3 = [
     '=== [3] MULTI-TIMEFRAME CLOSED MARKET STRUCTURE (strictly closed bars <= t) ===',
-    `MTF_Alignment: ${marketV2.mtfAlignment.toUpperCase()}`,
-    `${fmtTf('15m(2h)', marketV2.tf15m, signal.side)} | ${fmtTf('1h(6h)', marketV2.tf1h, signal.side)} | ${fmtTf('4h(24h)', marketV2.tf4h, signal.side)}`,
+    `MTF_Alignment: ${market.mtfAlignment.toUpperCase()}`,
+    `${fmtTf('15m(2h)', market.tf15m, signal.side)} | ${fmtTf('1h(6h)', market.tf1h, signal.side)} | ${fmtTf('4h(24h)', market.tf4h, signal.side)}`,
     rsLine,
-    `VolState: ${marketV2.volatility.volRegime.toUpperCase()} (vol${volRankStr}, bbWidth${bbRankStr}) | RangePos: ${rangeStr}`,
+    `VolState: ${market.volatility.volRegime.toUpperCase()} (vol${volRankStr}, bbWidth${bbRankStr}) | RangePos: ${rangeStr}`,
     `${fundingLine} | ${lagLine}`,
   ];
 
   // Section 4: Anonymized Macro & Sector Intel
-  const fgText = intelV2.fearGreedBucket
-    ? `${intelV2.fearGreedBucket.rangeLabel} (${intelV2.fearGreedBucket.classification}, ${intelV2.fearGreedBucket.change24hDirection})`
+  const fgText = intel.fearGreedBucket
+    ? `${intel.fearGreedBucket.rangeLabel} (${intel.fearGreedBucket.classification}, ${intel.fearGreedBucket.change24hDirection})`
     : 'N/A';
   const zText =
-    intelV2.newsVolumeZScore6h === null
-      ? intelV2.mediaCoverageMode === 'macro_and_exchange_only'
+    intel.newsVolumeZScore6h === null
+      ? intel.mediaCoverageMode === 'macro_and_exchange_only'
         ? 'N/A (sparse feed)'
         : 'N/A'
-      : `${fmtSignedNum(intelV2.newsVolumeZScore6h, 2)}σ`;
+      : `${fmtSignedNum(intel.newsVolumeZScore6h, 2)}σ`;
   const sec4 = [
     '=== [4] ANONYMIZED MACRO & SECTOR INTEL (strictly effective_available_at_ms <= t) ===',
-    `IntelCoverage: ${intelV2.mediaCoverageMode.toUpperCase()} | MacroShock6h: ${intelV2.macroRiskLevel6h === null ? 'N/A' : `${intelV2.macroRiskLevel6h}/4`} | Target/SectorShock6h: ${intelV2.assetOrSectorShock6h === null ? 'N/A' : `${intelV2.assetOrSectorShock6h}/4`} | DominantEvent6h: ${intelV2.dominantEventCategory6h}`,
-    `Sentiment: 6h=${fmtSignedNum(intelV2.sentiment6h, 2)}, 24h=${fmtSignedNum(intelV2.sentiment24h, 2)} (${describeSentimentShift(intelV2.sentimentShift)}) | NewsBurstZ: ${zText} | IntelBiasForSignal: ${intelV2.eventDirectionalBias.toUpperCase()}`,
+    `IntelCoverage: ${intel.mediaCoverageMode.toUpperCase()} | MacroShock6h: ${intel.macroRiskLevel6h === null ? 'N/A' : `${intel.macroRiskLevel6h}/4`} | Target/SectorShock6h: ${intel.assetOrSectorShock6h === null ? 'N/A' : `${intel.assetOrSectorShock6h}/4`} | DominantEvent6h: ${intel.dominantEventCategory6h}`,
+    `Sentiment: 6h=${fmtSignedNum(intel.sentiment6h, 2)}, 24h=${fmtSignedNum(intel.sentiment24h, 2)} (${describeSentimentShift(intel.sentimentShift)}) | NewsBurstZ: ${zText} | IntelBiasForSignal: ${intel.eventDirectionalBias.toUpperCase()}`,
     `MarketFearGreed: ${fgText}`,
   ];
 

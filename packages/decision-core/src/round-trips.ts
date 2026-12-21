@@ -9,7 +9,7 @@ export type RoundTripMarketType = 'perp' | 'hip3_perp';
 export type RoundTripDirection = 'long' | 'short';
 
 /**
- * 7 枚举数学完备互斥行为语义分区（锦鲤雷达 V2 与决策 V2 唯一共用定义）
+ * 7 枚举数学完备互斥行为语义分区（锦鲤雷达 与决策 唯一共用定义）
  */
 export type BehaviorIntentType =
   | 'initial_open'
@@ -108,7 +108,7 @@ export interface RoundTripMtmSummary {
   segments: RoundTripSegmentMtm[];
 }
 
-/** 统一完整持仓轮次输出结构（锦鲤雷达 V2 与决策 V2 100% 同源复用） */
+/** 统一完整持仓轮次输出结构（锦鲤雷达 与决策 100% 同源复用） */
 export interface ReconstructedRoundTrip {
   coin: string;
   marketType: RoundTripMarketType;
@@ -157,7 +157,7 @@ export interface ReconstructRoundTripsOptions {
   asOfMs?: number;
   /** 逻辑加/减仓固定非链式合并窗口（ms），默认 5_000 */
   logicalMergeWindowMs?: number;
-  /** 距首开小于该值的新同向加仓是否不计为独立加仓（ms），默认 0（雷达 V2 可传 60_000） */
+  /** 距首开小于该值的新同向加仓是否不计为独立加仓（ms），默认 0（雷达 可传 60_000） */
   minAddGapFromOpenMs?: number;
   /** 可选：返回指定币种在 asOfMs 前已收盘 1h ATR(14)/close，用于马丁 adverseMoveAtr1h >= 0.8 检测 */
   atr1hPctAt?: (coin: string, asOfMs: number) => number | null;
@@ -217,7 +217,7 @@ function compareTid(a: number | string | null | undefined, b: number | string | 
 }
 
 /**
- * 7 枚举完备互斥行为语义判定纯函数（零分类空洞，供 Round-Trip 与决策 V2 单源共用）。
+ * 7 枚举完备互斥行为语义判定纯函数（零分类空洞，供 Round-Trip 与决策 单源共用）。
  */
 export function classifyBehaviorIntent(params: {
   action: 'open' | 'flip' | 'add';
@@ -595,7 +595,7 @@ function finalizeRoundTrip(
 }
 
 /**
- * 统一完整持仓轮次重构纯函数（锦鲤雷达 V2 与决策 V2 100% 同源复用）：
+ * 统一完整持仓轮次重构纯函数（锦鲤雷达 与决策 100% 同源复用）：
  * - 严格过滤现货（`marketType === 'spot'` 或 `@` 开头标的）；
  * - 基于 `startPosition` / `dir` 隔离窗口前存量仓位（`isPreExistingPosition = true`），绝不将存量平仓误判为反向开仓；
  * - 同 `oid` / 同非空 `twapId` / 固定 5s 非链式窗口逻辑加仓与减仓去碎单合并；

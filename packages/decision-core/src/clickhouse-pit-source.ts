@@ -28,7 +28,7 @@ export const DEFAULT_MACRO_INDEX_STALENESS_MS = 48 * 3_600_000;
 const DAY_MS = 86_400_000;
 
 /**
- * V2 点时交易者成交明细（向上兼容 V1 PitFill 与 RoundTripFillInput，可直接喂给 reconstructRoundTrips）
+ * 点时交易者成交明细（向上兼容 V1 PitFill 与 RoundTripFillInput，可直接喂给 reconstructRoundTrips）
  */
 export interface RichPitFill extends PitFill, RoundTripFillInput {
   tid: string;
@@ -46,7 +46,7 @@ export interface RichPitFill extends PitFill, RoundTripFillInput {
   hash: string;
 }
 
-/** V2 点时已收盘 K 线（向上兼容 V1 PitCandle） */
+/** 点时已收盘 K 线（向上兼容 V1 PitCandle） */
 export interface RichPitCandle extends PitCandle {
   interval: PitCandleInterval;
   volume: number;
@@ -55,12 +55,12 @@ export interface RichPitCandle extends PitCandle {
   isClosed: true;
 }
 
-/** V2 点时资金费率记录（向上兼容 V1 PitFunding） */
+/** 点时资金费率记录（向上兼容 V1 PitFunding） */
 export interface RichPitFunding extends PitFunding {
   premium: number;
 }
 
-/** V2 点时持仓与浮亏快照（含 Unified Account 零双算字段与永续防稀释浮亏率） */
+/** 点时持仓与浮亏快照（含 Unified Account 零双算字段与永续防稀释浮亏率） */
 export interface PitPositionSnapshot {
   snapshotTimeMs: number;
   accountAbstraction: string;
@@ -82,7 +82,7 @@ export interface PitPositionSnapshot {
   positionsJson: string;
 }
 
-/** V2 匿名化行业/媒体情报窗口聚合行（仅来自 echelonfi.v_intel_media_anonymized，物理隔离原文） */
+/** 匿名化行业/媒体情报窗口聚合行（仅来自 echelonfi.v_intel_media_anonymized，物理隔离原文） */
 export interface PitAnonymizedIntelBucket {
   eventCategory: string;
   impactScope: string;
@@ -93,7 +93,7 @@ export interface PitAnonymizedIntelBucket {
   latestEffectiveAvailableAtMs: number;
 }
 
-/** V2 点时宏观情绪/流动性指数（来自 echelonfi.intel_macro_indices） */
+/** 点时宏观情绪/流动性指数（来自 echelonfi.intel_macro_indices） */
 export interface PitMacroIndex {
   indexName: string;
   valueNum: number;
@@ -104,7 +104,7 @@ export interface PitMacroIndex {
   source: string;
 }
 
-/** 扩展 V2 点时数据源契约（完全向后兼容 V1 PointInTimeSource） */
+/** 扩展 点时数据源契约（完全扩展 V1 PointInTimeSource） */
 export interface RichPointInTimeSource extends PointInTimeSource {
   whaleFills(whale: `0x${string}`, fromMs: number, asOfMs: number): Promise<RichPitFill[]>;
   closedCandles(

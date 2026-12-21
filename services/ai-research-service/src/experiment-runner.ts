@@ -158,7 +158,7 @@ export async function loadActiveSkillsFromPg(
 }
 
 /**
- * 按精确版本号从 PG decision.prompt_skills 加载候选/验证版 Skill（如 0.0.2-portfolio）
+ * 按精确版本号从 PG decision.prompt_skills 加载候选/验证版 Skill（如 portfolio）
  */
 export async function loadSkillsByVersionFromPg(
   pgPool: Pool | null | undefined,
@@ -235,19 +235,19 @@ export function evaluateDeterministicV2HeuristicAnswers(
 
   // 2. 多周期趋势共振与震荡过滤
   if (
-    features.marketV2.mtfAlignment === 'strong_aligned' ||
-    features.marketV2.mtfAlignment === 'pullback_in_htf_trend'
+    features.market.mtfAlignment === 'strong_aligned' ||
+    features.market.mtfAlignment === 'pullback_in_htf_trend'
   ) {
     edge += 0.14;
     trap -= 0.1;
     rrScore += 0.7;
     risk0To4 -= 0.3;
-  } else if (features.marketV2.mtfAlignment === 'counter_htf_trend') {
+  } else if (features.market.mtfAlignment === 'counter_htf_trend') {
     edge -= 0.18;
     trap += 0.25;
     rrScore -= 0.7;
     risk0To4 += 0.8;
-  } else if (features.marketV2.mtfAlignment === 'chop_divergent') {
+  } else if (features.market.mtfAlignment === 'chop_divergent') {
     edge -= 0.16;
     trap += 0.22;
     rrScore -= 0.8;
@@ -255,7 +255,7 @@ export function evaluateDeterministicV2HeuristicAnswers(
   }
 
   // 3. 锦鲤历史净盈亏比与连胜连亏
-  const overallPf = features.koiV2.overall.netProfitFactor;
+  const overallPf = features.koi.overall.netProfitFactor;
   if (overallPf !== null) {
     if (overallPf >= 1.8) {
       edge += 0.1;
@@ -266,31 +266,31 @@ export function evaluateDeterministicV2HeuristicAnswers(
       risk0To4 += 0.6;
     }
   }
-  if (features.koiV2.recentForm.streak <= -3) {
+  if (features.koi.recentForm.streak <= -3) {
     edge -= 0.12;
     trap += 0.16;
     risk0To4 += 0.5;
-  } else if (features.koiV2.recentForm.streak >= 2) {
+  } else if (features.koi.recentForm.streak >= 2) {
     edge += 0.05;
   }
 
   // 4. 匿名化宏观与行业情报冲击
-  if (features.intelV2.eventDirectionalBias === 'headwind') {
+  if (features.intel.eventDirectionalBias === 'headwind') {
     edge -= 0.18;
     trap += 0.25;
     risk0To4 += 0.9;
-  } else if (features.intelV2.eventDirectionalBias === 'two_way_shock') {
+  } else if (features.intel.eventDirectionalBias === 'two_way_shock') {
     edge -= 0.12;
     trap += 0.2;
     risk0To4 += 0.8;
   }
-  if ((features.intelV2.macroRiskLevel6h ?? 0) >= 3 || (features.intelV2.assetOrSectorShock6h ?? 0) >= 3) {
+  if ((features.intel.macroRiskLevel6h ?? 0) >= 3 || (features.intel.assetOrSectorShock6h ?? 0) >= 3) {
     trap += 0.2;
     risk0To4 += 0.7;
   }
 
   // 5. 资金费拥挤度与追高偏离
-  if (features.marketV2.funding?.crowdingSide === 'crowded_with_signal') {
+  if (features.market.funding?.crowdingSide === 'crowded_with_signal') {
     edge -= 0.12;
     trap += 0.2;
     risk0To4 += 0.6;
@@ -658,7 +658,7 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       matched_skill_ids: assembled.matchedSkillIds,
       skill_versions: assembled.skillVersions,
       prompt_hash: assembled.promptHash,
-      features_v2_json: JSON.stringify(richFeatures),
+      features_json: JSON.stringify(richFeatures),
       assembled_prompt_input: assembled.input,
       questions_json: assembled.questionsJson,
       model_status: verdictV2.status,
@@ -713,7 +713,7 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       allocatedRatio: combined.sizeMultiplier,
       followProbability: verdictV2.followEdgeProb,
       riskLevel: verdictV2.riskScore1To5 ?? 3,
-      marketRegime: richFeatures.koiV2.currentRegimeBucket1h,
+      marketRegime: richFeatures.koi.currentRegimeBucket1h,
       promptInput: assembled.promptInput,
       features: legacy.features,
       modelFeedback: {

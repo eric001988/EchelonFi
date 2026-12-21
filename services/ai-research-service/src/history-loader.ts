@@ -63,7 +63,7 @@ export interface S3ArchiveImporter {
   importFills(query: S3ArchiveQuery): Promise<NormalizedFill[]>;
 }
 
-/** 默认占位实现（开发与 0.0.1 阶段未挂载 S3 桶时安全跳过） */
+/** 默认占位实现（未挂载 S3 桶时安全跳过） */
 export class NoopS3ArchiveImporter implements S3ArchiveImporter {
   public readonly name = 'noop-s3-archive-importer';
 

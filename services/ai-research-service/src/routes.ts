@@ -111,7 +111,7 @@ const CopyBacktestBodySchema = z
     maxGeminiCalls: z.coerce.number().int().min(0).max(2000).optional(),
     coin: z.string().min(1).max(32).optional(),
     candleInterval: z.enum(['15m', '1h', '4h', '1d']).optional(),
-    decisionVersion: z.enum(['v1', 'v2']).default('v1'),
+    decisionEngineMode: z.enum(['basic', 'skill']).default('basic'),
     skillIds: z.array(z.string().min(1).max(64)).max(16).optional(),
     useLocalClickHouse: z.boolean().default(true),
     maxSingleMarginRatio: z.coerce.number().min(0.01).max(1).optional(),
@@ -893,7 +893,7 @@ export function registerResearchRoutes(params: {
     }
 
     let v2: ReturnType<typeof createV2DecisionResolver> | null = null;
-    if (body.decisionVersion === 'v2') {
+    if (body.decisionEngineMode === 'skill') {
       if (preloadedLocalDataset) {
         const activeSkills = await loadActiveSkillsFromPg(pgPool, body.skillIds);
         v2 = createV2DecisionResolver({
@@ -912,7 +912,7 @@ export function registerResearchRoutes(params: {
           network: config.historyNetwork,
         });
       } else {
-        dataSource.notes.push('本地数据不可用，本次决策使用旧版提示词（v1，并发调用真实模型）');
+        dataSource.notes.push('本地数据不可用，本次决策使用基础提示词（并发调用真实模型）');
       }
     }
 

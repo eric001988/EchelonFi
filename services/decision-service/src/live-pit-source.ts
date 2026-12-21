@@ -3,8 +3,8 @@ import type { NetworkMode } from '@echelonfi/contracts';
 import {
   createClickHousePitSource,
   enforcePointInTimeV2,
-  type ExtendedPointInTimeSourceV2,
-  type PitFillV2,
+  type ExtendedPointInTimeSource,
+  type RichPitFill,
 } from '@echelonfi/decision-core';
 
 const HL_INFO_URL: Record<NetworkMode, string> = {
@@ -71,7 +71,7 @@ export function createLiveHybridPitSource(opts: {
   hotWindowEnabled?: boolean;
   nowFn?: () => number;
   fetchImpl?: typeof fetch;
-}): ExtendedPointInTimeSourceV2 {
+}): ExtendedPointInTimeSource {
   const chSource = createClickHousePitSource({
     network: opts.network,
     url: opts.clickhouseUrl,
@@ -84,8 +84,8 @@ export function createLiveHybridPitSource(opts: {
   const nowFn = opts.nowFn ?? Date.now;
   const doFetch = opts.fetchImpl ?? fetch;
 
-  const hybrid: ExtendedPointInTimeSourceV2 = {
-    async whaleFills(whale, fromMs, asOfMs): Promise<PitFillV2[]> {
+  const hybrid: ExtendedPointInTimeSource = {
+    async whaleFills(whale, fromMs, asOfMs): Promise<RichPitFill[]> {
       const chFills = await chSource.whaleFills(whale, fromMs, asOfMs);
       if (!hotWindowEnabled) return chFills;
 
@@ -120,7 +120,7 @@ export function createLiveHybridPitSource(opts: {
         const rawList = (await res.json()) as RawHlFill[];
         if (!Array.isArray(rawList) || rawList.length === 0) return chFills;
 
-        const byTid = new Map<string, PitFillV2>();
+        const byTid = new Map<string, RichPitFill>();
         for (const f of chFills) byTid.set(f.tid, f);
 
         const traderLower = whale.trim().toLowerCase();

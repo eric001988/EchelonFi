@@ -16,12 +16,12 @@ import {
   type PitAnonymizedIntelBucket,
   type PitAssetClass,
   type PitCandleInterval,
-  type PitCandleV2,
-  type PitFillV2,
-  type PitFundingV2,
+  type RichPitCandle,
+  type RichPitFill,
+  type RichPitFunding,
   type PitMacroIndex,
   type PitPositionSnapshot,
-  type ExtendedPointInTimeSourceV2,
+  type ExtendedPointInTimeSource,
 } from '@echelonfi/decision-core';
 import type { CopyBacktestCandle, RawSimFill } from './copy-preview-simulator.js';
 
@@ -29,7 +29,7 @@ const DAY_MS = 86_400_000;
 const DEFAULT_CH_RO_DEV_PASSWORD = 'echelonfi_ro_dev';
 const HL_FILLS_TRUNCATION_THRESHOLD = 10_000;
 
-/** 带 V2 完整元数据的本地成交（同时兼容 RawSimFill 与 PitFillV2） */
+/** 带 V2 完整元数据的本地成交（同时兼容 RawSimFill 与 RichPitFill） */
 export interface LocalRawSimFill extends RawSimFill {
   whaleAddress: `0x${string}`;
   tidStr: string;
@@ -101,11 +101,11 @@ export interface LocalClickHouseDataset {
   simStartMs: number;
   simEndMs: number;
   rawFills: LocalRawSimFill[];
-  fillsByWhale: Map<string, PitFillV2[]>;
-  candlesByInterval: Record<PitCandleInterval, Map<string, PitCandleV2[]>>;
+  fillsByWhale: Map<string, RichPitFill[]>;
+  candlesByInterval: Record<PitCandleInterval, Map<string, RichPitCandle[]>>;
   /** 供 copy-preview-simulator 使用的 1h K 线（仅含开盘/高低收/量，time 单位秒） */
   candles1hForSim: Map<string, CopyBacktestCandle[]>;
-  fundingByCoin: Map<string, PitFundingV2[]>;
+  fundingByCoin: Map<string, RichPitFunding[]>;
   snapshotsByWhale: Map<string, PitPositionSnapshot[]>;
   intelEvents: LocalIntelEventRow[];
   macroIndicesByName: Map<string, PitMacroIndex[]>;
@@ -115,7 +115,7 @@ export interface LocalClickHouseDataset {
   whaleDataStartMs: Map<string, number>;
   whaleHitLimit: Map<string, boolean>;
   hasLocalData: boolean;
-  pitSource: InMemoryPitSourceV2;
+  pitSource: RichInMemoryPitSource;
   liveChPitSource: ClickHousePitSource;
   loadStats: LocalDatasetLoadStats;
 }
@@ -241,12 +241,12 @@ function lowerBound<T>(arr: readonly T[], target: number, keyOf: (item: T) => nu
   return lo;
 }
 
-export interface InMemoryPitSourceV2Input {
-  fillsByWhale: Map<string, PitFillV2[]> | Record<string, PitFillV2[]>;
-  candles15m?: Map<string, PitCandleV2[]> | Record<string, PitCandleV2[]>;
-  candles1h?: Map<string, PitCandleV2[]> | Record<string, PitCandleV2[]>;
-  candles4h?: Map<string, PitCandleV2[]> | Record<string, PitCandleV2[]>;
-  fundingByCoin?: Map<string, PitFundingV2[]> | Record<string, PitFundingV2[]>;
+export interface RichInMemoryPitSourceInput {
+  fillsByWhale: Map<string, RichPitFill[]> | Record<string, RichPitFill[]>;
+  candles15m?: Map<string, RichPitCandle[]> | Record<string, RichPitCandle[]>;
+  candles1h?: Map<string, RichPitCandle[]> | Record<string, RichPitCandle[]>;
+  candles4h?: Map<string, RichPitCandle[]> | Record<string, RichPitCandle[]>;
+  fundingByCoin?: Map<string, RichPitFunding[]> | Record<string, RichPitFunding[]>;
   snapshotsByWhale?: Map<string, PitPositionSnapshot[]> | Record<string, PitPositionSnapshot[]>;
   intelEvents?: readonly LocalIntelEventRow[];
   macroIndicesByName?: Map<string, PitMacroIndex[]> | Record<string, PitMacroIndex[]>;
@@ -264,22 +264,22 @@ function toMap<T>(src: Map<string, T> | Record<string, T> | undefined, lowercase
 }
 
 /**
- * 内存高速零前视 PointInTimeSourceV2：
- * - 完全实现 @echelonfi/decision-core 的 PointInTimeSourceV2 契约；
+ * 内存高速零前视 RichPointInTimeSource：
+ * - 完全实现 @echelonfi/decision-core 的 RichPointInTimeSource 契约；
  * - 源码零 Date.now() / new Date() 依赖，全部查询基于二分查找与严格点时截断；
  * - 情报窗口严格复刻 ClickHousePitSource 的 Immutable First-Seen + 双时间戳门控 + 跨语种去重。
  */
-export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
-  private readonly fillsByWhale: Map<string, PitFillV2[]>;
-  private readonly candlesByInterval: Record<PitCandleInterval, Map<string, PitCandleV2[]>>;
-  private readonly fundingByCoin: Map<string, PitFundingV2[]>;
+export class RichInMemoryPitSource implements ExtendedPointInTimeSource {
+  private readonly fillsByWhale: Map<string, RichPitFill[]>;
+  private readonly candlesByInterval: Record<PitCandleInterval, Map<string, RichPitCandle[]>>;
+  private readonly fundingByCoin: Map<string, RichPitFunding[]>;
   private readonly snapshotsByWhale: Map<string, PitPositionSnapshot[]>;
   private readonly intelBySymbol: Map<string, LocalIntelEventRow[]>;
   private readonly allIntelEvents: LocalIntelEventRow[];
   private readonly macroIndicesByName: Map<string, PitMacroIndex[]>;
   private readonly dataStartByWhale: Map<string, number>;
 
-  constructor(input: InMemoryPitSourceV2Input) {
+  constructor(input: RichInMemoryPitSourceInput) {
     this.fillsByWhale = new Map();
     for (const [whale, list] of toMap(input.fillsByWhale, true).entries()) {
       const cleaned = list
@@ -289,11 +289,11 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
     }
 
     const buildCandlesMap = (
-      src: Map<string, PitCandleV2[]> | Record<string, PitCandleV2[]> | undefined,
+      src: Map<string, RichPitCandle[]> | Record<string, RichPitCandle[]> | undefined,
       interval: PitCandleInterval,
-    ): Map<string, PitCandleV2[]> => {
+    ): Map<string, RichPitCandle[]> => {
       const intervalMs = CANDLE_INTERVAL_MS[interval];
-      const out = new Map<string, PitCandleV2[]>();
+      const out = new Map<string, RichPitCandle[]>();
       for (const [coin, bars] of toMap(src, false).entries()) {
         const cleaned = bars
           .filter((b) => b.isClosed && b.closeMs > b.openMs && b.closeMs >= b.openMs + intervalMs)
@@ -359,7 +359,7 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
     return start <= asOfMs ? start : null;
   }
 
-  whaleFillsSync(whale: `0x${string}`, fromMs: number, asOfMs: number): PitFillV2[] {
+  whaleFillsSync(whale: `0x${string}`, fromMs: number, asOfMs: number): RichPitFill[] {
     assertIntegerMs(fromMs, 'fromMs', 'whaleFills');
     assertIntegerMs(asOfMs, 'asOfMs', 'whaleFills');
     if (fromMs >= asOfMs) return [];
@@ -372,7 +372,7 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
     return list.slice(startIdx, endIdx);
   }
 
-  async whaleFills(whale: `0x${string}`, fromMs: number, asOfMs: number): Promise<PitFillV2[]> {
+  async whaleFills(whale: `0x${string}`, fromMs: number, asOfMs: number): Promise<RichPitFill[]> {
     return this.whaleFillsSync(whale, fromMs, asOfMs);
   }
 
@@ -381,7 +381,7 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
     interval: PitCandleInterval,
     count: number,
     asOfMs: number,
-  ): PitCandleV2[] {
+  ): RichPitCandle[] {
     assertIntegerMs(asOfMs, 'asOfMs', 'closedCandles');
     if (!Number.isInteger(count) || count <= 0) return [];
     const intervalMs = CANDLE_INTERVAL_MS[interval];
@@ -414,11 +414,11 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
     interval: PitCandleInterval,
     count: number,
     asOfMs: number,
-  ): Promise<PitCandleV2[]> {
+  ): Promise<RichPitCandle[]> {
     return this.closedCandlesSync(coin, interval, count, asOfMs);
   }
 
-  fundingHistorySync(coin: string, fromMs: number, asOfMs: number): PitFundingV2[] {
+  fundingHistorySync(coin: string, fromMs: number, asOfMs: number): RichPitFunding[] {
     assertIntegerMs(fromMs, 'fromMs', 'fundingHistory');
     assertIntegerMs(asOfMs, 'asOfMs', 'fundingHistory');
     if (fromMs > asOfMs) return [];
@@ -430,11 +430,11 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
     return list.slice(startIdx, endIdx);
   }
 
-  async fundingHistory(coin: string, fromMs: number, asOfMs: number): Promise<PitFundingV2[]> {
+  async fundingHistory(coin: string, fromMs: number, asOfMs: number): Promise<RichPitFunding[]> {
     return this.fundingHistorySync(coin, fromMs, asOfMs);
   }
 
-  fundingAtSync(coin: string, asOfMs: number): PitFundingV2 | null {
+  fundingAtSync(coin: string, asOfMs: number): RichPitFunding | null {
     assertIntegerMs(asOfMs, 'asOfMs', 'fundingAt');
     const list = lookupCoinMap(this.fundingByCoin, coin);
     if (!list || list.length === 0) return null;
@@ -442,7 +442,7 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
     return endIdx > 0 ? list[endIdx - 1]! : null;
   }
 
-  async fundingAt(coin: string, asOfMs: number): Promise<PitFundingV2 | null> {
+  async fundingAt(coin: string, asOfMs: number): Promise<RichPitFunding | null> {
     return this.fundingAtSync(coin, asOfMs);
   }
 
@@ -664,8 +664,8 @@ export class InMemoryPitSourceV2 implements ExtendedPointInTimeSourceV2 {
   }
 }
 
-export function createInMemoryPitSourceV2(input: InMemoryPitSourceV2Input): InMemoryPitSourceV2 {
-  return new InMemoryPitSourceV2(input);
+export function createRichInMemoryPitSource(input: RichInMemoryPitSourceInput): RichInMemoryPitSource {
+  return new RichInMemoryPitSource(input);
 }
 
 /**
@@ -713,7 +713,7 @@ export async function loadUniverseMetaFromPg(
  * - 强制只读账号 `echelon_research_ro`（绝不接触 `echelonfi_raw.*`）；
  * - 一次性批量拉取 hl_trader_fills / hl_candles(15m/1h/4h, is_closed=1) / hl_funding_rates /
  *   hl_trader_position_snapshots / intel_asset_category_events / intel_macro_indices + PG 371 币 max_leverage；
- * - 封装为毫秒级 InMemoryPitSourceV2（并同时暴露直连 ClickHousePitSource），支持无本地数据时平滑回退。
+ * - 封装为毫秒级 RichInMemoryPitSource（并同时暴露直连 ClickHousePitSource），支持无本地数据时平滑回退。
  */
 export class ChDatasetLoader {
   readonly url: string;
@@ -929,7 +929,7 @@ FORMAT JSONEachRow
     ]);
 
     const rawFills: LocalRawSimFill[] = [];
-    const fillsByWhale = new Map<string, PitFillV2[]>();
+    const fillsByWhale = new Map<string, RichPitFill[]>();
     const whaleDataStartMs = new Map<string, number>();
     const whaleHitLimit = new Map<string, boolean>();
     for (const addr of whaleAddresses) {
@@ -1194,9 +1194,9 @@ FORMAT JSONEachRow
     const parseCandles = (
       rows: Record<string, unknown>[],
       interval: PitCandleInterval,
-    ): Map<string, PitCandleV2[]> => {
+    ): Map<string, RichPitCandle[]> => {
       const intervalMs = CANDLE_INTERVAL_MS[interval];
-      const map = new Map<string, PitCandleV2[]>();
+      const map = new Map<string, RichPitCandle[]>();
       for (const r of rows) {
         const coin = String(r.coin ?? '');
         const openMs = toFinite(r.open_time_ms);
@@ -1248,7 +1248,7 @@ FORMAT JSONEachRow
       }
     }
 
-    const fundingByCoin = new Map<string, PitFundingV2[]>();
+    const fundingByCoin = new Map<string, RichPitFunding[]>();
     for (const r of fundingRows) {
       const coin = String(r.coin ?? '');
       if (!coin) continue;
@@ -1311,7 +1311,7 @@ FORMAT JSONEachRow
       assetClassByCoin.set(meta.coin, meta.assetClass);
     }
 
-    const pitSource = createInMemoryPitSourceV2({
+    const pitSource = createRichInMemoryPitSource({
       fillsByWhale,
       candles15m,
       candles1h,

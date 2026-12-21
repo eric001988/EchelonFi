@@ -1,15 +1,15 @@
-import type { NetworkMode, RescoreRadarV2Response } from '@echelonfi/contracts';
+import type { NetworkMode, RescoreRadarResponse } from '@echelonfi/contracts';
 import {
-  evaluateKoiCandidateV2,
-  type KoiV2EvaluationResult,
-} from './v2-engine.js';
-import type { RadarClickHouseDataSource } from './v2-data-source.js';
-import type { CandidateSelectionMode, KoiRadarV2Repository } from './v2-repository.js';
+  evaluateKoiCandidate,
+  type KoiEvaluationResult,
+} from './radar-engine.js';
+import type { RadarClickHouseDataSource } from './radar-data-source.js';
+import type { CandidateSelectionMode, KoiRadarRepository } from './radar-repository.js';
 import type { WhaleRadarRepository } from './repository.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export interface RunRadarV2RescoreParams {
+export interface RunRadarRescoreParams {
   network: NetworkMode;
   rulesetVersion?: string;
   addresses?: string[];
@@ -23,29 +23,29 @@ export interface RunRadarV2RescoreParams {
   concurrency?: number;
 }
 
-export interface RunRadarV2RescoreOutput {
-  summary: RescoreRadarV2Response;
-  results: KoiV2EvaluationResult[];
+export interface RunRadarRescoreOutput {
+  summary: RescoreRadarResponse;
+  results: KoiEvaluationResult[];
   projectedQualifiedCount: number;
   updatedExistingRejectedCount: number;
 }
 
 /**
  * 锦鲤雷达 V2 端到端数据中心重算编排器：
- * 1. 从 PG 加载目标版本化规则集（默认 active / v2.0.0-baseline）与币种流动性分档表；
+ * 1. 从 PG 加载目标版本化规则集（默认 active / 0.0.2-baseline）与币种流动性分档表；
  * 2. 从 PG radar.trader_candidates 读取已回溯（backfilled）或指定候选地址；
  * 3. 经只读账号 echelon_research_ro 从 ClickHouse 并行拉取交易者成交/资金费/账本/持仓快照与共享缓存多周期 K 线/资金费率；
- * 4. 逐地址运行严格 PIT 的 evaluateKoiCandidateV2（复用 decision-core reconstructRoundTrips + computeRoundTripMtM）；
+ * 4. 逐地址运行严格 PIT 的 evaluateKoiCandidate（复用 decision-core reconstructRoundTrips + computeRoundTripMtM）；
  * 5. 批量写回 PG radar.trader_candidates 并同步投影优质锦鲤与反作弊状态至 radar.whales。
  */
-export async function runRadarV2Rescore(
+export async function runRadarRescore(
   deps: {
     chSource: RadarClickHouseDataSource;
-    v2Repo: KoiRadarV2Repository;
+    v2Repo: KoiRadarRepository;
     legacyRepo: WhaleRadarRepository;
   },
-  params: RunRadarV2RescoreParams,
-): Promise<RunRadarV2RescoreOutput> {
+  params: RunRadarRescoreParams,
+): Promise<RunRadarRescoreOutput> {
   const startedAt = Date.now();
   const network = params.network;
   const asOfMs = params.asOfMs ?? Date.now();
@@ -95,7 +95,7 @@ export async function runRadarV2Rescore(
   }
 
   const marketCache = deps.chSource.createMarketDataCache(fromMs, asOfMs);
-  const results: KoiV2EvaluationResult[] = [];
+  const results: KoiEvaluationResult[] = [];
   const concurrency = Math.max(1, Math.min(8, params.concurrency ?? 4));
 
   let cursor = 0;
@@ -106,7 +106,7 @@ export async function runRadarV2Rescore(
       if (bundle.coins.length > 0) {
         await marketCache.ensureCoinsLoaded(bundle.coins);
       }
-      const evaluation = evaluateKoiCandidateV2({
+      const evaluation = evaluateKoiCandidate({
         address: target.address,
         asOfMs,
         windowDays,
@@ -183,7 +183,7 @@ export async function runRadarV2Rescore(
       candleCoverageRatio: r.candleCoverageRatio,
     }));
 
-  const summary: RescoreRadarV2Response = {
+  const summary: RescoreRadarResponse = {
     network,
     rulesetVersion: ruleset.rulesetVersion,
     asOfMs,

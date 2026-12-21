@@ -3,22 +3,22 @@ import {
   buildPrompt,
   createDecisionsApi,
   DECISION_QUESTIONS,
-  DECISION_QUESTIONS_V2,
+  SKILL_DECISION_QUESTIONS,
   evaluateWithModel,
-  evaluateWithModelV2,
+  evaluateWithSkillModel,
   MODEL_HANG_GUARD_MS,
   MODEL_UNAVAILABLE_PREFIX,
-  type AssembledPromptV2,
+  type AssembledPrompt,
   type DecisionFeatures,
   type DecisionsApi,
   type ModelVerdict,
-  type ModelVerdictV2,
+  type SkillModelVerdict,
   type RiskPreference,
 } from '@echelonfi/decision-core';
 
 export {
   DECISION_QUESTIONS,
-  DECISION_QUESTIONS_V2,
+  SKILL_DECISION_QUESTIONS,
   MODEL_HANG_GUARD_MS,
   MODEL_UNAVAILABLE_PREFIX,
   type DecisionsApi,
@@ -78,13 +78,13 @@ export class GeminiShadowClient {
   }
 
   /**
-   * V2 决策评估入口：消费 Prompt Assembler 产物与 5 题正交 DECISION_QUESTIONS_V2，
+   * V2 决策评估入口：消费 Prompt Assembler 产物与 5 题正交 SKILL_DECISION_QUESTIONS，
    * 完整保留 ChoiceAnswer.probabilities、ScoreAnswer.score、noul 及原始 rawResponse JSON。
    */
-  async evaluateV2(
-    assembled: AssembledPromptV2,
-  ): Promise<{ verdict: ModelVerdictV2; shadowModel: ShadowModelResult }> {
-    const verdict = await evaluateWithModelV2(this.decisions, assembled, {
+  async evaluateWithSkills(
+    assembled: AssembledPrompt,
+  ): Promise<{ verdict: SkillModelVerdict; shadowModel: ShadowModelResult }> {
+    const verdict = await evaluateWithSkillModel(this.decisions, assembled, {
       hangGuardMs: this.hangGuardMs,
       redactApiKey: this.apiKey,
     });

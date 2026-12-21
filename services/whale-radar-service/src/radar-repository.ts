@@ -12,13 +12,13 @@ import type {
   WhaleTier,
 } from '@echelonfi/contracts';
 import { AppError } from '@echelonfi/service-kit';
-import type { CoinLiquidityInfo, KoiV2EvaluationResult } from './v2-engine.js';
+import type { CoinLiquidityInfo, KoiEvaluationResult } from './radar-engine.js';
 import {
-  BASELINE_V2_RULESET_VERSION,
+  DEFAULT_KOI_RULESET_VERSION,
   buildRulesetConfigFromJson,
-  DEFAULT_KOI_RULESET_V2_BASELINE,
+  DEFAULT_KOI_RULESET_CONFIG,
   type KoiFilterRulesetConfig,
-} from './v2-ruleset.js';
+} from './radar-ruleset.js';
 import {
   classifyKoiRiskProfile,
   DEFAULT_ACTIVITY_RULES,
@@ -193,7 +193,7 @@ function toCandidateDto(row: TraderCandidateRow): KoiCandidateDto {
 }
 
 /** 锦鲤雷达 V2 PostgreSQL 数据访问层（读写 radar.filter_rulesets / trader_candidates / whales + 只读 data_center.slice_universe_coins） */
-export class KoiRadarV2Repository {
+export class KoiRadarRepository {
   private readonly pool: Pool;
   private readonly activityRules: WhaleActivityRules;
 
@@ -202,7 +202,7 @@ export class KoiRadarV2Repository {
     this.activityRules = activityRules;
   }
 
-  /** 幂等初始化默认基线规则集 v2.0.0-baseline，返回当前生效版本 */
+  /** 幂等初始化默认基线规则集 0.0.2-baseline，返回当前生效版本 */
   async ensureBaselineRuleset(): Promise<KoiFilterRulesetConfig> {
     const activeRes = await this.pool.query<FilterRulesetRow>(
       `SELECT * FROM radar.filter_rulesets WHERE status = 'active' ORDER BY activated_at DESC NULLS LAST, created_at DESC LIMIT 1`,
@@ -211,7 +211,7 @@ export class KoiRadarV2Repository {
       return this.rowToConfig(activeRes.rows[0]);
     }
 
-    const base = DEFAULT_KOI_RULESET_V2_BASELINE;
+    const base = DEFAULT_KOI_RULESET_CONFIG;
     const inserted = await this.pool.query<FilterRulesetRow>(
       `INSERT INTO radar.filter_rulesets (
         ruleset_version, name, description, status,
@@ -258,7 +258,7 @@ export class KoiRadarV2Repository {
       [version],
     );
     if (!res.rows[0]) {
-      if (version === BASELINE_V2_RULESET_VERSION) {
+      if (version === DEFAULT_KOI_RULESET_VERSION) {
         return this.ensureBaselineRuleset();
       }
       throw new AppError('NOT_FOUND', `未找到筛选规则集版本: ${version}`, 404);
@@ -622,7 +622,7 @@ export class KoiRadarV2Repository {
   /** 将 V2 评分与反作弊结果批量落盘 PG radar.trader_candidates（保留既有 l1/l2/legacy 元数据） */
   async saveCandidateEvaluations(
     network: NetworkMode,
-    results: readonly KoiV2EvaluationResult[],
+    results: readonly KoiEvaluationResult[],
   ): Promise<number> {
     if (results.length === 0) return 0;
     const client = await this.pool.connect();
@@ -739,7 +739,7 @@ export class KoiRadarV2Repository {
    * - 不删除历史对照样本，不覆盖人工 demoted / whitelisted 状态。
    */
   async projectEvaluationsToWhales(
-    results: readonly KoiV2EvaluationResult[],
+    results: readonly KoiEvaluationResult[],
     discoverySourceByAddr: ReadonlyMap<string, 'trades_slice_funnel' | 'manual' | 'legacy_migration'>,
     baselineModelVersion: string,
   ): Promise<{ upsertedQualifiedCount: number; updatedExistingRejectedCount: number }> {

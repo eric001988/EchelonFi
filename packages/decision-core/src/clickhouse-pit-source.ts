@@ -30,7 +30,7 @@ const DAY_MS = 86_400_000;
 /**
  * V2 点时交易者成交明细（向上兼容 V1 PitFill 与 RoundTripFillInput，可直接喂给 reconstructRoundTrips）
  */
-export interface PitFillV2 extends PitFill, RoundTripFillInput {
+export interface RichPitFill extends PitFill, RoundTripFillInput {
   tid: string;
   oid: string | null;
   twapId: string | null;
@@ -47,7 +47,7 @@ export interface PitFillV2 extends PitFill, RoundTripFillInput {
 }
 
 /** V2 点时已收盘 K 线（向上兼容 V1 PitCandle） */
-export interface PitCandleV2 extends PitCandle {
+export interface RichPitCandle extends PitCandle {
   interval: PitCandleInterval;
   volume: number;
   quoteVolume: number;
@@ -56,7 +56,7 @@ export interface PitCandleV2 extends PitCandle {
 }
 
 /** V2 点时资金费率记录（向上兼容 V1 PitFunding） */
-export interface PitFundingV2 extends PitFunding {
+export interface RichPitFunding extends PitFunding {
   premium: number;
 }
 
@@ -105,16 +105,16 @@ export interface PitMacroIndex {
 }
 
 /** 扩展 V2 点时数据源契约（完全向后兼容 V1 PointInTimeSource） */
-export interface PointInTimeSourceV2 extends PointInTimeSource {
-  whaleFills(whale: `0x${string}`, fromMs: number, asOfMs: number): Promise<PitFillV2[]>;
+export interface RichPointInTimeSource extends PointInTimeSource {
+  whaleFills(whale: `0x${string}`, fromMs: number, asOfMs: number): Promise<RichPitFill[]>;
   closedCandles(
     coin: string,
     interval: PitCandleInterval,
     count: number,
     asOfMs: number,
-  ): Promise<PitCandleV2[]>;
-  fundingHistory(coin: string, fromMs: number, asOfMs: number): Promise<PitFundingV2[]>;
-  fundingAt(coin: string, asOfMs: number): Promise<PitFundingV2 | null>;
+  ): Promise<RichPitCandle[]>;
+  fundingHistory(coin: string, fromMs: number, asOfMs: number): Promise<RichPitFunding[]>;
+  fundingAt(coin: string, asOfMs: number): Promise<RichPitFunding | null>;
   positionSnapshotAt(
     trader: `0x${string}`,
     asOfMs: number,
@@ -257,7 +257,7 @@ function parseJsonEachRow<T extends Record<string, unknown>>(body: string): T[] 
  * - 实现规范第 7.1 节全部 6 类点时查询，并向下兼容 V1 `PointInTimeSource`；
  * - 所有返回结果在 JS 侧二次执行防前视断言（SQL + JS 双保险），源码零系统时钟依赖。
  */
-export class ClickHousePitSource implements PointInTimeSourceV2 {
+export class ClickHousePitSource implements RichPointInTimeSource {
   readonly url: string;
   readonly database: string;
   readonly username: string;
@@ -323,7 +323,7 @@ export class ClickHousePitSource implements PointInTimeSourceV2 {
     whale: `0x${string}`,
     fromMs: number,
     asOfMs: number,
-  ): Promise<PitFillV2[]> {
+  ): Promise<RichPitFill[]> {
     assertValidTimestamp(fromMs, 'fromMs', 'whaleFills');
     assertValidTimestamp(asOfMs, 'asOfMs', 'whaleFills');
     if (fromMs >= asOfMs) return [];
@@ -368,7 +368,7 @@ FORMAT JSONEachRow
       asOfMs,
     });
 
-    const out: PitFillV2[] = [];
+    const out: RichPitFill[] = [];
     for (const r of rows) {
       const timeMs = toFiniteNumber(r.fill_time_ms, 'fill_time_ms', 'whaleFills', asOfMs);
       const coin = String(r.coin ?? '');
@@ -429,7 +429,7 @@ FORMAT JSONEachRow
     interval: PitCandleInterval,
     count: number,
     asOfMs: number,
-  ): Promise<PitCandleV2[]> {
+  ): Promise<RichPitCandle[]> {
     assertValidTimestamp(asOfMs, 'asOfMs', 'closedCandles');
     if (!Number.isInteger(count) || count <= 0) return [];
     const intervalMs = CANDLE_INTERVAL_MS[interval];
@@ -473,7 +473,7 @@ FORMAT JSONEachRow
       count,
     });
 
-    const out: PitCandleV2[] = [];
+    const out: RichPitCandle[] = [];
     for (const r of rows) {
       const openMs = toFiniteNumber(r.open_time_ms, 'open_time_ms', 'closedCandles', asOfMs);
       const closeMs = toFiniteNumber(r.close_time_ms, 'close_time_ms', 'closedCandles', asOfMs);
@@ -513,7 +513,7 @@ FORMAT JSONEachRow
     coin: string,
     fromMs: number,
     asOfMs: number,
-  ): Promise<PitFundingV2[]> {
+  ): Promise<RichPitFunding[]> {
     assertValidTimestamp(fromMs, 'fromMs', 'fundingHistory');
     assertValidTimestamp(asOfMs, 'asOfMs', 'fundingHistory');
     if (fromMs > asOfMs) return [];
@@ -540,7 +540,7 @@ FORMAT JSONEachRow
       asOfMs,
     });
 
-    const out: PitFundingV2[] = [];
+    const out: RichPitFunding[] = [];
     for (const r of rows) {
       const timeMs = toFiniteNumber(r.funding_time_ms, 'funding_time_ms', 'fundingHistory', asOfMs);
       if (timeMs < fromMs || timeMs > asOfMs) {
@@ -562,7 +562,7 @@ FORMAT JSONEachRow
   /**
    * 3b. 最近一条资金费率（严格 funding_time_ms <= asOfMs）
    */
-  async fundingAt(coin: string, asOfMs: number): Promise<PitFundingV2 | null> {
+  async fundingAt(coin: string, asOfMs: number): Promise<RichPitFunding | null> {
     assertValidTimestamp(asOfMs, 'asOfMs', 'fundingAt');
     const normCoin = normalizeCoin(coin);
     const sql = `

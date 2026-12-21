@@ -471,7 +471,7 @@ export function CopyBacktestBoard(props: CopyBacktestBoardProps) {
           useDecisionModel,
           useRealGemini: useDecisionModel,
           useLocalClickHouse: true,
-          decisionVersion: 'v2',
+          decisionEngineMode: 'skill',
           coin: overrides?.coin,
           candleInterval: overrides?.candleInterval ?? candleInterval,
         });

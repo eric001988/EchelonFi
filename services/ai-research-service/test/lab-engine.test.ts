@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import Fastify from 'fastify';
 import type { Pool } from 'pg';
-import type { DecisionsApi, PitCandleV2, PitFillV2, PitFundingV2 } from '@echelonfi/decision-core';
+import type { DecisionsApi, RichPitCandle, RichPitFill, RichPitFunding } from '@echelonfi/decision-core';
 import type { HlInfoReader } from '@echelonfi/hl-sdk';
 import {
   buildModelDecisionOutcomeRow,
@@ -17,7 +17,7 @@ import {
 } from '../src/attribution.js';
 import {
   ChDatasetLoader,
-  createInMemoryPitSourceV2,
+  createRichInMemoryPitSource,
   type LocalClickHouseDataset,
   type LocalIntelEventRow,
   type LocalRawSimFill,
@@ -64,12 +64,12 @@ function makeSyntheticLocalDataset(opts?: {
   const warmupStartMs = startMs - 30 * DAY_MS;
 
   // 构造 1h / 4h / 15m 稳定趋势 K 线（BTC + ETH）
-  const candles1hBtc: PitCandleV2[] = [];
-  const candles1hEth: PitCandleV2[] = [];
-  const candles15mEth: PitCandleV2[] = [];
-  const candles4hEth: PitCandleV2[] = [];
-  const candles4hBtc: PitCandleV2[] = [];
-  const candles15mBtc: PitCandleV2[] = [];
+  const candles1hBtc: RichPitCandle[] = [];
+  const candles1hEth: RichPitCandle[] = [];
+  const candles15mEth: RichPitCandle[] = [];
+  const candles4hEth: RichPitCandle[] = [];
+  const candles4hBtc: RichPitCandle[] = [];
+  const candles15mBtc: RichPitCandle[] = [];
 
   const total1h = 220 + hours + 30;
   const base1hStart = startMs - 220 * HOUR_MS;
@@ -177,7 +177,7 @@ function makeSyntheticLocalDataset(opts?: {
 
   // 热身期 10 轮盈利波段，使锦鲤 30d NetPF > 2.0 且无连亏
   const rawFills: LocalRawSimFill[] = [];
-  const pitFills: PitFillV2[] = [];
+  const pitFills: RichPitFill[] = [];
   let tidSeq = 1;
   const pushFill = (f: {
     coin: string;
@@ -321,12 +321,12 @@ function makeSyntheticLocalDataset(opts?: {
     });
   }
 
-  const fundingEth: PitFundingV2[] = Array.from({ length: total1h }, (_, i) => ({
+  const fundingEth: RichPitFunding[] = Array.from({ length: total1h }, (_, i) => ({
     timeMs: base1hStart + i * HOUR_MS,
     rate: 0.00005,
     premium: 0.00002,
   }));
-  const fundingBtc: PitFundingV2[] = Array.from({ length: total1h }, (_, i) => ({
+  const fundingBtc: RichPitFunding[] = Array.from({ length: total1h }, (_, i) => ({
     timeMs: base1hStart + i * HOUR_MS,
     rate: 0.00004,
     premium: 0.00001,
@@ -406,27 +406,27 @@ function makeSyntheticLocalDataset(opts?: {
     ],
   ]);
 
-  const fillsByWhale = new Map<string, PitFillV2[]>([[W1, pitFills]]);
-  const candles15m = new Map<string, PitCandleV2[]>([
+  const fillsByWhale = new Map<string, RichPitFill[]>([[W1, pitFills]]);
+  const candles15m = new Map<string, RichPitCandle[]>([
     ['ETH', candles15mEth],
     ['BTC', candles15mBtc],
   ]);
-  const candles1h = new Map<string, PitCandleV2[]>([
+  const candles1h = new Map<string, RichPitCandle[]>([
     ['ETH', candles1hEth],
     ['BTC', candles1hBtc],
   ]);
-  const candles4h = new Map<string, PitCandleV2[]>([
+  const candles4h = new Map<string, RichPitCandle[]>([
     ['ETH', candles4hEth],
     ['BTC', candles4hBtc],
   ]);
-  const fundingByCoin = new Map<string, PitFundingV2[]>([
+  const fundingByCoin = new Map<string, RichPitFunding[]>([
     ['ETH', fundingEth],
     ['BTC', fundingBtc],
   ]);
   const whaleDataStartMs = new Map<string, number>([[W1, warmupStartMs]]);
   const whaleHitLimit = new Map<string, boolean>([[W1, false]]);
 
-  const pitSource = createInMemoryPitSourceV2({
+  const pitSource = createRichInMemoryPitSource({
     fillsByWhale,
     candles15m,
     candles1h,
@@ -491,7 +491,7 @@ function makeSyntheticLocalDataset(opts?: {
   };
 }
 
-describe('本地 ClickHouse 高速数据加载器与 InMemoryPitSourceV2', () => {
+describe('本地 ClickHouse 高速数据加载器与 RichInMemoryPitSource', () => {
   it('强制只读账号护栏：禁止使用非 echelon_research_ro 账号构造 ChDatasetLoader', () => {
     assert.throws(
       () => new ChDatasetLoader({ username: 'default' }),
@@ -769,12 +769,12 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
     try {
       const k1 = computeDecisionCacheKey({
         modelName: 'gemini-decision-2',
-        questionsVersion: 'v2.0.0',
+        questionsVersion: '0.0.2-baseline',
         promptHash: 'abc123',
       });
       const k2 = computeDecisionCacheKey({
         modelName: 'gemini-decision-2',
-        questionsVersion: 'v2.0.0',
+        questionsVersion: '0.0.2-baseline',
         promptHash: 'abc123',
       });
       assert.equal(k1, k2);
@@ -786,7 +786,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
       await assert.rejects(
         () =>
           cache1.get(
-            { modelName: 'gemini-decision-2', questionsVersion: 'v2.0.0', promptHash: 'abc123' },
+            { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
             'live',
           ),
         /严禁用于 mode=live/,
@@ -794,7 +794,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
       assert.throws(
         () =>
           cache1.set(
-            { modelName: 'gemini-decision-2', questionsVersion: 'v2.0.0', promptHash: 'abc123' },
+            { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
             { rawAnswers: {}, latencyMs: 10 },
             'shadow',
           ),
@@ -814,7 +814,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
         risk_severity: { type: 'score', score: 0.8 },
       };
       cache1.set(
-        { modelName: 'gemini-decision-2', questionsVersion: 'v2.0.0', promptHash: 'abc123' },
+        { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
         { rawAnswers, latencyMs: 420 },
         'backtest_val',
       );
@@ -822,7 +822,7 @@ describe('离线 promptHash 幂等 Gemini 缓存与三档共享验证', () => {
       // 模拟全新进程重新加载同一文件缓存 -> 100% 命中
       const cache2 = new OfflineGeminiDecisionCache({ filePath: cacheFile });
       const hit = await cache2.get(
-        { modelName: 'gemini-decision-2', questionsVersion: 'v2.0.0', promptHash: 'abc123' },
+        { modelName: 'gemini-decision-2', questionsVersion: '0.0.2-baseline', promptHash: 'abc123' },
         'backtest_val',
       );
       assert.ok(hit);
@@ -935,7 +935,7 @@ describe('事后归因计算器、37/21 列完整落盘与匿名 Top 10 报告',
     );
 
     // 2. 前向 1h/4h/24h 收益率与 MFE/MAE
-    const bars: PitCandleV2[] = Array.from({ length: 26 }, (_, i) => ({
+    const bars: RichPitCandle[] = Array.from({ length: 26 }, (_, i) => ({
       interval: '1h',
       openMs: T0 + i * HOUR_MS,
       closeMs: T0 + (i + 1) * HOUR_MS,
@@ -1058,10 +1058,10 @@ describe('三段切分 (42d/28d/20d)、Walk-Forward、Promotion Gate 与物理�
       signal_action: 'open',
       risk_preference: 'balanced',
       model_name: 'gemini-decision-2',
-      assembler_version: 'v2.0.0',
-      questions_schema_version: 'v2.0.0',
+      assembler_version: '0.0.2-baseline',
+      questions_schema_version: '0.0.2-baseline',
       matched_skill_ids: skills,
-      skill_versions: skills.map(() => 'v2.0.0'),
+      skill_versions: skills.map(() => '0.0.2-baseline'),
       prompt_hash: `hash-${idx}`,
       features_v2_json: '{}',
       assembled_prompt_input: 'anon',
@@ -1319,7 +1319,7 @@ describe('三段切分 (42d/28d/20d)、Walk-Forward、Promotion Gate 与物理�
       app,
       config: {
         serviceName: 'ai-research-service',
-        version: '0.0.1',
+        version: '0.0.2',
         port: 4105,
         host: '127.0.0.1',
         network: 'mainnet',

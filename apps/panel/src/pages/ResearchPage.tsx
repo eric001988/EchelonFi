@@ -17,7 +17,7 @@ import {
 import { resolveTone, StatusBadge } from '../components/StatusBadge';
 import { WikiViewer } from '../components/WikiViewer';
 
-type ResearchSubTab = 'shadow_rounds' | 'skills' | 'wiki' | 'legacy';
+type ResearchSubTab = 'shadow_rounds' | 'skills' | 'wiki' | 'proposals';
 import {
   formatNumber,
   formatPct,
@@ -42,7 +42,7 @@ export function ResearchPage() {
     decisionSamples: Array<Record<string, unknown>>;
   } | null>(null);
   const [skills, setSkills] = useState<PromptSkillDto[]>([]);
-  const [skillVersionFilter, setSkillVersionFilter] = useState<string>('v3.1.0-arena-fusion');
+  const [skillVersionFilter, setSkillVersionFilter] = useState<string>('');
   const [selectedSkill, setSelectedSkill] = useState<PromptSkillDto | null>(null);
 
   const [delayFilter, setDelayFilter] = useState<'all' | '30' | '60' | '180'>('all');
@@ -236,7 +236,7 @@ export function ResearchPage() {
         <div>
           <h1 className="page-title">AI 量化研究中心 · Shadow 观察、Skill 库与 LLM Wiki</h1>
           <p className="page-desc">
-            对接 ai-research-service (4107) 与 decision-service (4105)：追踪 v3.1.0-arena-fusion 前向 Shadow 观察窗、审查 PG 实验轮次与 Promotion Gate、查阅匿名化 LLM Wiki 与审批提案。
+            对接 ai-research-service (4107) 与 decision-service (4105)：追踪前向 Shadow 观察窗、审查 PG 实验轮次与 Promotion Gate、查阅匿名化 LLM Wiki 与审批提案。
           </p>
         </div>
         <div className="header-actions">
@@ -253,7 +253,7 @@ export function ResearchPage() {
           className={`sub-tab ${researchTab === 'shadow_rounds' ? 'active' : ''}`}
           onClick={() => setResearchTab('shadow_rounds')}
         >
-          1. 前向 Shadow (v3.1.0) 与实验轮次
+          1. 前向 Shadow 观测与实验轮次
         </button>
         <button
           type="button"
@@ -271,10 +271,10 @@ export function ResearchPage() {
         </button>
         <button
           type="button"
-          className={`sub-tab ${researchTab === 'legacy' ? 'active' : ''}`}
-          onClick={() => setResearchTab('legacy')}
+          className={`sub-tab ${researchTab === 'proposals' ? 'active' : ''}`}
+          onClick={() => setResearchTab('proposals')}
         >
-          4. 历史审批台与测试网回放
+          4. 提案审批台与测试网回放
         </button>
       </div>
 
@@ -355,8 +355,7 @@ export function ResearchPage() {
                     </div>
                   </div>
                   <div className="text-muted" style={{ fontSize: 12 }}>
-                    当前线上 <code>decision.prompt_skills</code> 活跃基线仍锁死 <code>v2.0.0</code>；
-                    <code>v3.1.0-arena-fusion</code>（精修深 V 早期顺势启动浪）仅在 <code>validation</code> 状态积累前向 Shadow 样本。
+                    前向 Shadow 样本自动与当前线上激活 Skill 版本形成对照，积累充足样本后可通过审批台灰度切流。
                   </div>
                 </div>
               </>
@@ -512,7 +511,7 @@ export function ResearchPage() {
 
       {researchTab === 'wiki' && <WikiViewer />}
 
-      {researchTab === 'legacy' && (
+      {researchTab === 'proposals' && (
       <>
       {/* 研究运行记录列表 & 三分区概况 */}
       <div className="grid-2">

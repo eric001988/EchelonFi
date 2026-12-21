@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type {
   PitCandle,
-  PitFillV2,
-  PitFundingV2,
+  RichPitFill,
+  RichPitFunding,
   PitPositionSnapshot,
 } from '@echelonfi/decision-core';
 import {
@@ -16,18 +16,18 @@ import {
   classifyKoiStylePit,
   computeAccountEquityGuard,
   computeTwrMaxDrawdown,
-  evaluateKoiCandidateV2,
+  evaluateKoiCandidate,
   type CoinLiquidityInfo,
-  type KoiV2EvaluationInput,
+  type KoiEvaluationInput,
   type TraderFundingPayment,
   type TraderLedgerUpdate,
-} from '../src/v2-engine.js';
+} from '../src/radar-engine.js';
 import {
-  DEFAULT_KOI_RULESET_V2_BASELINE,
+  DEFAULT_KOI_RULESET_CONFIG,
   evaluateRulesetPromotionGate,
-  KOI_RULESET_V2_1_0_CANDIDATE,
-  KOI_RULESET_V2_2_0_CANDIDATE,
-} from '../src/v2-ruleset.js';
+  STRICT_KOI_RULESET_CONFIG,
+  ENHANCED_KOI_RULESET_CONFIG,
+} from '../src/radar-ruleset.js';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -84,7 +84,7 @@ function makeCleanSwingFills(params: {
   crossed?: boolean;
   feeBps?: number;
   selfLiqOnIndex?: number;
-}): PitFillV2[] {
+}): RichPitFill[] {
   const count = params.count ?? 14;
   const coin = params.coin ?? 'BTC';
   const marketType = params.marketType ?? 'perp';
@@ -92,7 +92,7 @@ function makeCleanSwingFills(params: {
   const holdHours = params.holdHours ?? 4;
   const crossed = params.crossed ?? true;
   const feeBps = params.feeBps ?? 4.5;
-  const fills: PitFillV2[] = [];
+  const fills: RichPitFill[] = [];
   let tid = 1000;
 
   for (let i = 0; i < count; i += 1) {
@@ -179,12 +179,12 @@ function makeSnapshot(overrides: Partial<PitPositionSnapshot> = {}): PitPosition
   };
 }
 
-function makeBaselineInput(overrides: Partial<KoiV2EvaluationInput> = {}): KoiV2EvaluationInput {
+function makeBaselineInput(overrides: Partial<KoiEvaluationInput> = {}): KoiEvaluationInput {
   const btcCandles1h = makeHourlyCandles(AS_OF_MS - 100 * DAY_MS, 2400, 100_000, 0.00002, 0.003);
   const ethCandles1h = makeHourlyCandles(AS_OF_MS - 100 * DAY_MS, 2400, 3_000, 0.00002, 0.004);
   const smallCandles1h = makeHourlyCandles(AS_OF_MS - 100 * DAY_MS, 2400, 10, 0.00002, 0.008);
   const hip3Candles1h = makeHourlyCandles(AS_OF_MS - 100 * DAY_MS, 2400, 150, 0.00002, 0.006);
-  const btcFunding: PitFundingV2[] = Array.from({ length: 100 * 24 }, (_, idx) => ({
+  const btcFunding: RichPitFunding[] = Array.from({ length: 100 * 24 }, (_, idx) => ({
     timeMs: AS_OF_MS - (100 * 24 - idx) * HOUR_MS,
     rate: 0.000005, // ~0.05 bps/h
     premium: 0.00001,
@@ -208,14 +208,14 @@ function makeBaselineInput(overrides: Partial<KoiV2EvaluationInput> = {}): KoiV2
       BTC: btcFunding,
     },
     coinLiquidityByCoin: DEFAULT_LIQUIDITY,
-    ruleset: DEFAULT_KOI_RULESET_V2_BASELINE,
+    ruleset: DEFAULT_KOI_RULESET_CONFIG,
     ...overrides,
   };
 }
 
 describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
   it('健康 Unified Account 波段锦鲤（如 0x513b...4ff1）通过全部检测并评为 S/A 级且风格准确', () => {
-    const res = evaluateKoiCandidateV2(makeBaselineInput());
+    const res = evaluateKoiCandidate(makeBaselineInput());
     assert.equal(res.antiCheatStatus, 'passed', `不应触发反作弊: ${res.rejectReasons.join(', ')}`);
     assert.equal(res.passedAntiCheat, true);
     assert.ok(res.tier === 'S' || res.tier === 'A', `预期 S/A 级，实际 ${res.tier}`);
@@ -234,7 +234,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
 
   it('检测器 A：精准拦截站内期现对冲（0x7b7f）、多空镜像对冲（0x7570）与资金费套利，且不误杀顺势趋势大师', () => {
     // A1：期现对冲 83.12%
-    const spotHedge = evaluateKoiCandidateV2(
+    const spotHedge = evaluateKoiCandidate(
       makeBaselineInput({
         address: ADDR_SPOT_HEDGE,
         positionSnapshots: [
@@ -255,7 +255,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     assert.ok(spotHedge.rejectReasons.some((r) => r.startsWith('A1_spot_perp_hedge')));
 
     // A2：多空镜像 Delta-Neutral（100 仓，Δ = 0.0263）
-    const deltaHedge = evaluateKoiCandidateV2(
+    const deltaHedge = evaluateKoiCandidate(
       makeBaselineInput({
         address: ADDR_DELTA_HEDGE,
         positionSnapshots: [
@@ -275,7 +275,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     const fundingPayments: TraderFundingPayment[] = [
       { coin: 'BTC', fundingTimeMs: AS_OF_MS - 5 * DAY_MS, usdcAmount: 8_000, szi: -20, fundingRate: 0.0002 },
     ];
-    const fundingArb = evaluateKoiCandidateV2(
+    const fundingArb = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({ grossBpsList: Array(14).fill(-5) }),
         fundingPayments,
@@ -285,7 +285,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     assert.ok(fundingArb.rejectReasons.some((r) => r.startsWith('A3_funding_dominant')));
 
     // 防误杀：顺势大师交易赚 $38k，顺带收到 $800 资金费（占比仅 2.0%）绝不误杀
-    const trendWithSmallFunding = evaluateKoiCandidateV2(
+    const trendWithSmallFunding = evaluateKoiCandidate(
       makeBaselineInput({
         fundingPayments: [
           { coin: 'BTC', fundingTimeMs: AS_OF_MS - 4 * DAY_MS, usdcAmount: 800, szi: -5, fundingRate: 0.0001 },
@@ -297,7 +297,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
 
   it('检测器 B：拦截负返佣做市与高频刷量，并验证 B5 动态摩擦毛利底线不误杀主流 BTC 波段大师', () => {
     // B1：负返佣 fee < 0
-    const mmRebate = evaluateKoiCandidateV2(
+    const mmRebate = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({ feeBps: -0.3, crossed: false }),
       }),
@@ -306,7 +306,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     assert.ok(mmRebate.rejectReasons.some((r) => r.startsWith('B1_negative_fee_rebate')));
 
     // B2 防误杀：低频波段大户（opsPerDay < 10）虽然 100% 限价挂单（正手续费无负返佣），绝不触发 B2！
-    const lowFreqMaker = evaluateKoiCandidateV2(
+    const lowFreqMaker = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({ crossed: false, feeBps: 1.5 }),
       }),
@@ -315,7 +315,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
 
     // B5 动态底线对比：同样毛利 +22 bps
     // 1) 主流 BTC：raw 基础摩擦 = 9 + 5 = 14 bps，底线 = 1.25 * 14 = 17.5 bps -> +22 bps 不触发 B5！
-    const btcThinOk = evaluateKoiCandidateV2(
+    const btcThinOk = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({
           coin: 'BTC',
@@ -329,7 +329,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     );
 
     // 2) 中尾山寨 SMALLALT：raw 基础摩擦 = 9 + 30 = 39 bps，底线 = 48.75 bps -> +22 bps 必触发 B5！
-    const altThinReject = evaluateKoiCandidateV2(
+    const altThinReject = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({
           coin: 'SMALLALT',
@@ -342,7 +342,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     assert.ok(altThinReject.rejectReasons.some((r) => r.startsWith('B5_thin_gross_below_dynamic_floor')));
 
     // 3) HIP-3：raw 基础摩擦 = 18 + 40 = 58 bps，底线 = 72.5 bps -> +45 bps 必触发 B5！
-    const hip3ThinReject = evaluateKoiCandidateV2(
+    const hip3ThinReject = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({
           coin: 'xyz:NVDA',
@@ -389,7 +389,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     assert.equal(disabledGuard.accountUnrealizedPnlRatio, -0.2);
 
     // 3) 富豪 Unified Account 用千万闲置 USDC 稀释总资产浮亏至 -3.5%，仍被护栏 2（永续保证金级 -111%）瞬间斩杀！
-    const richDiluted = evaluateKoiCandidateV2(
+    const richDiluted = evaluateKoiCandidate(
       makeBaselineInput({
         address: ADDR_FLOAT_LOSS,
         positionSnapshots: [
@@ -433,7 +433,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     assert.ok(twrMdd !== null && twrMdd >= 0.25, `预期剥离充值后回撤 >= 25%，实际 ${twrMdd}`);
 
     // 5) C4 自身强平硬红线 vs 对手方爆仓零误判
-    const selfLiqRes = evaluateKoiCandidateV2(
+    const selfLiqRes = evaluateKoiCandidate(
       makeBaselineInput({
         address: ADDR_SELF_LIQ,
         fills: makeCleanSwingFills({ selfLiqOnIndex: 5 }),
@@ -443,7 +443,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     assert.ok(selfLiqRes.rejectReasons.some((r) => r.startsWith('C4_self_liquidation')));
 
     // 6) C3 同口径马丁浮亏加仓拦截（每轮在 -2.5% 浮亏处补仓，6/6 = 100% >= 45%）
-    const martFills: PitFillV2[] = [];
+    const martFills: RichPitFill[] = [];
     let tid = 5000;
     for (let i = 0; i < 10; i += 1) {
       const openMs = AS_OF_MS - (25 - i * 2) * DAY_MS;
@@ -515,7 +515,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
         },
       );
     }
-    const martRes = evaluateKoiCandidateV2(makeBaselineInput({ fills: martFills }));
+    const martRes = evaluateKoiCandidate(makeBaselineInput({ fills: martFills }));
     assert.equal(martRes.antiCheatStatus, 'rejected_floating_loss');
     assert.ok(martRes.rejectReasons.some((r) => r.startsWith('C3_martingale_add_ratio')));
     assert.equal(martRes.martingaleAddRatio, 1);
@@ -526,7 +526,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
     // E_eq 为正，但 E_ntl 严重为负 -> min(E_eq, E_ntl) < 0 必被淘汰！
     const notionals = Array.from({ length: 14 }, (_, i) => (i >= 12 ? 500_000 : 10_000));
     const grossList = Array.from({ length: 14 }, (_, i) => (i >= 12 ? -60 : 80));
-    const smallWinBigLoss = evaluateKoiCandidateV2(
+    const smallWinBigLoss = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({ notionalList: notionals, grossBpsList: grossList }),
       }),
@@ -541,7 +541,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
       ...makeCleanSwingFills({ count: 10, coin: 'BTC', grossBpsList: Array(10).fill(90) }),
       ...makeCleanSwingFills({ count: 4, coin: 'UNLISTED_X', basePx: 5, grossBpsList: Array(4).fill(110) }),
     ];
-    const partialCovRes = evaluateKoiCandidateV2(makeBaselineInput({ fills: partialCovFills }));
+    const partialCovRes = evaluateKoiCandidate(makeBaselineInput({ fills: partialCovFills }));
     assert.ok(partialCovRes.candleCoverageRatio < 0.85 && partialCovRes.candleCoverageRatio >= 0.5);
     assert.notEqual(partialCovRes.tier, 'S');
     assert.notEqual(partialCovRes.tier, 'A');
@@ -551,7 +551,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
       ...f,
       timeMs: f.timeMs - 15 * DAY_MS,
     }));
-    const dormantRes = evaluateKoiCandidateV2(makeBaselineInput({ fills: dormantFills }));
+    const dormantRes = evaluateKoiCandidate(makeBaselineInput({ fills: dormantFills }));
     assert.equal(dormantRes.antiCheatStatus, 'rejected_inactive');
     assert.equal(dormantRes.tier, 'eliminated');
   });
@@ -560,7 +560,7 @@ describe('锦鲤雷达 V2：四大硬核反作弊检测器', () => {
 describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion Gate', () => {
   it('未来投毒测试：篡改 >= asOfMs 的成交、K 线、持仓快照与账本，输出 100% 逐字节不变', () => {
     const baseInput = makeBaselineInput();
-    const cleanRes = evaluateKoiCandidateV2(baseInput);
+    const cleanRes = evaluateKoiCandidate(baseInput);
 
     // 在 asOfMs 之后注入极端毒数据（100x 价格暴跌 K 线、自身强平未来成交、-$99M 未来快照、未来强平账本）
     const poisonedCandles: PitCandle[] = [
@@ -574,7 +574,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
         close: 100,
       },
     ];
-    const poisonedFills: PitFillV2[] = [
+    const poisonedFills: RichPitFill[] = [
       ...baseInput.fills,
       {
         timeMs: AS_OF_MS, // 边界等于 asOfMs 必须被严格排除
@@ -622,7 +622,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
       },
     ];
 
-    const poisonedRes = evaluateKoiCandidateV2({
+    const poisonedRes = evaluateKoiCandidate({
       ...baseInput,
       fills: poisonedFills,
       ledgerUpdates: poisonedLedgers,
@@ -668,7 +668,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
         basePx: basePxMap[coin]!,
       }),
     );
-    const multiRes = evaluateKoiCandidateV2({
+    const multiRes = evaluateKoiCandidate({
       ...base,
       fills: multiFills,
       candles1hByCoin: flatCandles,
@@ -688,7 +688,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
       ...makeCleanSwingFills({ count: 6, coin: 'BTC', basePx: btcLatestClose, holdHours: 6 }),
       ...makeCleanSwingFills({ count: 6, coin: 'ETH', basePx: ethLatestClose, holdHours: 6 }),
     ];
-    const trendRes = evaluateKoiCandidateV2({
+    const trendRes = evaluateKoiCandidate({
       ...base,
       fills: trendFills,
       candles1hByCoin: upCandles,
@@ -705,7 +705,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
 
   it('Promotion Gate：达标分支提交 pending_approval，不达标分支归档 rejected 并输出详细原因', () => {
     const passed = evaluateRulesetPromotionGate({
-      rulesetVersion: 'v2.1.0-candidate',
+      rulesetVersion: '0.0.2-strict',
       newCandidateSamples: 86,
       oosRoundTripCount: 120,
       oosQualifiedKoiCount: 6,
@@ -784,7 +784,7 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
         max_drawdown: 0.1534,
         avg_leverage: 3.0,
         model_version: 'v0.0.1-baseline',
-        ruleset_version: 'v2.0.0-baseline',
+        ruleset_version: '0.0.2-baseline',
         copyability_score: 71.2,
         anti_cheat_status: 'passed',
         demotion_reason: null,
@@ -813,13 +813,13 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
     );
     const parsed = WhaleDtoSchema.parse(dto);
     assert.equal(parsed.source, 'trades_slice_funnel');
-    assert.equal(parsed.rulesetVersion, 'v2.0.0-baseline');
+    assert.equal(parsed.rulesetVersion, '0.0.2-baseline');
     assert.equal(parsed.antiCheatStatus, 'passed');
     assert.equal(parsed.completeRoundTrips, 21);
     assert.equal(parsed.netCopyExpectancy15sAllInBps, 42.98);
     assert.equal(parsed.candleCoverageRatio, 1.0);
     assert.ok(KoiFilterRulesetDtoSchema.safeParse({
-      rulesetVersion: 'v2.0.0-baseline',
+      rulesetVersion: '0.0.2-baseline',
       name: 'baseline',
       description: 'desc',
       status: 'active',
@@ -839,8 +839,8 @@ describe('锦鲤雷达 V2：零前视 asOfMs 未来投毒不变性与 Promotion 
 
 describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防误杀护栏与零前视投毒', () => {
   it('封杀短跨度暴冲新号与高频磨损号，并收紧 B 级含 Builder Fee 净期望 >= 0', () => {
-    // 1) 仅 8 天跨度内连刷 12 轮盈利的暴冲新号：v2.0.0 误放，v2.2.0 必须命中 D1_short_history_span 拦截
-    const burstFills: PitFillV2[] = [];
+    // 1) 仅 8 天跨度内连刷 12 轮盈利的暴冲新号：基线误放，增强版必须命中 D1_short_history_span 拦截
+    const burstFills: RichPitFill[] = [];
     let tid = 7000;
     for (let i = 0; i < 12; i += 1) {
       const openMs = Math.floor(AS_OF_MS - (8.2 - i * 0.65) * DAY_MS);
@@ -892,21 +892,21 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
         },
       );
     }
-    const burstV20 = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: burstFills, windowDays: 42, ruleset: DEFAULT_KOI_RULESET_V2_BASELINE }),
+    const burstV20 = evaluateKoiCandidate(
+      makeBaselineInput({ fills: burstFills, windowDays: 42, ruleset: DEFAULT_KOI_RULESET_CONFIG }),
     );
-    const burstV22 = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: burstFills, windowDays: 42, ruleset: KOI_RULESET_V2_2_0_CANDIDATE }),
+    const burstV22 = evaluateKoiCandidate(
+      makeBaselineInput({ fills: burstFills, windowDays: 42, ruleset: ENHANCED_KOI_RULESET_CONFIG }),
     );
     assert.equal(burstV20.passedAntiCheat, true, '基线未设跨度门槛会放行短跨度新号');
     assert.equal(burstV22.passedAntiCheat, false, 'v2.2.0 必须拦截短跨度暴冲新号');
     assert.ok(burstV22.rejectReasons.some((r) => r.startsWith('D1_short_history_span')));
 
     // 2) B 级微利边缘户：raw15s > 0 但 all-in 15s < 0，v2.2.0 必须淘汰
-    const thinEdge = evaluateKoiCandidateV2(
+    const thinEdge = evaluateKoiCandidate(
       makeBaselineInput({
         fills: makeCleanSwingFills({ count: 14, coin: 'BTC', grossBpsList: Array(14).fill(21) }),
-        ruleset: KOI_RULESET_V2_2_0_CANDIDATE,
+        ruleset: ENHANCED_KOI_RULESET_CONFIG,
       }),
     );
     assert.ok(thinEdge.netCopyExpectancy15sRawBps > 0 && thinEdge.netCopyExpectancy15sAllInBps < 0);
@@ -930,11 +930,11 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
       notionalList: notionals,
       grossBpsList: grossList,
     });
-    const baseRes = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: fatTailFills, windowDays: 42, ruleset: DEFAULT_KOI_RULESET_V2_BASELINE }),
+    const baseRes = evaluateKoiCandidate(
+      makeBaselineInput({ fills: fatTailFills, windowDays: 42, ruleset: DEFAULT_KOI_RULESET_CONFIG }),
     );
-    const v22Res = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: fatTailFills, windowDays: 42, ruleset: KOI_RULESET_V2_2_0_CANDIDATE }),
+    const v22Res = evaluateKoiCandidate(
+      makeBaselineInput({ fills: fatTailFills, windowDays: 42, ruleset: ENHANCED_KOI_RULESET_CONFIG }),
     );
     assert.ok(baseRes.rejectReasons.some((r) => r.startsWith('D2_top1_lucky_hit')));
     assert.equal(v22Res.passedAntiCheat, true, `真趋势肥尾大师应获释放，实际 ${v22Res.rejectReasons.join(', ')}`);
@@ -948,26 +948,26 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
       notionalList: notionals,
       grossBpsList: grossList,
     });
-    const fakeRes = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: luckyFakeFills, windowDays: 42, ruleset: KOI_RULESET_V2_2_0_CANDIDATE }),
+    const fakeRes = evaluateKoiCandidate(
+      makeBaselineInput({ fills: luckyFakeFills, windowDays: 42, ruleset: ENHANCED_KOI_RULESET_CONFIG }),
     );
     assert.equal(fakeRes.passedAntiCheat, false);
     assert.ok(fakeRes.rejectReasons.some((r) => r.startsWith('D2_top1_lucky_hit')));
   });
 
   it('低频大波段休眠自适应（12d）与大样本等权 Ex-Top1 护栏精准防误杀，且不放松中频休眠与负期望红线', () => {
-    // 1) 持仓 36h 的超低频波段锦鲤，距今 9 天空仓等待机会：v2.0.0 误判休眠，v2.2.0 精准放行
+    // 1) 持仓 36h 的超低频波段锦鲤，距今 9 天空仓等待机会：基线误判休眠，增强版精准放行
     const lowFreqSwingFills = makeCleanSwingFills({
       count: 10,
       coin: 'BTC',
       holdHours: 36,
       grossBpsList: Array(10).fill(110),
     }).map((f) => ({ ...f, timeMs: f.timeMs - 8.5 * DAY_MS }));
-    const lfBase = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: lowFreqSwingFills, windowDays: 70, ruleset: DEFAULT_KOI_RULESET_V2_BASELINE }),
+    const lfBase = evaluateKoiCandidate(
+      makeBaselineInput({ fills: lowFreqSwingFills, windowDays: 70, ruleset: DEFAULT_KOI_RULESET_CONFIG }),
     );
-    const lfV22 = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: lowFreqSwingFills, windowDays: 70, ruleset: KOI_RULESET_V2_2_0_CANDIDATE }),
+    const lfV22 = evaluateKoiCandidate(
+      makeBaselineInput({ fills: lowFreqSwingFills, windowDays: 70, ruleset: ENHANCED_KOI_RULESET_CONFIG }),
     );
     assert.equal(lfBase.antiCheatStatus, 'rejected_inactive');
     assert.equal(lfV22.passedAntiCheat, true, `24h+ 低频大波段 9 天静默不应误判休眠: ${lfV22.rejectReasons.join(', ')}`);
@@ -979,8 +979,8 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
       holdHours: 4,
       grossBpsList: Array(10).fill(110),
     }).map((f) => ({ ...f, timeMs: f.timeMs - 8.5 * DAY_MS }));
-    const mfV22 = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: midFreqIdleFills, windowDays: 70, ruleset: KOI_RULESET_V2_2_0_CANDIDATE }),
+    const mfV22 = evaluateKoiCandidate(
+      makeBaselineInput({ fills: midFreqIdleFills, windowDays: 70, ruleset: ENHANCED_KOI_RULESET_CONFIG }),
     );
     assert.equal(mfV22.antiCheatStatus, 'rejected_inactive');
 
@@ -994,11 +994,11 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
       notionalList: notionals22,
       grossBpsList: gross22,
     });
-    const lsV20 = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: largeSampleFills, windowDays: 70, ruleset: DEFAULT_KOI_RULESET_V2_BASELINE }),
+    const lsV20 = evaluateKoiCandidate(
+      makeBaselineInput({ fills: largeSampleFills, windowDays: 70, ruleset: DEFAULT_KOI_RULESET_CONFIG }),
     );
-    const lsV22 = evaluateKoiCandidateV2(
-      makeBaselineInput({ fills: largeSampleFills, windowDays: 70, ruleset: KOI_RULESET_V2_2_0_CANDIDATE }),
+    const lsV22 = evaluateKoiCandidate(
+      makeBaselineInput({ fills: largeSampleFills, windowDays: 70, ruleset: ENHANCED_KOI_RULESET_CONFIG }),
     );
     assert.ok(
       lsV20.exTop1NetCopyPnlRawUsdc <= 0 && lsV20.netCopyExpectancy15sAllInBps > 0,
@@ -1015,7 +1015,7 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
     const latestClose = btcCandles[btcCandles.length - 1]!.close;
     // 6 个不同标的同时开仓且各轻亏 6%（若裸相加 = 36% > 30% 硬红线；按名义加权均值仅 6%）
     const multiCoins = ['BTC', 'ETH', 'SOL', 'HYPE', 'SMALLALT', 'xyz:NVDA'];
-    const openFills: PitFillV2[] = multiCoins.map((coin, idx) => {
+    const openFills: RichPitFill[] = multiCoins.map((coin, idx) => {
       const entryPx = latestClose / 0.94;
       return {
         timeMs: AS_OF_MS - (idx + 1) * HOUR_MS,
@@ -1043,20 +1043,20 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
     for (const coin of multiCoins) {
       flatCandlesByCoin[coin] = btcCandles;
     }
-    const rawMtm = evaluateKoiCandidateV2(
+    const rawMtm = evaluateKoiCandidate(
       makeBaselineInput({
         fills: [...baseFills, ...openFills],
         positionSnapshots: [],
         candles1hByCoin: flatCandlesByCoin,
-        ruleset: DEFAULT_KOI_RULESET_V2_BASELINE,
+        ruleset: DEFAULT_KOI_RULESET_CONFIG,
       }),
     );
-    const weightedMtm = evaluateKoiCandidateV2(
+    const weightedMtm = evaluateKoiCandidate(
       makeBaselineInput({
         fills: [...baseFills, ...openFills],
         positionSnapshots: [],
         candles1hByCoin: flatCandlesByCoin,
-        ruleset: KOI_RULESET_V2_2_0_CANDIDATE,
+        ruleset: ENHANCED_KOI_RULESET_CONFIG,
       }),
     );
     assert.ok(rawMtm.mtmMaxDrawdown > 0.3, `基线裸相加应 >30%，实际 ${rawMtm.mtmMaxDrawdown}`);
@@ -1067,14 +1067,14 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
   });
 
   it('v2.1.0 与 v2.2.0 零前视 asOfMs 未来投毒测试：篡改 >= asOfMs 全部未来数据输出 100% 逐字节不变', () => {
-    for (const ruleset of [KOI_RULESET_V2_1_0_CANDIDATE, KOI_RULESET_V2_2_0_CANDIDATE]) {
+    for (const ruleset of [STRICT_KOI_RULESET_CONFIG, ENHANCED_KOI_RULESET_CONFIG]) {
       const baseInput = makeBaselineInput({ ruleset, windowDays: 42 });
-      const cleanRes = evaluateKoiCandidateV2(baseInput);
+      const cleanRes = evaluateKoiCandidate(baseInput);
       const poisonedCandles: PitCandle[] = [
         ...baseInput.candles1hByCoin.BTC!,
         { openMs: AS_OF_MS, closeMs: AS_OF_MS + HOUR_MS, open: 100_000, high: 999_999, low: 1, close: 1 },
       ];
-      const poisonedFills: PitFillV2[] = [
+      const poisonedFills: RichPitFill[] = [
         ...baseInput.fills,
         {
           timeMs: AS_OF_MS,
@@ -1098,7 +1098,7 @@ describe('锦鲤雷达 V2.2 (Phase 4 Walk-Forward 精修候选)：防漏杀/防�
           hash: '0xpoison_v22',
         },
       ];
-      const poisonedRes = evaluateKoiCandidateV2({
+      const poisonedRes = evaluateKoiCandidate({
         ...baseInput,
         fills: poisonedFills,
         candles1hByCoin: { ...baseInput.candles1hByCoin, BTC: poisonedCandles },

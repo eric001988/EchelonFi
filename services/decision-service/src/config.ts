@@ -40,8 +40,8 @@ export interface DecisionConfig {
   /** V2 可选：是否启用实盘近端热窗 HL 成交补齐（默认 true） */
   chHotWindowEnabled?: boolean;
   /** V2 可选：是否在 /v1/evaluate 旧入口也启用 V2 内核（生产默认 true，单测默认兼容 V1） */
-  enableV2OnLegacyEvaluate?: boolean;
-  /** 可选：实盘 live 决策时异步并行跑 Shadow 观察的候选 Skill 版本（例如 v3.1.0-arena-fusion） */
+  enableSkillEngineOnDefaultEvaluate?: boolean;
+  /** 可选：实盘 live 决策时异步并行跑 Shadow 观察的候选 Skill 版本（例如 0.0.2-refined） */
   shadowCandidateVersion?: string | null;
 }
 
@@ -76,7 +76,7 @@ export function loadDecisionConfig(): DecisionConfig {
     modelVersion: getOptionalEnv('DECISION_MODEL_VERSION', 'decision-core-v2+gemini-decision-2')!,
     allowedCoins: new Set(coinsList),
     chHotWindowEnabled: getOptionalEnv('DECISION_CH_HOT_WINDOW_ENABLED', 'true') !== 'false',
-    enableV2OnLegacyEvaluate: getOptionalEnv('DECISION_LEGACY_EVALUATE_V2', 'true') !== 'false',
+    enableSkillEngineOnDefaultEvaluate: getOptionalEnv('DECISION_LEGACY_EVALUATE_V2', 'true') !== 'false',
     shadowCandidateVersion: getOptionalEnv('DECISION_SHADOW_CANDIDATE_VERSION')?.trim() || null,
   };
 }

@@ -204,7 +204,7 @@ export function LogsPage() {
                   aria-label="版本过滤"
                   className="input mono"
                   style={{ width: 155 }}
-                  placeholder="v3.1.0-arena-fusion"
+                  placeholder="如 0.0.2-baseline"
                   value={convVersion}
                   onChange={(e) => setConvVersion(e.target.value)}
                 />
@@ -667,11 +667,11 @@ export function LogsPage() {
             </div>
             <details style={{ marginTop: 10 }}>
               <summary style={{ cursor: 'pointer', color: 'var(--text-secondary)', fontSize: 12 }}>
-                展开查看完整特征快照 (features_v2_json) 与评估问题 (questions_json)
+                展开查看完整特征快照 (featuresJson) 与评估问题 (questions_json)
               </summary>
               <div className="grid-2" style={{ gap: 12, marginTop: 8 }}>
                 <pre className="code-box" style={{ maxHeight: 240, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
-                  {inspectConv.featuresV2Json}
+                  {inspectConv.featuresJson}
                 </pre>
                 <pre className="code-box" style={{ maxHeight: 240, overflow: 'auto', whiteSpace: 'pre-wrap' }}>
                   {inspectConv.questionsJson}

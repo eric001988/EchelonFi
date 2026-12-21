@@ -23,7 +23,7 @@ export interface CopyBacktestDecisionTraceView {
   promptInput: string;
   modelFeedback: Record<string, unknown>;
   summaryText: string;
-  decisionVersion?: 'v1' | 'v2';
+  decisionEngineMode?: 'basic' | 'skill';
   assemblerVersion?: string;
   questionsSchemaVersion?: string;
   matchedSkillIds?: string[];
@@ -101,7 +101,7 @@ interface JobRecord {
 }
 
 function toDecisionTraceView(trace: CopyBacktestDecisionTrace): CopyBacktestDecisionTraceView {
-  const { features: _features, featuresV2: _featuresV2, ...rest } = trace;
+  const { features: _features, richFeatures: _richFeatures, ...rest } = trace;
   return rest;
 }
 

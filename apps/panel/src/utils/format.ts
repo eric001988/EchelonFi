@@ -155,7 +155,7 @@ export function formatWhaleMetricsBrief(koi: {
 
 const KOI_TIER_RANK: Record<string, number> = { S: 0, A: 1, B: 2, eliminated: 3 };
 
-/** 质量排序：非异常 > V2反作弊已验真 > 等级 S/A/B > 真实双边盈亏比 > 无亏样本 > 胜率 */
+/** 质量排序：非异常 > 反作弊已验真 > 等级 S/A/B > 真实双边盈亏比 > 无亏样本 > 胜率 */
 export function sortKoiByQuality<
   T extends {
     tier: string;
@@ -170,9 +170,9 @@ export function sortKoiByQuality<
   return [...list].sort((a, b) => {
     const anomDiff = Number(isAnomalyOrEliminatedKoi(a)) - Number(isAnomalyOrEliminatedKoi(b));
     if (anomDiff !== 0) return anomDiff;
-    const v2Diff =
+    const verifiedDiff =
       Number(b.antiCheatStatus === 'passed') - Number(a.antiCheatStatus === 'passed');
-    if (v2Diff !== 0) return v2Diff;
+    if (verifiedDiff !== 0) return verifiedDiff;
     const tierDiff = (KOI_TIER_RANK[a.tier] ?? 9) - (KOI_TIER_RANK[b.tier] ?? 9);
     if (tierDiff !== 0) return tierDiff;
     const hasRealPfA =

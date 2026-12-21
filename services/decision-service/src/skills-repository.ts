@@ -8,7 +8,7 @@ import type {
 } from '@echelonfi/contracts';
 import {
   assertPromptAnonymized,
-  DEFAULT_DECISION_SKILLS_V2,
+  DEFAULT_DECISION_SKILLS,
   validateTriggerDsl,
   type SkillDefinition,
   type TriggerExpr,
@@ -108,7 +108,7 @@ function validateSkillPayload(input: {
 
 /**
  * PG decision.prompt_skills 版本化 Skill 模板库仓库：
- * - 启动自动幂等灌入 8 套 v2.0.0 种子 Skill（尊重 uq_prompt_skills_one_active 唯一索引）；
+ * - 启动自动幂等灌入 8 套基线种子 Skill（尊重 uq_prompt_skills_one_active 唯一索引）；
  * - 支持按状态/分类查询、创建新版本（强校验 DSL 白名单与匿名化安检门）及事务性版本切换。
  */
 export class PromptSkillsRepository implements PromptSkillsStore {
@@ -120,12 +120,12 @@ export class PromptSkillsRepository implements PromptSkillsStore {
     this.dynamicTickersProvider = options.dynamicTickersProvider;
   }
 
-  /** 启动自动幂等灌入 8 套默认种子 Skill（v2.0.0） */
+  /** 启动自动幂等灌入 8 套默认种子 Skill */
   async seedDefaultSkills(): Promise<{ inserted: number; skipped: number }> {
     let inserted = 0;
     let skipped = 0;
 
-    for (const skill of DEFAULT_DECISION_SKILLS_V2) {
+    for (const skill of DEFAULT_DECISION_SKILLS) {
       const existing = await this.pool.query<{ id: string }>(
         `SELECT id FROM decision.prompt_skills WHERE skill_id = $1 AND version = $2 LIMIT 1`,
         [skill.skillId, skill.version],
@@ -311,9 +311,9 @@ export class PromptSkillsRepository implements PromptSkillsStore {
   }
 }
 
-/** 内存版 Skill 仓库（供无 PG 依赖单测使用，预置 8 套 v2.0.0 默认种子 Skill） */
+/** 内存版 Skill 仓库（供无 PG 依赖单测使用，预置 8 套默认种子 Skill） */
 export function createInMemoryPromptSkillsStore(
-  initialSkills: readonly SkillDefinition[] = DEFAULT_DECISION_SKILLS_V2,
+  initialSkills: readonly SkillDefinition[] = DEFAULT_DECISION_SKILLS,
 ): PromptSkillsStore {
   const rows: PromptSkillDto[] = initialSkills.map((s, idx) => ({
     id: `mem-skill-${idx + 1}`,

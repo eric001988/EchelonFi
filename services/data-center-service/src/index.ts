@@ -49,7 +49,7 @@ export async function createDataCenterRuntime(
 
   const app = await createServiceApp({
     serviceName: 'data-center-service',
-    version: '0.0.1',
+    version: '0.0.2',
     network: config.network,
     healthCheck: async () => {
       const [postgres, clickhouse, redisHealth] = await Promise.all([

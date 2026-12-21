@@ -1,5 +1,5 @@
 -- ============================================================================
--- EchelonFi v2.1 ClickHouse 本地数据中心幂等迁移脚本 (002_data_center_v2.sql)
+-- EchelonFi 0.0.2 ClickHouse 本地数据中心幂等迁移脚本 (002_data_center.sql)
 -- 适用版本：ClickHouse 24.8+（已验证 24.8.14.39 原生支持 SQL SECURITY DEFINER）
 --
 -- 设计原则与红线：
@@ -8,7 +8,7 @@
 --   3. 物理隔离防泄露：原始媒体表置于独立库 echelonfi_raw，主库仅暴露 DEFINER 脱敏视图；
 --   4. 凭据约定：echelon_research_ro 本地默认密码与 infra/docker-compose.yml 中的
 --      CH_RO_PASSWORD 默认值（echelonfi_ro_dev）保持同级开发约定；生产或自定义环境请通过
---      环境变量 CH_RO_PASSWORD 经 scripts/apply-migrations-v2.ts 注入轮换，严禁沿用开发口令。
+--      环境变量 CH_RO_PASSWORD 经 scripts/apply-migrations.ts 注入轮换，严禁沿用开发口令。
 -- ============================================================================
 
 CREATE DATABASE IF NOT EXISTS echelonfi;
@@ -386,7 +386,7 @@ CREATE TABLE IF NOT EXISTS echelonfi.model_decisions
     matched_skill_ids         Array(LowCardinality(String)),
     skill_versions            Array(LowCardinality(String)),
     prompt_hash               String,                -- sha256(assembled_prompt_input)，兼作 Phase 4 幂等缓存键
-    features_v2_json          String,                -- 完整 DecisionFeaturesV2 匿名快照
+    features_v2_json          String,                -- 完整 SkillDecisionFeatures 匿名快照
     assembled_prompt_input    String,                -- 100% 匿名化的实际输入文本
     questions_json            String DEFAULT '[]',   -- 发给决策模型的完整问题列表 JSON
 
@@ -512,7 +512,7 @@ LEFT JOIN (
 -- 9. 最小权限隔离：只读研究账号仅可查询 echelonfi.*（含 DEFINER 脱敏视图），
 --    显式撤销 echelonfi_raw.* 一切权限，物理阻断原文/标题/URL 访问。
 --    说明：本地开发默认口令同 infra/docker-compose.yml（CH_RO_PASSWORD:-echelonfi_ro_dev）；
---    生产环境请通过环境变量 CH_RO_PASSWORD 经 scripts/apply-migrations-v2.ts 注入覆盖。
+--    生产环境请通过环境变量 CH_RO_PASSWORD 经 scripts/apply-migrations.ts 注入覆盖。
 -- ----------------------------------------------------------------------------
 CREATE USER IF NOT EXISTS echelon_research_ro
     IDENTIFIED WITH plaintext_password BY 'echelonfi_ro_dev';

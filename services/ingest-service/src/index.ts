@@ -28,7 +28,7 @@ async function bootstrap(): Promise<void> {
 
   const app = await createServiceApp({
     serviceName: 'ingest-service',
-    version: '0.0.1',
+    version: '0.0.2',
     network: config.network,
     healthCheck: async () => {
       const [clickhouse, redisHealth] = await Promise.all([

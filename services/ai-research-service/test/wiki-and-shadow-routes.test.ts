@@ -14,7 +14,7 @@ import { registerResearchRoutes } from '../src/routes.js';
 function createMockConfig(wikiDir: string): AiResearchConfig {
   return {
     serviceName: 'ai-research-service',
-    version: '0.0.1',
+    version: '0.0.2',
     port: 0,
     host: '127.0.0.1',
     network: 'testnet',
@@ -46,7 +46,7 @@ function createMockChReadOnly(): ClickHouseClient {
         return {
           json: async () => [
             {
-              assemblerVersion: 'v3.1.0-arena-fusion',
+              assemblerVersion: '0.0.2-refined',
               totalSignals: 20,
               modelOkCount: 20,
               followCount: 0,
@@ -83,7 +83,7 @@ function createMockChReadOnly(): ClickHouseClient {
             decisionId: 'dec-1',
             signalId: 'sig-1',
             asOfMs: 1797671000000,
-            assemblerVersion: 'v3.1.0-arena-fusion',
+            assemblerVersion: '0.0.2-refined',
             assetClass: 'major',
             side: 'long',
             signalAction: 'open',
@@ -138,7 +138,7 @@ describe('ai-research-service Wiki & Shadow 只读路由', () => {
         'doc_id: "skill-demo"',
         'doc_type: "skill"',
         'title: "示例 Skill"',
-        'version: "3.1.0"',
+        'version: "0.0.2-refined"',
         'status: "validation"',
         'anonymized_verified: true',
         'tags: ["skills", "regime_filter"]',
@@ -146,7 +146,7 @@ describe('ai-research-service Wiki & Shadow 只读路由', () => {
         '',
         '# 示例 Skill',
         '',
-        'v3.1.0-arena-fusion 精修测试内容。',
+        '0.0.2-refined 精修测试内容。',
       ].join('\n'),
       'utf8',
     );
@@ -192,7 +192,7 @@ describe('ai-research-service Wiki & Shadow 只读路由', () => {
       };
       assert.equal(doc.path, 'skills/demo.md');
       assert.equal(doc.frontmatter.doc_id, 'skill-demo');
-      assert.match(doc.content, /v3\.1\.0-arena-fusion/);
+      assert.match(doc.content, /0\.0\.2-refined/);
 
       for (const badPath of ['../env', 'skills/../../secret.md', 'README.txt']) {
         const badRes = await app.inject({
@@ -227,7 +227,7 @@ describe('ai-research-service Wiki & Shadow 只读路由', () => {
     try {
       const res = await appWithCh.inject({
         method: 'GET',
-        url: '/v1/research/shadow/summary?assemblerVersion=v3.1.0-arena-fusion',
+        url: '/v1/research/shadow/summary?assemblerVersion=0.0.2-refined',
       });
       assert.equal(res.statusCode, 200);
       const body = res.json() as {
@@ -238,8 +238,8 @@ describe('ai-research-service Wiki & Shadow 只读路由', () => {
         recentDecisions: Array<{ decisionId: string }>;
       };
       assert.equal(body.sinceMs, 1797670800000);
-      assert.equal(body.assemblerVersion, 'v3.1.0-arena-fusion');
-      assert.equal(body.versions[0]?.assemblerVersion, 'v3.1.0-arena-fusion');
+      assert.equal(body.assemblerVersion, '0.0.2-refined');
+      assert.equal(body.versions[0]?.assemblerVersion, '0.0.2-refined');
       assert.equal(body.versions[0]?.totalSignals, 20);
       assert.equal(body.skillHits[0]?.skillId, 'news-macro-shock');
       assert.equal(body.recentDecisions.length, 1);

@@ -168,22 +168,22 @@ async function main(): Promise<void> {
     SERVICE_PORTS.aiResearch,
   ];
   for (const port of servicePorts) {
-    const { status, data } = await httpJson<HealthResponse>(`http://127.0.0.1:${port}/health`);
+    const { status, data } = await httpJson<HealthResponse>(`http://127.0.0.2:${port}/health`);
     assert.equal(status, 200, `端口 ${port} /health 非 200`);
     assert.equal(data.contractVersion, CONTRACT_VERSION, `端口 ${port} contractVersion 不一致`);
   }
-  const panelRes = await fetch(`http://127.0.0.1:${SERVICE_PORTS.panel}/`);
+  const panelRes = await fetch(`http://127.0.0.2:${SERVICE_PORTS.panel}/`);
   assert.equal(panelRes.status, 200, 'Web Panel 5180 不可访问');
   console.log(`SYS 通过：CH market_fills=${marketFillsCount}，7 微服务 + 5180 全部健康`);
 
   console.log('\n=== 2. 刷新行情快照与同步排行榜（只读主网数据） ===');
   const intelRefresh = await httpJson<{ count?: number }>(
-    `http://127.0.0.1:${SERVICE_PORTS.intel}/v1/snapshots/refresh`,
+    `http://127.0.0.2:${SERVICE_PORTS.intel}/v1/snapshots/refresh`,
     { method: 'POST' },
   );
   assert.equal(intelRefresh.status, 200, 'intel /v1/snapshots/refresh 失败');
   const radarSync = await httpJsonWithRetry<{ syncedCount?: number }>(
-    `http://127.0.0.1:${SERVICE_PORTS.whaleRadar}/v1/whales/sync-leaderboard`,
+    `http://127.0.0.2:${SERVICE_PORTS.whaleRadar}/v1/whales/sync-leaderboard`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -199,7 +199,7 @@ async function main(): Promise<void> {
   const userEoa = privateKeyToAccount(userEoaKey);
 
   const nonceRes = await httpJson<{ nonce: string; message: string }>(
-    `http://127.0.0.1:${SERVICE_PORTS.account}/v1/auth/siwe/nonce`,
+    `http://127.0.0.2:${SERVICE_PORTS.account}/v1/auth/siwe/nonce`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -209,7 +209,7 @@ async function main(): Promise<void> {
   assert.equal(nonceRes.status, 200, '请求 SIWE nonce 失败');
   const siweSig = await userEoa.signMessage({ message: nonceRes.data.message });
   const verifyRes = await httpJson<SiweVerifyResponse>(
-    `http://127.0.0.1:${SERVICE_PORTS.account}/v1/auth/siwe/verify`,
+    `http://127.0.0.2:${SERVICE_PORTS.account}/v1/auth/siwe/verify`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -230,14 +230,14 @@ async function main(): Promise<void> {
   };
 
   const fundingRes = await httpJson<{ fundingAccount: { id: string; address: `0x${string}`; privyWalletId: string } }>(
-    `http://127.0.0.1:${SERVICE_PORTS.account}/v1/accounts/funding`,
+    `http://127.0.0.2:${SERVICE_PORTS.account}/v1/accounts/funding`,
     { method: 'POST', headers: authHeaders, body: JSON.stringify({ network: 'testnet' }) },
   );
   assert.equal(fundingRes.status, 200, '按需开通 Privy 资金账户失败');
   const fundingAccount = fundingRes.data.fundingAccount;
 
   const copyARes = await httpJson<{ copyAccount: { id: string; address: `0x${string}` } }>(
-    `http://127.0.0.1:${SERVICE_PORTS.account}/v1/accounts/copy`,
+    `http://127.0.0.2:${SERVICE_PORTS.account}/v1/accounts/copy`,
     {
       method: 'POST',
       headers: authHeaders,
@@ -246,7 +246,7 @@ async function main(): Promise<void> {
   );
   assert.equal(copyARes.status, 200, '创建跟单账户 A 失败');
   const copyBRes = await httpJson<{ copyAccount: { id: string; address: `0x${string}` } }>(
-    `http://127.0.0.1:${SERVICE_PORTS.account}/v1/accounts/copy`,
+    `http://127.0.0.2:${SERVICE_PORTS.account}/v1/accounts/copy`,
     {
       method: 'POST',
       headers: authHeaders,
@@ -319,7 +319,7 @@ async function main(): Promise<void> {
 
     // 一键初始化 CopyA & CopyB：划转 25 USDC + 静默 ApproveAgent(30天) + ApproveBuilderFee(0.05%)
     const initARes = await httpJson<{ agent: ApiAgentDto | null; builderFeeApproved: boolean }>(
-      `http://127.0.0.1:${SERVICE_PORTS.account}/v1/accounts/copy/${copyA.id}/initialize`,
+      `http://127.0.0.2:${SERVICE_PORTS.account}/v1/accounts/copy/${copyA.id}/initialize`,
       {
         method: 'POST',
         headers: authHeaders,
@@ -334,7 +334,7 @@ async function main(): Promise<void> {
     assert(initARes.data.agent && initARes.data.builderFeeApproved, 'CopyA 授权未完成');
 
     const initBRes = await httpJson<{ agent: ApiAgentDto | null; builderFeeApproved: boolean }>(
-      `http://127.0.0.1:${SERVICE_PORTS.account}/v1/accounts/copy/${copyB.id}/initialize`,
+      `http://127.0.0.2:${SERVICE_PORTS.account}/v1/accounts/copy/${copyB.id}/initialize`,
       {
         method: 'POST',
         headers: authHeaders,
@@ -348,7 +348,7 @@ async function main(): Promise<void> {
     assert.equal(initBRes.status, 200, `初始化 CopyB 失败: ${JSON.stringify(initBRes.data)}`);
 
     // ACC-04/05 提现显式签名风控断言（无签名 / 错签名 / 直提跟单账户必拒 403）
-    const wNoSig = await httpJson(`http://127.0.0.1:${SERVICE_PORTS.account}/v1/transfers/withdraw`, {
+    const wNoSig = await httpJson(`http://127.0.0.2:${SERVICE_PORTS.account}/v1/transfers/withdraw`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
@@ -361,7 +361,7 @@ async function main(): Promise<void> {
     });
     assert.equal(wNoSig.status, 403, '无显式签名提现未返回 403');
 
-    const wBadSig = await httpJson(`http://127.0.0.1:${SERVICE_PORTS.account}/v1/transfers/withdraw`, {
+    const wBadSig = await httpJson(`http://127.0.0.2:${SERVICE_PORTS.account}/v1/transfers/withdraw`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
@@ -375,7 +375,7 @@ async function main(): Promise<void> {
     });
     assert.equal(wBadSig.status, 403, '错误显式签名提现未返回 403');
 
-    const wCopyDirect = await httpJson(`http://127.0.0.1:${SERVICE_PORTS.account}/v1/transfers/withdraw`, {
+    const wCopyDirect = await httpJson(`http://127.0.0.2:${SERVICE_PORTS.account}/v1/transfers/withdraw`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({
@@ -398,7 +398,7 @@ async function main(): Promise<void> {
     const whaleB = privateKeyToAccount(generatePrivateKey()).address.toLowerCase() as `0x${string}`;
 
     const subARes = await httpJson<{ id: string }>(
-      `http://127.0.0.1:${SERVICE_PORTS.copyEngine}/v1/subscriptions`,
+      `http://127.0.0.2:${SERVICE_PORTS.copyEngine}/v1/subscriptions`,
       {
         method: 'POST',
         headers: authHeaders,
@@ -420,7 +420,7 @@ async function main(): Promise<void> {
     subIds.push(subARes.data.id);
 
     const subBRes = await httpJson<{ id: string }>(
-      `http://127.0.0.1:${SERVICE_PORTS.copyEngine}/v1/subscriptions`,
+      `http://127.0.0.2:${SERVICE_PORTS.copyEngine}/v1/subscriptions`,
       {
         method: 'POST',
         headers: authHeaders,
@@ -446,13 +446,13 @@ async function main(): Promise<void> {
     const ethMid = Number(mids.ETH ?? '2000');
     const baseTid = Date.now();
 
-    await httpJson(`http://127.0.0.1:${SERVICE_PORTS.ingest}/v1/subscriptions`, {
+    await httpJson(`http://127.0.0.2:${SERVICE_PORTS.ingest}/v1/subscriptions`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ whales: [whaleA, whaleB] }),
     });
 
-    const injectOpenA = await httpJson(`http://127.0.0.1:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
+    const injectOpenA = await httpJson(`http://127.0.0.2:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -467,7 +467,7 @@ async function main(): Promise<void> {
     });
     assert.equal(injectOpenA.status, 200, '注入 whaleA 开多信号失败');
 
-    const injectOpenB = await httpJson(`http://127.0.0.1:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
+    const injectOpenB = await httpJson(`http://127.0.0.2:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -512,7 +512,7 @@ async function main(): Promise<void> {
 
     const [referralAfterOpen, decisionsBeforeClose] = await Promise.all([
       hlInfo.getReferral(builderAccount.address),
-      httpJson<{ total: number }>(`http://127.0.0.1:${SERVICE_PORTS.decision}/v1/decisions?limit=5`),
+      httpJson<{ total: number }>(`http://127.0.0.2:${SERVICE_PORTS.decision}/v1/decisions?limit=5`),
     ]);
     assert(ordersA.some((o) => o.isTrigger && o.reduceOnly), 'CopyA 缺少原生触发止损单');
     assert(ordersB.some((o) => o.isTrigger && o.reduceOnly), 'CopyB 缺少原生触发止损单');
@@ -526,7 +526,7 @@ async function main(): Promise<void> {
     const decisionCountBeforeClose = decisionsBeforeClose.data.total;
 
     // 注入平仓信号：验证减/平仓跳过决策且精准平净
-    await httpJson(`http://127.0.0.1:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
+    await httpJson(`http://127.0.0.2:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -539,7 +539,7 @@ async function main(): Promise<void> {
         network: 'testnet',
       }),
     });
-    await httpJson(`http://127.0.0.1:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
+    await httpJson(`http://127.0.0.2:${SERVICE_PORTS.ingest}/v1/internal/inject-fill`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -571,7 +571,7 @@ async function main(): Promise<void> {
     assert.equal(posBVal, 0, `CopyB 平仓后仍有残余持仓 (${posBVal})`);
 
     const decisionsAfterClose = await httpJson<{ total: number }>(
-      `http://127.0.0.1:${SERVICE_PORTS.decision}/v1/decisions?limit=5`,
+      `http://127.0.0.2:${SERVICE_PORTS.decision}/v1/decisions?limit=5`,
     );
     assert.equal(
       decisionsAfterClose.data.total,
@@ -584,7 +584,7 @@ async function main(): Promise<void> {
     const researchRes = await httpJson<{
       run: { id: string; status: string; totalWhalesEvaluated: number };
       proposal?: { id: string; targetModelVersion: string } | null;
-    }>(`http://127.0.0.1:${SERVICE_PORTS.aiResearch}/v1/research/runs`, {
+    }>(`http://127.0.0.2:${SERVICE_PORTS.aiResearch}/v1/research/runs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'E2E-Research-Run', lookbackDays: 7, candidateLimit: 20 }),
@@ -598,7 +598,7 @@ async function main(): Promise<void> {
 
     if (researchRes.data.proposal?.id) {
       const approveRes = await httpJson(
-        `http://127.0.0.1:${SERVICE_PORTS.aiResearch}/v1/proposals/${researchRes.data.proposal.id}/approve`,
+        `http://127.0.0.2:${SERVICE_PORTS.aiResearch}/v1/proposals/${researchRes.data.proposal.id}/approve`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -608,7 +608,7 @@ async function main(): Promise<void> {
       assert.equal(approveRes.status, 200, '审批 AI 提案失败');
 
       const rollbackRes = await httpJson(
-        `http://127.0.0.1:${SERVICE_PORTS.whaleRadar}/v1/models/v0.0.1-baseline/rollback`,
+        `http://127.0.0.2:${SERVICE_PORTS.whaleRadar}/v1/models/v0.0.2-baseline/rollback`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -621,7 +621,7 @@ async function main(): Promise<void> {
     const replayRes = await httpJson<{
       replay: { status: string; totalSignals: number; matchedActions: number };
     }>(
-      `http://127.0.0.1:${SERVICE_PORTS.aiResearch}/v1/research/replay-testnet`,
+      `http://127.0.0.2:${SERVICE_PORTS.aiResearch}/v1/research/replay-testnet`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -641,7 +641,7 @@ async function main(): Promise<void> {
     console.log('\n=== 7. 回收所有测试网剩余 USDC 回主测试地址并核对残余归零 ===');
     // 1) 停止活跃订阅（确保清仓撤单）
     for (const sid of subIds) {
-      await httpJson(`http://127.0.0.1:${SERVICE_PORTS.copyEngine}/v1/subscriptions/${sid}/stop`, {
+      await httpJson(`http://127.0.0.2:${SERVICE_PORTS.copyEngine}/v1/subscriptions/${sid}/stop`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({}),
@@ -653,7 +653,7 @@ async function main(): Promise<void> {
       const p = await getPerpWithdrawable(copyAcc.address).catch(() => ({ accountValue: 0, withdrawable: 0 }));
       if (p.withdrawable > 0.05) {
         const amt = (Math.floor(p.withdrawable * 1_000_000) / 1_000_000).toFixed(6);
-        await httpJson(`http://127.0.0.1:${SERVICE_PORTS.account}/v1/transfers/internal`, {
+        await httpJson(`http://127.0.0.2:${SERVICE_PORTS.account}/v1/transfers/internal`, {
           method: 'POST',
           headers: authHeaders,
           body: JSON.stringify({
@@ -715,7 +715,7 @@ async function main(): Promise<void> {
       getPerpWithdrawable(copyB.address),
       getPerpWithdrawable(fundingAccount.address),
       getPerpWithdrawable(builderAccount.address),
-      httpJson<AccountSummaryResponse>(`http://127.0.0.1:${SERVICE_PORTS.account}/v1/accounts?network=testnet`, {
+      httpJson<AccountSummaryResponse>(`http://127.0.0.2:${SERVICE_PORTS.account}/v1/accounts?network=testnet`, {
         headers: authHeaders,
       }),
     ]);

@@ -22,7 +22,7 @@ export async function buildAccountServiceApp(
 ): Promise<FastifyInstance> {
   const app = await createServiceApp({
     serviceName: 'account-service',
-    version: '0.0.1',
+    version: '0.0.2',
     network: options.config.defaultNetwork,
     logger: options.logger ?? true,
     healthCheck: options.healthCheck,

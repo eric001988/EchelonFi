@@ -439,7 +439,7 @@ function analyzeL2RoundTrips(
 }
 
 /**
- * L2-V3 轻量初检纯函数（零额外 REST 五重止血剪枝，v3.0.0-arena-fusion / koi-exp-10）：
+ * L2 轻量初检纯函数（零额外 REST 五重止血剪枝）：
  * 复用单页 2000 笔 fills 拦截 span<14d / ops>15 / selfLiq>0 / 粗毛利<15bps / 重度马丁>=50%，
  * 同时将低频静默期放宽至 12d 防误杀大波段真锦鲤。
  */

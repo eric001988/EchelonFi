@@ -1,27 +1,27 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  ARENA_FUSION_MAX_MATCHED_SKILLS,
-  ARENA_FUSION_SKILLS_V3,
-  ARENA_FUSION_SKILLS_V31,
-  ARENA_FUSION_V31_VERSION,
-  ARENA_FUSION_VERSION,
-  assembleDecisionPromptV2,
-  assembleDecisionPromptV3Fusion,
-  buildDecisionFeaturesV2,
-  createArrayPitSourceV2,
-  DECISION_QUESTIONS_V31_FUSION,
-  DECISION_QUESTIONS_V3_FUSION,
+  REFINED_MAX_MATCHED_SKILLS,
+  REFINED_BASE_SKILLS,
+  REFINED_DECISION_SKILLS,
+  REFINED_SKILL_VERSION,
+  REFINED_BASE_SKILL_VERSION,
+  assembleDecisionPrompt,
+  assembleRefinedDecisionPrompt,
+  buildSkillDecisionFeatures,
+  createRichArrayPitSource,
+  REFINED_DECISION_QUESTIONS,
+  REFINED_BASE_DECISION_QUESTIONS,
   HOUR_MS,
-  isArenaFusionSkillSet,
-  isArenaFusionVersion,
+  isRefinedSkillSet,
+  isRefinedSkillVersion,
   matchDecisionSkills,
   scanAnonymizationLeaks,
-  SIZING_FORMULA_PARAMS_V2,
+  SKILL_SIZING_FORMULA_PARAMS,
   validateTriggerDsl,
-  type DecisionFeaturesV2,
+  type SkillDecisionFeatures,
   type PitCandle,
-  type PitFillV2,
+  type RichPitFill,
 } from '../src/index.js';
 
 const WHALE = '0x513b8629fe1234567890abcdef12345678904ff1' as const;
@@ -72,8 +72,8 @@ function makeBars(count: number, endCloseMs: number, stepMs: number, startPx: nu
   });
 }
 
-function makeWinningFills(): PitFillV2[] {
-  const fills: PitFillV2[] = [];
+function makeWinningFills(): RichPitFill[] {
+  const fills: RichPitFill[] = [];
   for (let i = 0; i < 6; i += 1) {
     const openMs = T0 - (14 - i * 2) * 12 * HOUR_MS;
     const closeMs = openMs + 4 * HOUR_MS;
@@ -127,12 +127,12 @@ function makeWinningFills(): PitFillV2[] {
   return fills;
 }
 
-async function makeBaseFeatures(): Promise<DecisionFeaturesV2> {
+async function makeBaseFeatures(): Promise<SkillDecisionFeatures> {
   const bars1h = makeBars(80, BASE_HOUR, HOUR_MS, 100, 0.008);
   const bars4h = makeBars(50, BASE_4H, 4 * HOUR_MS, 80, 0.015);
   const bars15m = makeBars(40, BASE_15M, 900_000, bars1h[bars1h.length - 1]!.close * 0.99, 0.001);
   const lastPx = bars1h[bars1h.length - 1]!.close;
-  const src = createArrayPitSourceV2({
+  const src = createRichArrayPitSource({
     candles15m: { SOL: bars15m, BTC: bars15m },
     candles1h: { SOL: bars1h, BTC: bars1h },
     candles4h: { SOL: bars4h, BTC: bars4h },
@@ -154,7 +154,7 @@ async function makeBaseFeatures(): Promise<DecisionFeaturesV2> {
       ],
     },
   });
-  return buildDecisionFeaturesV2(
+  return buildSkillDecisionFeatures(
     src,
     {
       whale: WHALE,
@@ -179,19 +179,19 @@ async function makeBaseFeatures(): Promise<DecisionFeaturesV2> {
   );
 }
 
-describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
+describe('0.0.2-portfolio 10 路赛马终版融合核心测试', () => {
   it('1. 冻结融合权重 100% 零篡改 & 8 套 Skill DSL 全合法且版本识别准确', () => {
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wEdge, 0.45);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wTrap, 0.35);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wRr, 0.2);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wProb, 0.6);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wConv, 0.4);
-    assert.equal(ARENA_FUSION_MAX_MATCHED_SKILLS, 2);
-    assert.equal(ARENA_FUSION_SKILLS_V3.length, 8);
-    assert.equal(isArenaFusionSkillSet(ARENA_FUSION_SKILLS_V3), true);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wEdge, 0.45);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wTrap, 0.35);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wRr, 0.2);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wProb, 0.6);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wConv, 0.4);
+    assert.equal(REFINED_MAX_MATCHED_SKILLS, 2);
+    assert.equal(REFINED_BASE_SKILLS.length, 8);
+    assert.equal(isRefinedSkillSet(REFINED_BASE_SKILLS), true);
 
-    for (const s of ARENA_FUSION_SKILLS_V3) {
-      assert.equal(s.version, ARENA_FUSION_VERSION);
+    for (const s of REFINED_BASE_SKILLS) {
+      assert.equal(s.version, REFINED_BASE_SKILL_VERSION);
       assert.deepEqual(validateTriggerDsl(s.triggerDsl), [], `${s.skillId} DSL 必须合法`);
       const combined = `${s.promptBlockEn}\n${s.counterExamplesEn}`;
       assert.deepEqual(
@@ -204,7 +204,7 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
 
   it('2. 全新零重叠双强 ADX 甜点波触发 BOOST_ELIGIBLE_WAVE (<=2 Skill)，同标的叠仓严禁误放大 1.25x', async () => {
     const f = await makeBaseFeatures();
-    const fresh: DecisionFeaturesV2 = {
+    const fresh: SkillDecisionFeatures = {
       ...f,
       signal: { ...f.signal, assetClass: 'major' },
       marketV2: {
@@ -224,11 +224,11 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
       },
     };
 
-    const mFresh = matchDecisionSkills(fresh, ARENA_FUSION_SKILLS_V3, ARENA_FUSION_MAX_MATCHED_SKILLS);
+    const mFresh = matchDecisionSkills(fresh, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS);
     assert.deepEqual(mFresh.matchedSkillIds, ['trend-resonance', 'high-conviction-sizing']);
     assert.ok(mFresh.matched.length <= 2);
 
-    const pFresh = assembleDecisionPromptV3Fusion(fresh, mFresh, { dynamicTickers: STRESS_TICKERS });
+    const pFresh = assembleRefinedDecisionPrompt(fresh, mFresh, { dynamicTickers: STRESS_TICKERS });
     assert.ok(pFresh.input.includes('BOOST_ELIGIBLE_WAVE'));
     assert.ok(pFresh.input.includes('EXPANSION_BREAKOUT_CONT'));
     assert.ok(
@@ -241,20 +241,20 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
     );
 
     // 同标的已有 5% 持仓重叠 -> 绝不可再命中 high-conviction-sizing
-    const overlap: DecisionFeaturesV2 = {
+    const overlap: SkillDecisionFeatures = {
       ...fresh,
       portfolio: { ...fresh.portfolio, sameAssetExistingExposurePct: 0.05 },
     };
-    const mOverlap = matchDecisionSkills(overlap, ARENA_FUSION_SKILLS_V3, ARENA_FUSION_MAX_MATCHED_SKILLS);
+    const mOverlap = matchDecisionSkills(overlap, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS);
     assert.deepEqual(mOverlap.matchedSkillIds, ['trend-resonance']);
-    const pOverlap = assembleDecisionPromptV3Fusion(overlap, mOverlap, { dynamicTickers: STRESS_TICKERS });
+    const pOverlap = assembleRefinedDecisionPrompt(overlap, mOverlap, { dynamicTickers: STRESS_TICKERS });
     assert.ok(pOverlap.input.includes('GREEN_CLEAR_TRUST'));
     assert.ok(!pOverlap.input.includes('BOOST_ELIGIBLE_WAVE'));
   });
 
   it('3. 多重毒源同时触发时严格封顶 <= 2 个红牌 Skill，彻底互斥屏蔽顺势与增仓模板', async () => {
     const f = await makeBaseFeatures();
-    const toxic: DecisionFeaturesV2 = {
+    const toxic: SkillDecisionFeatures = {
       ...f,
       behavior: {
         ...f.behavior,
@@ -281,10 +281,10 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
       },
     };
 
-    const mToxic = matchDecisionSkills(toxic, ARENA_FUSION_SKILLS_V3, ARENA_FUSION_MAX_MATCHED_SKILLS);
+    const mToxic = matchDecisionSkills(toxic, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS);
     assert.equal(mToxic.matchedSkillIds.length, 2, '多毒源同时命中时必须强制封顶 2 个');
     assert.deepEqual(mToxic.matchedSkillIds, ['martingale-knife-guard', 'news-macro-shock']);
-    const pToxic = assembleDecisionPromptV3Fusion(toxic, mToxic, { dynamicTickers: STRESS_TICKERS });
+    const pToxic = assembleRefinedDecisionPrompt(toxic, mToxic, { dynamicTickers: STRESS_TICKERS });
     assert.ok(pToxic.input.includes('RED_TRAP_VETO'));
     assert.ok(
       pToxic.estimatedTokens >= 550 && pToxic.estimatedTokens <= 780,
@@ -296,7 +296,7 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
     const f = await makeBaseFeatures();
 
     // 熊市恐慌逆势做多 + 付正费率 -> 命中 funding-crowded-squeeze
-    const bearDeadCat: DecisionFeaturesV2 = {
+    const bearDeadCat: SkillDecisionFeatures = {
       ...f,
       signal: { ...f.signal, side: 'buy' },
       marketV2: {
@@ -312,13 +312,13 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
       },
     };
     assert.ok(
-      matchDecisionSkills(bearDeadCat, ARENA_FUSION_SKILLS_V3, 2).matchedSkillIds.includes(
+      matchDecisionSkills(bearDeadCat, REFINED_BASE_SKILLS, 2).matchedSkillIds.includes(
         'funding-crowded-squeeze',
       ),
     );
 
     // 牛市贪婪逆势做空 + 付负费率 -> 100% 对称命中 funding-crowded-squeeze
-    const bullShortSqueeze: DecisionFeaturesV2 = {
+    const bullShortSqueeze: SkillDecisionFeatures = {
       ...bearDeadCat,
       signal: { ...f.signal, side: 'sell' },
       marketV2: {
@@ -331,13 +331,13 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
       },
     };
     assert.ok(
-      matchDecisionSkills(bullShortSqueeze, ARENA_FUSION_SKILLS_V3, 2).matchedSkillIds.includes(
+      matchDecisionSkills(bullShortSqueeze, REFINED_BASE_SKILLS, 2).matchedSkillIds.includes(
         'funding-crowded-squeeze',
       ),
     );
 
     // 非盈利高位 +2.3 ATR 追拉叠仓 -> 拦截；但盈利金字塔 winning_pyramid_add -> 放行进 trend-resonance
-    const lateStack: DecisionFeaturesV2 = {
+    const lateStack: SkillDecisionFeatures = {
       ...f,
       marketV2: {
         ...f.marketV2,
@@ -349,24 +349,24 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
       behavior: { ...f.behavior, intentType: 'breakeven_scale_add', chaseExtensionAtr1h: 2.3 },
     };
     assert.ok(
-      matchDecisionSkills(lateStack, ARENA_FUSION_SKILLS_V3, 2).matchedSkillIds.includes(
+      matchDecisionSkills(lateStack, REFINED_BASE_SKILLS, 2).matchedSkillIds.includes(
         'funding-crowded-squeeze',
       ),
     );
 
-    const winningPyramid: DecisionFeaturesV2 = {
+    const winningPyramid: SkillDecisionFeatures = {
       ...lateStack,
       behavior: { ...lateStack.behavior, intentType: 'winning_pyramid_add', chaseExtensionAtr1h: 2.3 },
     };
     assert.deepEqual(
-      matchDecisionSkills(winningPyramid, ARENA_FUSION_SKILLS_V3, 2).matchedSkillIds,
+      matchDecisionSkills(winningPyramid, REFINED_BASE_SKILLS, 2).matchedSkillIds,
       ['trend-resonance'],
     );
   });
 
   it('5. 主动梯度降配 AMBER_STEPDOWN 与三档共享同一 promptHash 且通过统一入口自动分派', async () => {
     const f = await makeBaseFeatures();
-    const amber: DecisionFeaturesV2 = {
+    const amber: SkillDecisionFeatures = {
       ...f,
       marketV2: {
         ...f.marketV2,
@@ -378,38 +378,38 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
       portfolio: { ...f.portfolio, sameAssetExistingExposurePct: 0.2 },
     };
 
-    const mAmber = matchDecisionSkills(amber, ARENA_FUSION_SKILLS_V3, 2);
+    const mAmber = matchDecisionSkills(amber, REFINED_BASE_SKILLS, 2);
     assert.deepEqual(mAmber.matchedSkillIds, ['portfolio-concentration-guard']);
 
-    const pBalanced = assembleDecisionPromptV2(amber, mAmber, {
-      assemblerVersion: ARENA_FUSION_VERSION,
-      questions: DECISION_QUESTIONS_V3_FUSION,
-      questionsSchemaVersion: ARENA_FUSION_VERSION,
+    const pBalanced = assembleDecisionPrompt(amber, mAmber, {
+      assemblerVersion: REFINED_BASE_SKILL_VERSION,
+      questions: REFINED_BASE_DECISION_QUESTIONS,
+      questionsSchemaVersion: REFINED_BASE_SKILL_VERSION,
       dynamicTickers: STRESS_TICKERS,
     });
-    const pConservative = assembleDecisionPromptV2(
+    const pConservative = assembleDecisionPrompt(
       { ...amber, portfolio: { ...amber.portfolio, riskPreference: 'conservative' } },
       mAmber,
       {
-        assemblerVersion: ARENA_FUSION_VERSION,
-        questions: DECISION_QUESTIONS_V3_FUSION,
-        questionsSchemaVersion: ARENA_FUSION_VERSION,
+        assemblerVersion: REFINED_BASE_SKILL_VERSION,
+        questions: REFINED_BASE_DECISION_QUESTIONS,
+        questionsSchemaVersion: REFINED_BASE_SKILL_VERSION,
         dynamicTickers: STRESS_TICKERS,
       },
     );
-    const pAggressive = assembleDecisionPromptV2(
+    const pAggressive = assembleDecisionPrompt(
       { ...amber, portfolio: { ...amber.portfolio, riskPreference: 'aggressive' } },
       mAmber,
       {
-        assemblerVersion: ARENA_FUSION_VERSION,
-        questions: DECISION_QUESTIONS_V3_FUSION,
-        questionsSchemaVersion: ARENA_FUSION_VERSION,
+        assemblerVersion: REFINED_BASE_SKILL_VERSION,
+        questions: REFINED_BASE_DECISION_QUESTIONS,
+        questionsSchemaVersion: REFINED_BASE_SKILL_VERSION,
         dynamicTickers: STRESS_TICKERS,
       },
     );
 
     assert.ok(pBalanced.input.includes('AMBER_STEPDOWN'));
-    assert.equal(pBalanced.assemblerVersion, ARENA_FUSION_VERSION);
+    assert.equal(pBalanced.assemblerVersion, REFINED_BASE_SKILL_VERSION);
     assert.equal(pBalanced.promptHash, pConservative.promptHash);
     assert.equal(pBalanced.promptHash, pAggressive.promptHash);
     assert.ok(
@@ -419,34 +419,34 @@ describe('v3.0.0-arena-fusion 10 路赛马终版融合核心测试', () => {
   });
 });
 
-describe('v3.1.0-arena-fusion 精修 chop-whipsaw-filter 回归与根治测试', () => {
-  it('1. 全部 8 套 v3.1.0 Skill DSL 合法、371-Ticker 0 泄露、冻结权重零篡改且版本号识别正确', () => {
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wEdge, 0.45);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wTrap, 0.35);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wRr, 0.2);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wProb, 0.6);
-    assert.equal(SIZING_FORMULA_PARAMS_V2.wConv, 0.4);
-    assert.equal(ARENA_FUSION_SKILLS_V31.length, 8);
-    assert.equal(isArenaFusionSkillSet(ARENA_FUSION_SKILLS_V31), true);
-    assert.equal(isArenaFusionVersion(ARENA_FUSION_V31_VERSION), true);
-    assert.equal(isArenaFusionVersion(ARENA_FUSION_VERSION), true);
-    assert.equal(isArenaFusionVersion('v2.0.0'), false);
+describe('0.0.2-refined 精修 chop-whipsaw-filter 回归与根治测试', () => {
+  it('1. 全部 8 套精修 Skill DSL 合法、371-Ticker 0 泄露、冻结权重零篡改且版本号识别正确', () => {
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wEdge, 0.45);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wTrap, 0.35);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wRr, 0.2);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wProb, 0.6);
+    assert.equal(SKILL_SIZING_FORMULA_PARAMS.wConv, 0.4);
+    assert.equal(REFINED_DECISION_SKILLS.length, 8);
+    assert.equal(isRefinedSkillSet(REFINED_DECISION_SKILLS), true);
+    assert.equal(isRefinedSkillVersion(REFINED_SKILL_VERSION), true);
+    assert.equal(isRefinedSkillVersion(REFINED_BASE_SKILL_VERSION), true);
+    assert.equal(isRefinedSkillVersion('0.0.2-baseline'), false);
 
-    for (const s of ARENA_FUSION_SKILLS_V31) {
-      assert.equal(s.version, ARENA_FUSION_V31_VERSION);
-      assert.deepEqual(validateTriggerDsl(s.triggerDsl), [], `${s.skillId} v3.1 DSL 必须合法`);
+    for (const s of REFINED_DECISION_SKILLS) {
+      assert.equal(s.version, REFINED_SKILL_VERSION);
+      assert.deepEqual(validateTriggerDsl(s.triggerDsl), [], `${s.skillId} 精修版 DSL 必须合法`);
       const combined = `${s.promptBlockEn}\n${s.counterExamplesEn}`;
       assert.deepEqual(
         scanAnonymizationLeaks(combined, { dynamicTickers: STRESS_TICKERS }),
         [],
-        `${s.skillId} v3.1 文案不得含任何匿名化泄露`,
+        `${s.skillId} 精修版文案不得含任何匿名化泄露`,
       );
     }
   });
 
-  it('2. 深 V 启动浪 (adx4h=14, adx1h=24, strong_aligned) 在 v3.1.0 不再误杀而是命中 trend-resonance 走 GREEN_CLEAR_TRUST', async () => {
+  it('2. 深 V 启动浪 (adx4h=14, adx1h=24, strong_aligned) 在精修版不再误杀而是命中 trend-resonance 走 GREEN_CLEAR_TRUST', async () => {
     const f = await makeBaseFeatures();
-    const earlyVTurn: DecisionFeaturesV2 = {
+    const earlyVTurn: SkillDecisionFeatures = {
       ...f,
       marketV2: {
         ...f.marketV2,
@@ -460,28 +460,28 @@ describe('v3.1.0-arena-fusion 精修 chop-whipsaw-filter 回归与根治测试',
       portfolio: { ...f.portfolio, userMaxAllowedMultiplier: 1.0 },
     };
 
-    // 对照：旧版 v3.0.0 仍会误杀
-    const mV30 = matchDecisionSkills(earlyVTurn, ARENA_FUSION_SKILLS_V3, 2);
-    assert.ok(mV30.matchedSkillIds.includes('chop-whipsaw-filter'), 'v3.0.0 基线复现误杀');
+    // 对照：基础版仍会误杀
+    const mV30 = matchDecisionSkills(earlyVTurn, REFINED_BASE_SKILLS, 2);
+    assert.ok(mV30.matchedSkillIds.includes('chop-whipsaw-filter'), '基础版复现误杀');
 
-    // 新版 v3.1.0 精准放行进 trend-resonance
-    const mV31 = matchDecisionSkills(earlyVTurn, ARENA_FUSION_SKILLS_V31, 2);
-    assert.ok(!mV31.matchedSkillIds.includes('chop-whipsaw-filter'), 'v3.1.0 严禁误杀早期 strong_aligned 启动浪');
+    // 新版精修策略精准放行进 trend-resonance
+    const mV31 = matchDecisionSkills(earlyVTurn, REFINED_DECISION_SKILLS, 2);
+    assert.ok(!mV31.matchedSkillIds.includes('chop-whipsaw-filter'), '精修版严禁误杀早期 strong_aligned 启动浪');
     assert.deepEqual(mV31.matchedSkillIds, ['trend-resonance']);
 
-    const pV31 = assembleDecisionPromptV2(earlyVTurn, mV31, {
-      assemblerVersion: ARENA_FUSION_V31_VERSION,
-      questions: DECISION_QUESTIONS_V31_FUSION,
-      questionsSchemaVersion: ARENA_FUSION_V31_VERSION,
+    const pV31 = assembleDecisionPrompt(earlyVTurn, mV31, {
+      assemblerVersion: REFINED_SKILL_VERSION,
+      questions: REFINED_DECISION_QUESTIONS,
+      questionsSchemaVersion: REFINED_SKILL_VERSION,
       dynamicTickers: STRESS_TICKERS,
     });
-    assert.equal(pV31.assemblerVersion, ARENA_FUSION_V31_VERSION);
+    assert.equal(pV31.assemblerVersion, REFINED_SKILL_VERSION);
     assert.ok(pV31.input.includes('GREEN_CLEAR_TRUST'));
     assert.ok(pV31.input.includes('EARLY_ALIGNED_LAUNCH'));
     assert.ok(!pV31.input.includes('WEAK_4H_FAKEOUT'));
     assert.ok(
       pV31.estimatedTokens >= 550 && pV31.estimatedTokens <= 780,
-      `v3.1.0 Prompt token 应落在 550-780，实际=${pV31.estimatedTokens}`,
+      `精修版 Prompt token 应落在 550-780，实际=${pV31.estimatedTokens}`,
     );
     assert.deepEqual(
       scanAnonymizationLeaks(pV31.promptInput, { dynamicTickers: STRESS_TICKERS, signalCoin: 'SOL' }),
@@ -489,10 +489,10 @@ describe('v3.1.0-arena-fusion 精修 chop-whipsaw-filter 回归与根治测试',
     );
   });
 
-  it('3. 双周期死鱼震荡 (adx4h=14, adx1h=15) 与弱 4h 逆势 (counter_htf_trend) 在 v3.1.0 仍 100% 精准拦截', async () => {
+  it('3. 双周期死鱼震荡 (adx4h=14, adx1h=15) 与弱 4h 逆势 (counter_htf_trend) 在精修版仍 100% 精准拦截', async () => {
     const f = await makeBaseFeatures();
 
-    const dualDead: DecisionFeaturesV2 = {
+    const dualDead: SkillDecisionFeatures = {
       ...f,
       marketV2: {
         ...f.marketV2,
@@ -504,10 +504,10 @@ describe('v3.1.0-arena-fusion 精修 chop-whipsaw-filter 回归与根治测试',
       },
       behavior: { ...f.behavior, intentType: 'initial_open', chaseExtensionAtr1h: 0.2 },
     };
-    const mDualDead = matchDecisionSkills(dualDead, ARENA_FUSION_SKILLS_V31, 2);
+    const mDualDead = matchDecisionSkills(dualDead, REFINED_DECISION_SKILLS, 2);
     assert.ok(mDualDead.matchedSkillIds.includes('chop-whipsaw-filter'));
 
-    const weakCounter: DecisionFeaturesV2 = {
+    const weakCounter: SkillDecisionFeatures = {
       ...dualDead,
       marketV2: {
         ...dualDead.marketV2,
@@ -516,10 +516,10 @@ describe('v3.1.0-arena-fusion 精修 chop-whipsaw-filter 回归与根治测试',
         tf4h: { ...f.marketV2.tf4h!, adx14: 14 },
       },
     };
-    const mWeakCounter = matchDecisionSkills(weakCounter, ARENA_FUSION_SKILLS_V31, 2);
+    const mWeakCounter = matchDecisionSkills(weakCounter, REFINED_DECISION_SKILLS, 2);
     assert.ok(mWeakCounter.matchedSkillIds.includes('chop-whipsaw-filter'));
 
-    const weakDivergent: DecisionFeaturesV2 = {
+    const weakDivergent: SkillDecisionFeatures = {
       ...dualDead,
       marketV2: {
         ...dualDead.marketV2,
@@ -528,7 +528,7 @@ describe('v3.1.0-arena-fusion 精修 chop-whipsaw-filter 回归与根治测试',
         tf4h: { ...f.marketV2.tf4h!, adx14: 14 },
       },
     };
-    const mWeakDiv = matchDecisionSkills(weakDivergent, ARENA_FUSION_SKILLS_V31, 2);
+    const mWeakDiv = matchDecisionSkills(weakDivergent, REFINED_DECISION_SKILLS, 2);
     assert.ok(mWeakDiv.matchedSkillIds.includes('chop-whipsaw-filter'));
   });
 });

@@ -2,23 +2,23 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type {
   PitCandle,
-  PitFillV2,
-  PitFundingV2,
+  RichPitFill,
+  RichPitFunding,
   PitPositionSnapshot,
 } from '@echelonfi/decision-core';
 import {
-  evaluateKoiCandidateV2,
+  evaluateKoiCandidate,
   parseExternalCashFlowUsd,
   selectDiversifiedKoiPortfolio,
   type CoinLiquidityInfo,
-  type KoiV2EvaluationInput,
+  type KoiEvaluationInput,
   type PitHourlyVolumePoint,
   type TraderLedgerUpdate,
-} from '../src/v2-engine.js';
+} from '../src/radar-engine.js';
 import {
-  DEFAULT_KOI_RULESET_V2_BASELINE,
-  KOI_RULESET_V3_0_0_ARENA_FUSION,
-} from '../src/v2-ruleset.js';
+  DEFAULT_KOI_RULESET_CONFIG,
+  PORTFOLIO_KOI_RULESET_CONFIG,
+} from '../src/radar-ruleset.js';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -83,7 +83,7 @@ function makeHealthyV3Fills(params?: {
   daySpan?: number;
   dayShift?: number;
   side?: 'long' | 'short';
-}): PitFillV2[] {
+}): RichPitFill[] {
   const count = params?.count ?? 14;
   const coin = params?.coin ?? 'BTC';
   const basePx = params?.basePx ?? 90_000;
@@ -91,7 +91,7 @@ function makeHealthyV3Fills(params?: {
   const daySpan = params?.daySpan ?? 34;
   const dayShift = params?.dayShift ?? 0;
   const direction = params?.side ?? 'long';
-  const fills: PitFillV2[] = [];
+  const fills: RichPitFill[] = [];
   let tid = 5000;
 
   for (let i = 0; i < count; i += 1) {
@@ -181,7 +181,7 @@ function makeHealthySnapshot(overrides: Partial<PitPositionSnapshot> = {}): PitP
   };
 }
 
-function makeV3Input(overrides: Partial<KoiV2EvaluationInput> = {}): KoiV2EvaluationInput {
+function makeV3Input(overrides: Partial<KoiEvaluationInput> = {}): KoiEvaluationInput {
   const startMs = AS_OF_MS - 80 * DAY_MS;
   const btc1h = makeCandles(startMs, 80 * 24, HOUR_MS, 90_000, 0.0025);
   const eth1h = makeCandles(startMs, 80 * 24, HOUR_MS, 3_000, 0.003);
@@ -189,7 +189,7 @@ function makeV3Input(overrides: Partial<KoiV2EvaluationInput> = {}): KoiV2Evalua
   const illiq1h = makeCandles(startMs, 80 * 24, HOUR_MS, 5, 0.006);
   const btc15m = makeCandles(AS_OF_MS - 45 * DAY_MS, 45 * 96, 900_000, 90_000, 0.0015);
   const eth15m = makeCandles(AS_OF_MS - 45 * DAY_MS, 45 * 96, 900_000, 3_000, 0.002);
-  const btcFunding: PitFundingV2[] = Array.from({ length: 80 * 24 }, (_, idx) => ({
+  const btcFunding: RichPitFunding[] = Array.from({ length: 80 * 24 }, (_, idx) => ({
     timeMs: startMs + idx * HOUR_MS,
     rate: 0.000004,
     premium: 0.00001,
@@ -213,14 +213,14 @@ function makeV3Input(overrides: Partial<KoiV2EvaluationInput> = {}): KoiV2Evalua
       SOL: makePitVol1h(startMs, 80 * 24, 35_000_000),  // 24h = $840M (Tier 1)
       ILLIQ: makePitVol1h(startMs, 80 * 24, 50_000),    // 24h = $1.2M (Tier 3/4)
     },
-    ruleset: KOI_RULESET_V3_0_0_ARENA_FUSION,
+    ruleset: PORTFOLIO_KOI_RULESET_CONFIG,
     ...overrides,
   };
 }
 
-describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合去重', () => {
+describe('锦鲤雷达 0.0.2-portfolio：五大正交融合精华与组合去重', () => {
   it('健康主流波段锦鲤通过全部 v3 护栏并输出完整 v3Diagnostics', () => {
-    const res = evaluateKoiCandidateV2(makeV3Input());
+    const res = evaluateKoiCandidate(makeV3Input());
     assert.equal(res.antiCheatStatus, 'passed', `不应拒绝: ${res.rejectReasons.join(',')}`);
     assert.ok(res.tier === 'S' || res.tier === 'A', `预期 S/A 级，实际 ${res.tier} (${res.tierRejectReasons.join(',')})`);
     assert.ok(res.v3Diagnostics, '必须输出 v3Diagnostics');
@@ -234,7 +234,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
 
   it('铁板反作弊 [koi-exp-3]：窗口外历史自身强平照样零容忍，且真实浮亏马丁修复 BTC 低 ATR 误杀', () => {
     // 1. 窗外（55 天前）曾发生 1 次自身强平：v2.0 30d 窗口会出窗洗白，v3 必须全历史零容忍封杀
-    const oldSelfLiqFill: PitFillV2 = {
+    const oldSelfLiqFill: RichPitFill = {
       timeMs: AS_OF_MS - 55 * DAY_MS,
       tid: '101',
       oid: '101',
@@ -255,7 +255,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
       isSelfLiquidation: true,
       hash: '0xold_liq',
     };
-    const resLiq = evaluateKoiCandidateV2(
+    const resLiq = evaluateKoiCandidate(
       makeV3Input({
         windowDays: 42,
         fills: [oldSelfLiqFill, ...makeHealthyV3Fills()],
@@ -266,8 +266,8 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
 
     // 2. 真实浮亏马丁：在 -0.4% 微幅回调分批加仓（虽可能触发低 ATR 判定）不误杀；而在 -2.5% 真实深浮亏频繁加仓必拦截
     const baseFills = makeHealthyV3Fills({ count: 12 });
-    const makeWithAdds = (addDropPct: number): PitFillV2[] => {
-      const extra: PitFillV2[] = [];
+    const makeWithAdds = (addDropPct: number): RichPitFill[] => {
+      const extra: RichPitFill[] = [];
       let tid = 90_000;
       for (let i = 0; i < 4; i += 1) {
         const t0 = AS_OF_MS - (25 - i * 5) * DAY_MS;
@@ -343,11 +343,11 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
       return [...baseFills, ...extra];
     };
 
-    const mildScaleIn = evaluateKoiCandidateV2(makeV3Input({ fills: makeWithAdds(0.004) }));
+    const mildScaleIn = evaluateKoiCandidate(makeV3Input({ fills: makeWithAdds(0.004) }));
     assert.equal(mildScaleIn.v3Diagnostics!.realLossMartingaleAddRatio, 0);
     assert.ok(!mildScaleIn.rejectReasons.some((r) => r.startsWith('C3_real_loss_martingale')));
 
-    const trueMartingale = evaluateKoiCandidateV2(makeV3Input({ fills: makeWithAdds(0.025) }));
+    const trueMartingale = evaluateKoiCandidate(makeV3Input({ fills: makeWithAdds(0.025) }));
     assert.equal(trueMartingale.antiCheatStatus, 'rejected_floating_loss');
     assert.ok(trueMartingale.rejectReasons.some((r) => r.startsWith('C3_real_loss_martingale_ratio')));
   });
@@ -386,7 +386,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
       count: 14,
       grossBpsList: [180, -80, 170, -90, 160, -85, 190, -100, 185, -680, 210, -760, 180, 175],
     });
-    const resBroken = evaluateKoiCandidateV2(makeV3Input({ fills: brokenTailFills }));
+    const resBroken = evaluateKoiCandidate(makeV3Input({ fills: brokenTailFills }));
     assert.equal(resBroken.antiCheatStatus, 'rejected_floating_loss');
     assert.ok(resBroken.rejectReasons.some((r) => r.startsWith('C5_tail_loss_breakdown')));
 
@@ -395,7 +395,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
       count: 14,
       grossBpsList: [180, -35, 170, -45, 160, -40, 190, -50, 185, -45, 210, -360, 180, 175],
     });
-    const resDisciplined = evaluateKoiCandidateV2(makeV3Input({ fills: disciplinedFills }));
+    const resDisciplined = evaluateKoiCandidate(makeV3Input({ fills: disciplinedFills }));
     assert.ok(
       !resDisciplined.rejectReasons.some((r) => r.startsWith('C5_tail_loss_breakdown')),
       `快砍自律交易者不应被 C5 误杀: ${resDisciplined.rejectReasons.join(',')}`,
@@ -414,7 +414,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
       }
       return c;
     });
-    const res = evaluateKoiCandidateV2({
+    const res = evaluateKoiCandidate({
       ...baseInput,
       fills,
       candles1hByCoin: { ...baseInput.candles1hByCoin, BTC: spikedCandles },
@@ -430,7 +430,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
 
   it('微结构 60s 延迟抗性与低流动拦截 [koi-exp-4] + 快慢双半衰期热手衰退拦截 [koi-exp-8]', () => {
     // 1. 全程交易极低流动币种 ILLIQ（PIT 24h 成交额 $1.2M）必须被 PIT 高流动门槛拦截
-    const illiqRes = evaluateKoiCandidateV2(
+    const illiqRes = evaluateKoiCandidate(
       makeV3Input({
         fills: makeHealthyV3Fills({ coin: 'ILLIQ', basePx: 5, grossBpsList: Array(14).fill(150) }),
       }),
@@ -442,7 +442,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
     );
 
     // 2. 前期吃老本暴赚、近 14d 连续大亏（fastEw <= 0 且 fast < slow）：触发 SlumpGuard
-    const slumpRes = evaluateKoiCandidateV2(
+    const slumpRes = evaluateKoiCandidate(
       makeV3Input({
         fills: makeHealthyV3Fills({
           count: 14,
@@ -461,8 +461,8 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
   it('组合去重 selectDiversifiedKoiPortfolio [koi-exp-6+7]：精准识别同源克隆并允许低相关同风格动态扩容', () => {
     const base = makeV3Input();
     // 1. 两个高度同源克隆（同为 BTC 多头波段，时间重叠 > 95%）
-    const e1 = evaluateKoiCandidateV2({ ...base, address: ADDR_V3_GOOD });
-    const eClone = evaluateKoiCandidateV2({
+    const e1 = evaluateKoiCandidate({ ...base, address: ADDR_V3_GOOD });
+    const eClone = evaluateKoiCandidate({
       ...base,
       address: ADDR_V3_CLONE,
       fills: makeHealthyV3Fills({
@@ -470,7 +470,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
       }),
     });
     // 2. 第三人完全错峰且反向/跨币（ETH 空头错峰 0.5 天），相关性极低
-    const eOrtho = evaluateKoiCandidateV2({
+    const eOrtho = evaluateKoiCandidate({
       ...base,
       address: ADDR_V3_ORTHO,
       fills: makeHealthyV3Fills({
@@ -505,8 +505,8 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
 
   it('零前视严格隔离：单人 v3 评估与组合 selectDiversifiedKoiPortfolio 面对未来投毒 100% Bit-for-Bit 零差异', () => {
     const cleanInput = makeV3Input();
-    const cleanE1 = evaluateKoiCandidateV2(cleanInput);
-    const cleanE2 = evaluateKoiCandidateV2({
+    const cleanE1 = evaluateKoiCandidate(cleanInput);
+    const cleanE2 = evaluateKoiCandidate({
       ...cleanInput,
       address: ADDR_V3_ORTHO,
       fills: makeHealthyV3Fills({ coin: 'ETH', basePx: 3_000, side: 'short', dayShift: 0.6 }),
@@ -519,7 +519,7 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
     });
 
     // 向 > AS_OF_MS 注入极端未来毒数据（爆仓、崩盘 K 线、暴跌成交额、爆仓快照）
-    const poisonFills: PitFillV2[] = [
+    const poisonFills: RichPitFill[] = [
       ...cleanInput.fills,
       {
         timeMs: AS_OF_MS + 1_000,
@@ -568,14 +568,14 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
       }),
     ];
 
-    const poisonedE1 = evaluateKoiCandidateV2({
+    const poisonedE1 = evaluateKoiCandidate({
       ...cleanInput,
       fills: poisonFills,
       candles1hByCoin: poisonCandles1h,
       pitVol1hByCoin: poisonPitVol,
       positionSnapshots: poisonSnaps,
     });
-    const poisonedE2 = evaluateKoiCandidateV2({
+    const poisonedE2 = evaluateKoiCandidate({
       ...cleanInput,
       address: ADDR_V3_ORTHO,
       fills: makeHealthyV3Fills({ coin: 'ETH', basePx: 3_000, side: 'short', dayShift: 0.6 }),
@@ -592,10 +592,10 @@ describe('锦鲤雷达 v3.0.0-arena-fusion：五大正交融合精华与组合�
     assert.equal(JSON.stringify(poisonedE1), JSON.stringify(cleanE1), '单人评估未来投毒必须 Bit-for-Bit 零差异');
     assert.equal(JSON.stringify(poisonedPort), JSON.stringify(cleanPort), '组合去重未来投毒必须 Bit-for-Bit 零差异');
     // 向后兼容断言：v2.0 基线仍正常可用
-    const baselineCheck = evaluateKoiCandidateV2({
+    const baselineCheck = evaluateKoiCandidate({
       ...cleanInput,
-      ruleset: DEFAULT_KOI_RULESET_V2_BASELINE,
+      ruleset: DEFAULT_KOI_RULESET_CONFIG,
     });
-    assert.equal(baselineCheck.rulesetVersion, 'v2.0.0-baseline');
+    assert.equal(baselineCheck.rulesetVersion, '0.0.2-baseline');
   });
 });

@@ -1,4 +1,4 @@
-import type { DecisionFeaturesV2 } from './features-v2.js';
+import type { SkillDecisionFeatures } from './rich-features.js';
 
 /** 8 枚举 Skill 分类（与 PG decision.prompt_skills.category 一一对齐） */
 export type SkillCategory =
@@ -54,10 +54,10 @@ export interface SkillMatchResult {
   suppressedSkills: SuppressedSkill[];
 }
 
-export const DEFAULT_SKILL_SEED_VERSION = 'v2.0.0';
+export const DEFAULT_SKILL_SEED_VERSION = '0.0.2-baseline';
 export const DEFAULT_MAX_MATCHED_SKILLS = 3;
 
-/** 6 大防守红牌 Skill（与 V3 arena-fusion 硬红牌口径对齐；命中任一即禁止 1.25x 高确信放大） */
+/** 6 大防守红牌 Skill（与精修硬红牌口径对齐；命中任一即禁止 1.25x 高确信放大） */
 export const DEFENSIVE_RED_CARD_SKILL_IDS: ReadonlySet<string> = new Set([
   'martingale-knife-guard',
   'news-macro-shock',
@@ -222,7 +222,7 @@ export function validateTriggerDsl(expr: unknown, depth = 0): string[] {
   return errors;
 }
 
-function readFeaturePath(features: DecisionFeaturesV2, fieldPath: string): unknown {
+function readFeaturePath(features: SkillDecisionFeatures, fieldPath: string): unknown {
   if (!ALLOWED_TRIGGER_DSL_FIELDS.has(fieldPath)) return undefined;
   const parts = fieldPath.split('.');
   let cur: unknown = features;
@@ -238,7 +238,7 @@ function readFeaturePath(features: DecisionFeaturesV2, fieldPath: string): unkno
  * 纯函数求值零前视 Trigger DSL：
  * 遵循规范 3.1 节防误触发铁律：若目标字段为 null/undefined，除 `eq: null` 外一律返回 false！
  */
-export function evaluateTriggerDsl(expr: TriggerExpr, features: DecisionFeaturesV2): boolean {
+export function evaluateTriggerDsl(expr: TriggerExpr, features: SkillDecisionFeatures): boolean {
   if ('all' in expr) {
     return expr.all.length > 0 && expr.all.every((child) => evaluateTriggerDsl(child, features));
   }
@@ -275,10 +275,10 @@ export function evaluateTriggerDsl(expr: TriggerExpr, features: DecisionFeatures
 }
 
 /**
- * 首批 8 套正交版本化核心决策 Skill 模板库（v2.0.0，严格对齐 DECISION_BOT_V2_SKILLS_DESIGN 第 3.2 节）。
+ * 首批 8 套正交版本化核心决策 Skill 模板库（0.0.2-baseline）。
  * 全部英文 Prompt Block 与反例警戒线严格 100% 匿名化。
  */
-export const DEFAULT_DECISION_SKILLS_V2: readonly SkillDefinition[] = [
+export const DEFAULT_DECISION_SKILLS: readonly SkillDefinition[] = [
   {
     skillId: 'martingale-knife-guard',
     version: DEFAULT_SKILL_SEED_VERSION,
@@ -572,7 +572,7 @@ export const RECOMMENDED_SKILL_CANDIDATE_VERSION = 'v2.3.0';
 
 /**
  * 经过 Validation 28d 多轮真实模型对话归因打磨的 8 套正交候选 Skill（status='validation'，待 Sealed Holdout 终审晋级）：
- * - 保留 DEFAULT_DECISION_SKILLS_V2 ('v2.0.0') 作为对照基线；
+ * - 保留 DEFAULT_DECISION_SKILLS ('0.0.2-baseline') 作为对照基线；
  * - 全量遵循零前视白名单 DSL、严格 371-Ticker 匿名化与五大防守红牌互斥红线。
  */
 export const CANDIDATE_DECISION_SKILLS_V2_3_0: readonly SkillDefinition[] = [
@@ -899,13 +899,13 @@ export const CANDIDATE_DECISION_SKILLS_V2_3_0: readonly SkillDefinition[] = [
 
 /**
  * 纯函数路由引擎：
- * 1. 基于零前视 DecisionFeaturesV2 逐条求值 Trigger DSL；
+ * 1. 基于零前视 SkillDecisionFeatures 逐条求值 Trigger DSL；
  * 2. 确定性按 priority ASC, skillId ASC, version ASC 排序；
  * 3. 贪心双向互斥消解（incompatibleSkills）+ 最多选择 maxSkills（硬封顶 3）个 Skill。
  */
 export function matchDecisionSkills(
-  features: DecisionFeaturesV2,
-  skills: readonly SkillDefinition[] = DEFAULT_DECISION_SKILLS_V2,
+  features: SkillDecisionFeatures,
+  skills: readonly SkillDefinition[] = DEFAULT_DECISION_SKILLS,
   maxSkills = DEFAULT_MAX_MATCHED_SKILLS,
 ): SkillMatchResult {
   const cap = Math.min(DEFAULT_MAX_MATCHED_SKILLS, Math.max(0, Math.floor(maxSkills)));

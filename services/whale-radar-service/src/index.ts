@@ -10,9 +10,9 @@ import { loadWhaleRadarConfig } from './config.js';
 import { syncWhitelistToIngest } from './ingest-sync.js';
 import { WhaleRadarRepository } from './repository.js';
 import { registerWhaleRadarRoutes } from './routes.js';
-import { RadarClickHouseDataSource } from './v2-data-source.js';
-import { KoiRadarV2Repository } from './v2-repository.js';
-import { RadarV2RescoreScheduler } from './v2-scheduler.js';
+import { RadarClickHouseDataSource } from './radar-data-source.js';
+import { KoiRadarRepository } from './radar-repository.js';
+import { RadarRescoreScheduler } from './radar-scheduler.js';
 
 async function main() {
   const config = loadWhaleRadarConfig();
@@ -20,7 +20,7 @@ async function main() {
   const redis = createRedisClient();
   const streamClient = new RedisStreamClient(redis);
   const repo = new WhaleRadarRepository(pool, config.activityRules);
-  const v2Repo = new KoiRadarV2Repository(pool, config.activityRules);
+  const v2Repo = new KoiRadarRepository(pool, config.activityRules);
   const chSource = new RadarClickHouseDataSource({
     url: config.clickhouse.url,
     database: config.clickhouse.database,
@@ -31,10 +31,10 @@ async function main() {
 
   await Promise.all([repo.ensureBaselineModel(), v2Repo.ensureBaselineRuleset()]);
 
-  let rescoreSchedulerRef: RadarV2RescoreScheduler | null = null;
+  let rescoreSchedulerRef: RadarRescoreScheduler | null = null;
   const app = await createServiceApp({
     serviceName: 'whale-radar-service',
-    version: '0.0.1',
+    version: '0.0.2',
     network: config.network,
     healthCheck: async () => {
       const [postgres, redisHealth, clickhouse] = await Promise.all([
@@ -56,7 +56,7 @@ async function main() {
     },
   });
 
-  const rescoreScheduler = new RadarV2RescoreScheduler({
+  const rescoreScheduler = new RadarRescoreScheduler({
     network: config.dataCenterNetwork,
     batchSize: config.autoRescore.batchSize,
     pollIntervalMs: config.autoRescore.pollIntervalMs,

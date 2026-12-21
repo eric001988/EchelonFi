@@ -2,17 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execSync, spawn, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { getAddress } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { CONTRACT_VERSION, SERVICE_PORTS, type ServiceName } from '@echelonfi/contracts';
 import { createHlClients, HlExchangeOperator, normalizePrivateKey } from '@echelonfi/hl-sdk';
 import { loadEnvFile, maskSecret } from '@echelonfi/service-kit';
 
-const REPO_ROOT = '/Users/qwusr/Documents/EchelonFi';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENV_FILE = process.env.ENV_FILE ?? path.join(REPO_ROOT, 'env');
 const LOG_DIR = path.join(REPO_ROOT, '.tmp-logs');
 const DEV_BUILDER_FILE = path.join(REPO_ROOT, '.tmp-dev-builder.json');
-const PROCESS_RECORD_FILE = '/Users/qwusr/.codex/process-records/echelonfi-0.0.1-dev.json';
+const PROCESS_RECORD_FILE = '/Users/qwusr/.codex/process-records/echelonfi-0.0.2-dev.json';
 
 interface BuilderKeyRecord {
   address: `0x${string}`;
@@ -182,7 +183,7 @@ function writeProcessRecord(
   fs.mkdirSync(dir, { recursive: true });
   const record = {
     project: REPO_ROOT,
-    purpose: 'EchelonFi 0.0.1 全栈开发环境（Docker 基础设施 + 8 微服务 + Web Panel）',
+    purpose: 'EchelonFi 0.0.2 全栈开发环境（Docker 基础设施 + 8 微服务 + Web Panel）',
     command: 'yarn dev:all',
     status: overallStatus,
     retained: overallStatus === 'running',

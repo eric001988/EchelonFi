@@ -93,8 +93,8 @@ export interface CopyBacktestRequest {
   coin?: string;
   candleInterval?: CopyBacktestCandleInterval;
   /** 决策内核版本：默认 v1 向后兼容，传 v2 启用多套 Skill + Prompt Assembler */
-  decisionVersion?: 'v1' | 'v2';
-  /** 可选限定启用的 Skill ID 列表（仅 decisionVersion='v2' 生效） */
+  decisionEngineMode?: 'basic' | 'skill';
+  /** 可选限定启用的 Skill ID 列表（仅 decisionEngineMode='skill' 生效） */
   skillIds?: string[];
   /** 是否优先从本地 ClickHouse (echelon_research_ro) 高速加载 90d 数据集（无数据时平滑回退在线 HL REST） */
   useLocalClickHouse?: boolean;
@@ -135,7 +135,7 @@ export interface CopyBacktestDecisionTrace {
   modelFeedback: Record<string, unknown>;
   summaryText: string;
   // —— 以下为 V2 决策内核与审计落盘可选血缘字段（完全向后兼容 V1） ——
-  decisionVersion?: 'v1' | 'v2';
+  decisionEngineMode?: 'basic' | 'skill';
   assemblerVersion?: string;
   questionsSchemaVersion?: string;
   matchedSkillIds?: string[];
@@ -144,7 +144,7 @@ export interface CopyBacktestDecisionTrace {
   isBoosted?: boolean;
   decisionBasis?: string;
   rawExpectedMultiplier?: number | null;
-  featuresV2?: unknown;
+  richFeatures?: unknown;
   questionsJson?: string;
   rawResponseJson?: string;
   errorMessage?: string;
@@ -1559,7 +1559,7 @@ function createPortfolioSimEngine(
     );
 
     // 客观账户允许上限不与 riskPreference 耦合（保证 conservative/balanced/aggressive 共享同一 promptHash），
-    // conservative 恒封顶 1.0x 严格在 combineDecisionV2 后处理与下单执行层强制截断
+    // conservative 恒封顶 1.0x 严格在 combineSkillDecision 后处理与下单执行层强制截断
     const userMaxAllowedMultiplier = p.userMaxAllowedMultiplier ?? 1.25;
 
     return {

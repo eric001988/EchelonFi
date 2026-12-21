@@ -8,7 +8,7 @@ import {
   KoiRulesetStatusSchema,
   NetworkModeSchema,
   REDIS_STREAMS,
-  RescoreRadarV2RequestSchema,
+  RescoreRadarRequestSchema,
   WhaleListQuerySchema,
   WhaleTierSchema,
   type WhaleModelUpdateEvent,
@@ -25,11 +25,11 @@ import {
   fetchWhaleTradingProfiles,
 } from './profile-analyzer.js';
 import type { LeaderboardUpsertItem, WhaleRadarRepository } from './repository.js';
-import type { RadarClickHouseDataSource } from './v2-data-source.js';
-import type { KoiRadarV2Repository } from './v2-repository.js';
-import { runRadarV2Rescore } from './v2-rescore-runner.js';
-import { evaluateRulesetPromotionGate } from './v2-ruleset.js';
-import type { RadarV2RescoreScheduler } from './v2-scheduler.js';
+import type { RadarClickHouseDataSource } from './radar-data-source.js';
+import type { KoiRadarRepository } from './radar-repository.js';
+import { runRadarRescore } from './radar-rescore-runner.js';
+import { evaluateRulesetPromotionGate } from './radar-ruleset.js';
+import type { RadarRescoreScheduler } from './radar-scheduler.js';
 
 const WHITELIST_CACHE_KEY = 'echelon:cache:whitelisted-whales';
 
@@ -234,9 +234,9 @@ export interface RegisterWhaleRadarRoutesDeps {
   app: FastifyInstance;
   config: WhaleRadarConfig;
   repo: WhaleRadarRepository;
-  v2Repo?: KoiRadarV2Repository;
+  v2Repo?: KoiRadarRepository;
   chSource?: RadarClickHouseDataSource;
-  rescoreScheduler?: RadarV2RescoreScheduler;
+  rescoreScheduler?: RadarRescoreScheduler;
   redis: Redis;
   streamClient: RedisStreamClient;
 }
@@ -299,13 +299,13 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
    * 直接消费 PG radar.trader_candidates + CH echelon_research_ro（fills/funding/ledger/snapshots/candles），
    * 复用 decision-core reconstructRoundTrips + computeRoundTripMtM，落盘候选评估并投影优质锦鲤至 radar.whales。
    */
-  app.post('/v1/radar/v2/rescore', async (request) => {
+  app.post('/v1/radar/rescore', async (request) => {
     assertAdminAuthorized(request, config.adminToken);
     const { v2Repo: vr, chSource: ch } = requireV2Deps();
-    const body = parseWithSchema(RescoreRadarV2RequestSchema, request.body ?? {});
+    const body = parseWithSchema(RescoreRadarRequestSchema, request.body ?? {});
     const targetNetwork = body.network ?? config.dataCenterNetwork;
 
-    const output = await runRadarV2Rescore(
+    const output = await runRadarRescore(
       { chSource: ch, v2Repo: vr, legacyRepo: repo },
       {
         network: targetNetwork,
@@ -326,7 +326,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
   });
 
   /** [V2 主流程] 查询常驻增量结算调度器状态与待评估队列实时统计 */
-  app.get('/v1/radar/v2/scheduler/status', async () => {
+  app.get('/v1/radar/scheduler/status', async () => {
     const { v2Repo: vr } = requireV2Deps();
     const queueStats = await vr.getRescoreQueueStats(
       config.dataCenterNetwork,
@@ -355,7 +355,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
   });
 
   /** [V2 主流程] 分页查询本地数据中心候选池（含反作弊状态、双口径净期望、风格标签与状态分布） */
-  app.get('/v1/radar/v2/candidates', async (request) => {
+  app.get('/v1/radar/candidates', async (request) => {
     const { v2Repo: vr } = requireV2Deps();
     const query = parseWithSchema(KoiCandidateListQuerySchema, request.query ?? {});
     return vr.listCandidates({
@@ -365,14 +365,14 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
   });
 
   /** [V2 规则集治理] 查询全部版本化筛选规则集与当前激活版本 */
-  app.get('/v1/radar/v2/rulesets', async () => {
+  app.get('/v1/radar/rulesets', async () => {
     const { v2Repo: vr } = requireV2Deps();
     await vr.ensureBaselineRuleset();
     return vr.listRulesets();
   });
 
   /** [V2 规则集治理] 创建或更新版本化筛选规则集（默认 draft，禁止未经 Promotion Gate 直接跃升） */
-  app.post('/v1/radar/v2/rulesets', async (request) => {
+  app.post('/v1/radar/rulesets', async (request) => {
     assertAdminAuthorized(request, config.adminToken);
     const { v2Repo: vr } = requireV2Deps();
     const body = parseWithSchema(CreateRulesetBodySchema, request.body);
@@ -396,7 +396,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
    * 校验新增样本量门槛 + OOS 净可跟单期望/夏普/回撤相对线上基线与排行榜基准显著提升；
    * 全部达标才允许提交 pending_approval（落库 validation），否则归档 rejected（落库 archived）并输出逐项原因。
    */
-  app.post('/v1/radar/v2/rulesets/:version/evaluate-promotion', async (request) => {
+  app.post('/v1/radar/rulesets/:version/evaluate-promotion', async (request) => {
     assertAdminAuthorized(request, config.adminToken);
     const { v2Repo: vr } = requireV2Deps();
     const { version } = parseWithSchema(z.object({ version: z.string().min(1) }), request.params);
@@ -437,7 +437,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
 
   /**
    * [兼容旧路由 - 已降级为对照基线入口] 同步 HL 官方排行榜到 radar.whales
-   * 锦鲤雷达 V2 主发现路径已全面切换为本地数据中心 POST /v1/radar/v2/rescore。
+   * 锦鲤雷达 V2 主发现路径已全面切换为本地数据中心 POST /v1/radar/rescore。
    */
   app.post('/v1/whales/sync-leaderboard', async (request) => {
     const body = parseWithSchema(SyncLeaderboardBodySchema, request.body ?? {});
@@ -544,7 +544,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
       request.body ?? {},
     );
     if (!body.legacyRest && v2Repo && chSource) {
-      const output = await runRadarV2Rescore(
+      const output = await runRadarRescore(
         { chSource, v2Repo, legacyRepo: repo },
         {
           network: config.dataCenterNetwork,
@@ -554,7 +554,7 @@ export function registerWhaleRadarRoutes(deps: RegisterWhaleRadarRoutesDeps): vo
       );
       const summary = await repo.getActivitySummary();
       return {
-        mode: 'radar_v2_data_center',
+        mode: 'radar_data_center',
         rulesetVersion: output.summary.rulesetVersion,
         totalChecked: output.summary.evaluatedCount,
         updatedCount: output.projectedQualifiedCount + output.updatedExistingRejectedCount,

@@ -48,7 +48,7 @@ export interface ScoringModelConfig {
 }
 
 export const BASELINE_MODEL_CONFIG: ScoringModelConfig = {
-  version: 'v1.0.0-baseline',
+  version: '0.0.2-baseline',
   eliminationRules: {
     maxMakerRatio: 0.7,
     minMedianHoldMinutes: 15,

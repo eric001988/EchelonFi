@@ -20,11 +20,11 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 const PG_MIGRATION_PATH = path.join(
   REPO_ROOT,
-  'infra/postgres/init/002_data_center_and_research_v2.sql',
+  'infra/postgres/init/002_data_center_and_research.sql',
 );
 const CH_MIGRATION_PATH = path.join(
   REPO_ROOT,
-  'infra/clickhouse/init/002_data_center_v2.sql',
+  'infra/clickhouse/init/002_data_center.sql',
 );
 
 const DEFAULT_CH_DEV_PASSWORD = 'echelonfi_ch_dev';
@@ -198,7 +198,7 @@ async function applyPostgresMigration(config: MigrationConfig): Promise<void> {
   const sql = fs.readFileSync(PG_MIGRATION_PATH, 'utf8');
   console.log(`[migrate:pg] 开始执行 ${path.relative(REPO_ROOT, PG_MIGRATION_PATH)} ...`);
   runPsql(config, sql, ['-q']);
-  console.log('[migrate:pg] PostgreSQL 002 幂等迁移执行成功。');
+  console.log('[migrate:pg] PostgreSQL 增量幂等迁移执行成功。');
 }
 
 async function applyClickHouseMigration(config: MigrationConfig): Promise<void> {
@@ -229,7 +229,7 @@ async function applyClickHouseMigration(config: MigrationConfig): Promise<void> 
     console.log(`[migrate:ch] 已通过 CH_RO_PASSWORD 环境变量同步 ${config.chRoUser} 口令（已脱敏）。`);
   }
 
-  console.log(`[migrate:ch] ClickHouse 002 幂等迁移执行成功（${statements.length}/${statements.length}）。`);
+  console.log(`[migrate:ch] ClickHouse 增量幂等迁移执行成功（${statements.length}/${statements.length}）。`);
 }
 
 async function verifyMigrations(config: MigrationConfig): Promise<void> {
@@ -627,6 +627,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('[apply-migrations-v2] 执行失败:', err instanceof Error ? err.message : String(err));
+  console.error('[apply-migrations] 执行失败:', err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

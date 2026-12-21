@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  ARENA_FUSION_MAX_MATCHED_SKILLS,
-  ARENA_FUSION_SKILLS_V3,
-  ARENA_FUSION_VERSION,
+  REFINED_MAX_MATCHED_SKILLS,
+  REFINED_BASE_SKILLS,
+  REFINED_BASE_SKILL_VERSION,
   scanAnonymizationLeaks,
-  type PitCandleV2,
-  type PitFillV2,
-  type PitFundingV2,
+  type RichPitCandle,
+  type RichPitFill,
+  type RichPitFunding,
   type PitMacroIndex,
   type PitPositionSnapshot,
 } from '@echelonfi/decision-core';
 import {
   ChDatasetLoader,
-  createInMemoryPitSourceV2,
+  createRichInMemoryPitSource,
   type LocalClickHouseDataset,
   type LocalIntelEventRow,
   type LocalRawSimFill,
@@ -42,11 +42,11 @@ const UNIVERSE_TICKERS = [
 
 interface FixtureBundle {
   fills: LocalRawSimFill[];
-  pitFillsByWhale: Record<string, PitFillV2[]>;
-  candles15m: Record<string, PitCandleV2[]>;
-  candles1h: Record<string, PitCandleV2[]>;
-  candles4h: Record<string, PitCandleV2[]>;
-  funding: Record<string, PitFundingV2[]>;
+  pitFillsByWhale: Record<string, RichPitFill[]>;
+  candles15m: Record<string, RichPitCandle[]>;
+  candles1h: Record<string, RichPitCandle[]>;
+  candles4h: Record<string, RichPitCandle[]>;
+  funding: Record<string, RichPitFunding[]>;
   snapshots: Record<string, PitPositionSnapshot[]>;
   intelEvents: LocalIntelEventRow[];
   macroIndices: Record<string, PitMacroIndex[]>;
@@ -61,10 +61,10 @@ function buildCleanFixture(): FixtureBundle {
     'xyz:NVDA': 138.5,
   };
 
-  const candles1h: Record<string, PitCandleV2[]> = {};
-  const candles4h: Record<string, PitCandleV2[]> = {};
-  const candles15m: Record<string, PitCandleV2[]> = {};
-  const funding: Record<string, PitFundingV2[]> = {};
+  const candles1h: Record<string, RichPitCandle[]> = {};
+  const candles4h: Record<string, RichPitCandle[]> = {};
+  const candles15m: Record<string, RichPitCandle[]> = {};
+  const funding: Record<string, RichPitFunding[]> = {};
 
   const start1h = T0 - 200 * HOUR_MS;
   for (const coin of coins) {
@@ -131,7 +131,7 @@ function buildCleanFixture(): FixtureBundle {
   }
 
   const fills: LocalRawSimFill[] = [];
-  const pitFillsByWhale: Record<string, PitFillV2[]> = { [W1]: [], [W2]: [] };
+  const pitFillsByWhale: Record<string, RichPitFill[]> = { [W1]: [], [W2]: [] };
   let tid = 1;
   const addFill = (p: {
     whale: `0x${string}`;
@@ -415,7 +415,7 @@ function toLocalDataset(bundle: FixtureBundle): LocalClickHouseDataset {
     );
   }
 
-  const pitSource = createInMemoryPitSourceV2({
+  const pitSource = createRichInMemoryPitSource({
     fillsByWhale: bundle.pitFillsByWhale,
     candles15m: bundle.candles15m,
     candles1h: bundle.candles1h,
@@ -510,8 +510,8 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
     for (const snap of cleanSnapshots) {
       const leaks = scanAnonymizationLeaks(snap.promptInput, {
         universeTickers: UNIVERSE_TICKERS,
-        signalCoin: snap.featuresV2.signal.coin,
-        signalWhalePx: snap.featuresV2.signal.whalePxRaw,
+        signalCoin: snap.richFeatures.signal.coin,
+        signalWhalePx: snap.richFeatures.signal.whalePxRaw,
       });
       assert.deepEqual(
         leaks,
@@ -523,8 +523,8 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
     // 逐决策点 t 注入 7 大类极端未来毒药
     for (const target of cleanSnapshots) {
       const t = target.decisionTimeMs;
-      const poisonBars = (record: Record<string, PitCandleV2[]>, intervalMs: number) => {
-        const next: Record<string, PitCandleV2[]> = {};
+      const poisonBars = (record: Record<string, RichPitCandle[]>, intervalMs: number) => {
+        const next: Record<string, RichPitCandle[]> = {};
         for (const [coin, bars] of Object.entries(record)) {
           next[coin] = [
             ...bars.map((b) =>
@@ -585,7 +585,7 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
         })),
       ];
 
-      const poisonedPitFills: Record<string, PitFillV2[]> = { [W1]: [], [W2]: [] };
+      const poisonedPitFills: Record<string, RichPitFill[]> = { [W1]: [], [W2]: [] };
       for (const f of poisonedFills) {
         poisonedPitFills[f.whaleAddress]!.push({
           timeMs: f.timeMs,
@@ -610,7 +610,7 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
         });
       }
 
-      const poisonedFunding: Record<string, PitFundingV2[]> = {};
+      const poisonedFunding: Record<string, RichPitFunding[]> = {};
       for (const [coin, rows] of Object.entries(cleanBundle.funding)) {
         poisonedFunding[coin] = rows.map((r) =>
           r.timeMs > t ? { ...r, rate: 0.88, premium: 0.5 } : r,
@@ -758,9 +758,9 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
       const matched = poisonedSnapshotsOut.find((s) => s.signalKey === target.signalKey);
       assert.ok(matched, `投毒后应仍存在决策点 ${target.signalKey}`);
       assert.deepStrictEqual(
-        matched.featuresV2,
-        target.featuresV2,
-        `决策点 ${target.signalKey} featuresV2 受未来投毒影响！`,
+        matched.richFeatures,
+        target.richFeatures,
+        `决策点 ${target.signalKey} richFeatures 受未来投毒影响！`,
       );
       assert.deepStrictEqual(
         matched.matchedSkillIds,
@@ -828,11 +828,11 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
       shockSnap.matchedSkillIds.includes('news-macro-shock'),
       `历史已生效严重黑客事件必须触发 news-macro-shock，实际命中: ${shockSnap.matchedSkillIds.join(',')}`,
     );
-    assert.equal(shockSnap.featuresV2.intelV2.macroRiskLevel6h, 4);
-    assert.equal(shockSnap.featuresV2.intelV2.eventDirectionalBias, 'headwind');
+    assert.equal(shockSnap.richFeatures.intelV2.macroRiskLevel6h, 4);
+    assert.equal(shockSnap.richFeatures.intelV2.eventDirectionalBias, 'headwind');
   });
 
-  it('v3.0.0-arena-fusion 全流水线未来投毒测试：特征、Skill(<=2)、promptHash 逐比特 100% 一致且零匿名化泄露', async () => {
+  it('0.0.2-portfolio 全流水线未来投毒测试：特征、Skill(<=2)、promptHash 逐比特 100% 一致且零匿名化泄露', async () => {
     const cleanBundle = buildCleanFixture();
     const cleanDs = toLocalDataset(cleanBundle);
 
@@ -840,9 +840,9 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
       dataset: cleanDs,
       startTimeMs: T0,
       endTimeMs: T0 + 80 * HOUR_MS,
-      skills: ARENA_FUSION_SKILLS_V3,
-      maxMatchedSkills: ARENA_FUSION_MAX_MATCHED_SKILLS,
-      assemblerVersion: ARENA_FUSION_VERSION,
+      skills: REFINED_BASE_SKILLS,
+      maxMatchedSkills: REFINED_MAX_MATCHED_SKILLS,
+      assemblerVersion: REFINED_BASE_SKILL_VERSION,
     });
     assert.ok(cleanV3.length >= 3, 'v3 至少应评估 3 个决策点');
 
@@ -851,7 +851,7 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
       assert.equal(
         scanAnonymizationLeaks(target.promptInput, {
           dynamicTickers: UNIVERSE_TICKERS,
-          signalCoin: target.featuresV2.signal.coin,
+          signalCoin: target.richFeatures.signal.coin,
         }).length,
         0,
         `v3 决策点 ${target.signalKey} 不得出现任何匿名化泄露`,
@@ -890,15 +890,15 @@ describe('V2 全特征 + 媒体情报 + Skill 路由 + Prompt Assembler Bit-for-
         dataset: toLocalDataset(poisonedBundle),
         startTimeMs: T0,
         endTimeMs: T0 + 80 * HOUR_MS,
-        skills: ARENA_FUSION_SKILLS_V3,
-        maxMatchedSkills: ARENA_FUSION_MAX_MATCHED_SKILLS,
-        assemblerVersion: ARENA_FUSION_VERSION,
+        skills: REFINED_BASE_SKILLS,
+        maxMatchedSkills: REFINED_MAX_MATCHED_SKILLS,
+        assemblerVersion: REFINED_BASE_SKILL_VERSION,
         onlySignalKey: target.signalKey,
       });
 
       const matched = poisonedV3.find((s) => s.signalKey === target.signalKey);
       assert.ok(matched, `v3 投毒后应保留信号 ${target.signalKey}`);
-      assert.deepStrictEqual(matched.featuresV2, target.featuresV2);
+      assert.deepStrictEqual(matched.richFeatures, target.richFeatures);
       assert.deepStrictEqual(matched.matchedSkillIds, target.matchedSkillIds);
       assert.deepStrictEqual(matched.skillVersions, target.skillVersions);
       assert.strictEqual(matched.promptInput, target.promptInput);

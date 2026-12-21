@@ -1,6 +1,6 @@
 import type { KoiStyleTag } from '@echelonfi/contracts';
 import type { PitCandle } from '@echelonfi/decision-core';
-import type { CoinLiquidityInfo, KoiV2EvaluationResult } from './v2-engine.js';
+import type { CoinLiquidityInfo, KoiEvaluationResult } from './radar-engine.js';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -77,7 +77,7 @@ export interface PairwiseKoiCorrelation {
 
 export interface DiversifiedPortfolioSelectedItem {
   address: `0x${string}`;
-  evaluation: KoiV2EvaluationResult;
+  evaluation: KoiEvaluationResult;
   styleTag: KoiStyleTag;
   qualityScore: number;
   stylePurity: number;
@@ -88,7 +88,7 @@ export interface DiversifiedPortfolioSelectedItem {
 
 export interface DiversifiedPortfolioRejectedItem {
   address: `0x${string}`;
-  evaluation: KoiV2EvaluationResult;
+  evaluation: KoiEvaluationResult;
   styleTag: KoiStyleTag;
   qualityScore: number;
   reason: string;
@@ -122,7 +122,7 @@ export interface DiversifiedKoiPortfolioResult {
 }
 
 interface CandidateProfile {
-  evaluation: KoiV2EvaluationResult;
+  evaluation: KoiEvaluationResult;
   styleTag: KoiStyleTag;
   qualityScore: number;
   stylePurity: number;
@@ -230,7 +230,7 @@ function getClosedPxAt(candles: readonly PitCandle[] | undefined, targetMs: numb
 }
 
 function buildPit6hMtmReturns(
-  e: KoiV2EvaluationResult,
+  e: KoiEvaluationResult,
   windowStartMs: number,
   asOfMs: number,
   candles1hByCoin?: Readonly<Record<string, readonly PitCandle[]>>,
@@ -402,7 +402,7 @@ function computeIntervalsOverlapMetrics(
   };
 }
 
-function computeStylePurity(e: KoiV2EvaluationResult): number {
+function computeStylePurity(e: KoiEvaluationResult): number {
   const sd = e.styleDiagnostics;
   switch (e.styleTag) {
     case 'trend_swing': {
@@ -434,7 +434,7 @@ function computeStylePurity(e: KoiV2EvaluationResult): number {
 }
 
 /** 有界规范化（0..100）桶内质量评分（融合净期望深度、True SL-8%、回撤洁净度、风格纯度与延迟留存） */
-function computePortfolioQualityScore(e: KoiV2EvaluationResult, stylePurity: number): number {
+function computePortfolioQualityScore(e: KoiEvaluationResult, stylePurity: number): number {
   const baseScore = e.copyabilityScore > 0 ? Math.min(100, e.copyabilityScore) : 50;
   const trueSl8Bps = e.v3Diagnostics?.trueSl8ConservativeBps ?? e.netCopyExpectancy15sAllInBps;
   const effExp = Math.max(
@@ -476,14 +476,14 @@ function computePortfolioQualityScore(e: KoiV2EvaluationResult, stylePurity: num
 }
 
 /**
- * 纯函数：组合级 PIT 相关性与持仓时间重叠去重选拔器（v3.0.0-arena-fusion / koi-exp-6 + koi-exp-7）
+ * 纯函数：组合级 PIT 相关性与持仓时间重叠去重选拔器（0.0.2-portfolio / koi-exp-6 + koi-exp-7）
  * - 严格零前视：仅使用 < asOfMs 的已闭环轮次与 <= asOfMs 的已收盘 K 线；
  * - 精准识别同源克隆（同风格高持仓时间重叠 >= 90% 或高 6h MtM 相关性），择优保留净期望与风格纯度更高者；
  * - 软分桶低相关动态扩容：同风格默认限 1 人，但极低相关（<= 0.22 且冗余度 <= 0.30 且时间重叠 < 0.85）允许扩容至 2 人；
  * - 使用有界规范化 Markowitz-Grinold-Kahn (MGK) 合成效用最大化组合独立下注数 N_eff 并压降组合 MDD。
  */
 export function selectDiversifiedKoiPortfolio(
-  candidates: readonly KoiV2EvaluationResult[],
+  candidates: readonly KoiEvaluationResult[],
   options: DiversifiedKoiPortfolioOptions = {},
 ): DiversifiedKoiPortfolioResult {
   const cfg: ResolvedOptions = {

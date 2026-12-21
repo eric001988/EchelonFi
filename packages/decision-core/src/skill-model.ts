@@ -1,5 +1,5 @@
 import type { Decisions } from '@google/genai';
-import type { DecisionFeaturesV2 } from './features-v2.js';
+import type { SkillDecisionFeatures } from './rich-features.js';
 import {
   MODEL_HANG_GUARD_MS,
   MODEL_UNAVAILABLE_PREFIX,
@@ -15,10 +15,10 @@ import {
 } from './skills.js';
 import type { ModelStatus, RiskPreference, RuleVerdict, UserLimits } from './types.js';
 
-export const QUESTIONS_SCHEMA_VERSION_V2 = 'v2.0.0';
+export const SKILL_QUESTIONS_SCHEMA_VERSION = '0.0.2-baseline';
 
 /** V2 6 档离散仓位标签到执行倍数的映射（含 125% 高确信放大档） */
-export const POSITION_TIER_TO_MULTIPLIER_V2: Readonly<Record<string, number>> = {
+export const SKILL_POSITION_TIER_TO_MULTIPLIER: Readonly<Record<string, number>> = {
   '0%': 0,
   '25%': 0.25,
   '50%': 0.5,
@@ -27,7 +27,7 @@ export const POSITION_TIER_TO_MULTIPLIER_V2: Readonly<Record<string, number>> = 
   '125%': 1.25,
 };
 
-export interface RiskGateParamsV2 {
+export interface SkillRiskGateParams {
   minEdgeProb: number;
   maxTrapProb: number;
   maxRiskScore: number;
@@ -37,7 +37,7 @@ export interface RiskGateParamsV2 {
 }
 
 /** 三档风险偏好确定性后处理门控（对齐 DECISION_BOT_V2_SKILLS_DESIGN 第 5.3 节） */
-export const RISK_GATE_PARAMS_V2: Readonly<Record<RiskPreference, RiskGateParamsV2>> = {
+export const SKILL_RISK_GATE_PARAMS: Readonly<Record<RiskPreference, SkillRiskGateParams>> = {
   conservative: {
     minEdgeProb: 0.62,
     maxTrapProb: 0.3,
@@ -65,7 +65,7 @@ export const RISK_GATE_PARAMS_V2: Readonly<Record<RiskPreference, RiskGateParams
 };
 
 /** 冻结的核心概率融合与 6 档量化超参（供 Phase 4 实验归档与复现） */
-export const SIZING_FORMULA_PARAMS_V2 = {
+export const SKILL_SIZING_FORMULA_PARAMS = {
   wEdge: 0.45,
   wTrap: 0.35,
   wRr: 0.2,
@@ -84,9 +84,9 @@ export const SIZING_FORMULA_PARAMS_V2 = {
 } as const;
 
 /**
- * DECISION_QUESTIONS_V2：5 道严格正交高区分度问题（不耦合 RiskPreference，三档共享同一 promptHash）
+ * SKILL_DECISION_QUESTIONS：5 道严格正交高区分度问题（不耦合 RiskPreference，三档共享同一 promptHash）
  */
-export const DECISION_QUESTIONS_V2: Decisions.CreateDecisionRequest['questions'] = {
+export const SKILL_DECISION_QUESTIONS: Decisions.CreateDecisionRequest['questions'] = {
   follow_edge: {
     type: 'noul',
     instructions:
@@ -148,7 +148,7 @@ export const DECISION_QUESTIONS_V2: Decisions.CreateDecisionRequest['questions']
   },
 };
 
-export interface ModelVerdictV2 {
+export interface SkillModelVerdict {
   status: ModelStatus;
   model: string;
   questionsSchemaVersion: string;
@@ -171,26 +171,26 @@ export interface ModelVerdictV2 {
   rawResponseJson: string;
 }
 
-export type DecisionBasisV2 =
+export type SkillDecisionBasis =
   | 'hard_veto'
   | 'model_unavailable'
   | 'model_below_threshold'
   | 'model'
   | 'model_conviction_boost';
 
-export interface UserLimitsV2 extends UserLimits {
+export interface SkillUserLimits extends UserLimits {
   /** 可选：调用方显式下发的最高允许仓位倍数（若低于 1.25 则强制压回） */
   maxAllowedMultiplier?: number | null;
   /** 可选：上游已路由出的命中 Skill ID 列表（供 Step 3 护栏检查） */
   matchedSkillIds?: readonly string[];
 }
 
-export interface CombinedDecisionV2 {
+export interface SkillCombinedDecision {
   /** 严格锁定 'follow' | 'reduce' | 'skip'（绝无 'boost' 枚举） */
   action: 'follow' | 'reduce' | 'skip';
   sizeMultiplier: number;
   isBoosted: boolean;
-  basis: DecisionBasisV2;
+  basis: SkillDecisionBasis;
   /** 连续融合中间值 m_raw（落盘 CH raw_expected_multiplier 供校准分析） */
   rawExpectedMultiplier: number | null;
   /** 净确信度综合分 C in [0, 1] */
@@ -200,7 +200,7 @@ export interface CombinedDecisionV2 {
   /** 若触发 Step 4 组合级硬封顶，记录封顶说明 */
   portfolioCapApplied: string | null;
   /** 当前档位生效门控 */
-  gate: RiskGateParamsV2;
+  gate: SkillRiskGateParams;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -230,7 +230,7 @@ function safeJsonStringify(value: unknown, fallback: string): string {
 }
 
 /** 校验 V2 模型裁决是否包含全部 5 题完整可用输出 */
-export function isModelUsableV2(verdict: ModelVerdictV2): boolean {
+export function isSkillModelUsable(verdict: SkillModelVerdict): boolean {
   return (
     verdict.status === 'ok' &&
     verdict.followEdgeProb !== null &&
@@ -242,13 +242,13 @@ export function isModelUsableV2(verdict: ModelVerdictV2): boolean {
 }
 
 /**
- * 解析 DECISION_QUESTIONS_V2 的 5 题返回（完整保留 ChoiceAnswer.probabilities、ScoreAnswer.score 与 noul）；
- * 缺失任何核心维度即抛错，由 evaluateWithModelV2 标为 parse_error 并保守 skip。
+ * 解析 SKILL_DECISION_QUESTIONS 的 5 题返回（完整保留 ChoiceAnswer.probabilities、ScoreAnswer.score 与 noul）；
+ * 缺失任何核心维度即抛错，由 evaluateWithSkillModel 标为 parse_error 并保守 skip。
  */
-export function parseModelAnswersV2(
+export function parseSkillModelAnswers(
   answers: Record<string, unknown> | undefined | null,
 ): Pick<
-  ModelVerdictV2,
+  SkillModelVerdict,
   | 'followEdgeProb'
   | 'trapRiskProb'
   | 'expectedRrScore'
@@ -297,7 +297,7 @@ export function parseModelAnswersV2(
     throw new Error('gemini-decision-2 V2 响应缺少有效的 position_tier choice');
   }
   const positionTierChoice =
-    typeof tierAns.choice === 'string' && tierAns.choice in POSITION_TIER_TO_MULTIPLIER_V2
+    typeof tierAns.choice === 'string' && tierAns.choice in SKILL_POSITION_TIER_TO_MULTIPLIER
       ? tierAns.choice
       : null;
 
@@ -308,7 +308,7 @@ export function parseModelAnswersV2(
     const cleanProbs: Record<string, number> = {};
     let probSum = 0;
     let weighted = 0;
-    for (const [label, mult] of Object.entries(POSITION_TIER_TO_MULTIPLIER_V2)) {
+    for (const [label, mult] of Object.entries(SKILL_POSITION_TIER_TO_MULTIPLIER)) {
       const parsedP = parseStrictFiniteNumber(tierAns.probabilities[label]);
       if (parsedP !== null && parsedP >= 0) {
         cleanProbs[label] = round(parsedP, 6);
@@ -326,7 +326,7 @@ export function parseModelAnswersV2(
     if (positionTierChoice === null) {
       throw new Error('gemini-decision-2 V2 响应 position_tier 缺少有效 choice 或 probabilities');
     }
-    const fallbackMult = POSITION_TIER_TO_MULTIPLIER_V2[positionTierChoice]!;
+    const fallbackMult = SKILL_POSITION_TIER_TO_MULTIPLIER[positionTierChoice]!;
     positionTierProbabilities = { [positionTierChoice]: 1 };
     positionExpectedMultiplier = fallbackMult;
   }
@@ -355,9 +355,9 @@ export function parseModelAnswersV2(
 /**
  * V2 统一硬风控否决（仅做用户限制与极端资金费否决，无软打分、无规则替代裁决）
  */
-export function evaluateHardVetoV2(
-  features: DecisionFeaturesV2,
-  limits: UserLimitsV2,
+export function evaluateSkillHardVeto(
+  features: SkillDecisionFeatures,
+  limits: SkillUserLimits,
 ): RuleVerdict {
   const vetoReasons: string[] = [];
   if (limits.allowedCoins) {
@@ -381,9 +381,9 @@ export function evaluateHardVetoV2(
  * V2 模型调用（实盘与回测共用）：
  * - 彻底无毫秒级延迟限制，仅保留 60s 防挂死兜底（MODEL_HANG_GUARD_MS）；
  * - 完整提取并保存 ChoiceAnswer.probabilities、ScoreAnswer.score、noul 及原始 rawResponse JSON；
- * - 无 key / 报错 / 解析失败 / 防挂死一律返回不可用，由 combineDecisionV2 保守 skip (0%)。
+ * - 无 key / 报错 / 解析失败 / 防挂死一律返回不可用，由 combineSkillDecision 保守 skip (0%)。
  */
-export async function evaluateWithModelV2(
+export async function evaluateWithSkillModel(
   api: DecisionsApi | null,
   assembled: {
     input: string;
@@ -395,19 +395,19 @@ export async function evaluateWithModelV2(
     redactApiKey?: string | null;
     modelName?: string;
   } = {},
-): Promise<ModelVerdictV2> {
+): Promise<SkillModelVerdict> {
   const startedAt = performance.now();
   const hangGuardMs = options.hangGuardMs ?? MODEL_HANG_GUARD_MS;
   const model = options.modelName ?? MODEL_NAME;
-  const questions = assembled.questions ?? DECISION_QUESTIONS_V2;
-  const questionsSchemaVersion = assembled.questionsSchemaVersion ?? QUESTIONS_SCHEMA_VERSION_V2;
+  const questions = assembled.questions ?? SKILL_DECISION_QUESTIONS;
+  const questionsSchemaVersion = assembled.questionsSchemaVersion ?? SKILL_QUESTIONS_SCHEMA_VERSION;
 
   const unavailable = (
     status: Exclude<ModelStatus, 'ok'>,
     detail: string,
     rawAnswers: Record<string, unknown> | null = null,
     rawResponse: Record<string, unknown> | null = null,
-  ): ModelVerdictV2 => ({
+  ): SkillModelVerdict => ({
     status,
     model,
     questionsSchemaVersion,
@@ -470,7 +470,7 @@ export async function evaluateWithModelV2(
   const rawAnswersJson = rawAnswers ? safeJsonStringify(rawAnswers, '{}') : '{}';
 
   try {
-    const parsed = parseModelAnswersV2(rawAnswers);
+    const parsed = parseSkillModelAnswers(rawAnswers);
     return {
       status: 'ok',
       model,
@@ -501,17 +501,17 @@ export async function evaluateWithModelV2(
  * - Step 4: 组合级硬封顶（单日熔断、同标的/同方向高敞口）
  * - 模型不可用一律保守 skip (0%)；全链路 action 严格为 'follow' | 'reduce' | 'skip'。
  */
-export function combineDecisionV2(
+export function combineSkillDecision(
   ruleResult: RuleVerdict,
-  modelVerdict: ModelVerdictV2,
-  features: DecisionFeaturesV2,
-  limits: UserLimitsV2,
+  modelVerdict: SkillModelVerdict,
+  features: SkillDecisionFeatures,
+  limits: SkillUserLimits,
   opts?: {
     matchedSkillIds?: readonly string[];
     skillsForFallbackMatch?: readonly SkillDefinition[];
   },
-): CombinedDecisionV2 {
-  const gate = RISK_GATE_PARAMS_V2[limits.riskPreference];
+): SkillCombinedDecision {
+  const gate = SKILL_RISK_GATE_PARAMS[limits.riskPreference];
 
   if (ruleResult.hardVeto) {
     return {
@@ -527,7 +527,7 @@ export function combineDecisionV2(
     };
   }
 
-  if (!isModelUsableV2(modelVerdict)) {
+  if (!isSkillModelUsable(modelVerdict)) {
     return {
       action: 'skip',
       sizeMultiplier: 0,
@@ -556,9 +556,9 @@ export function combineDecisionV2(
       basis: 'model_below_threshold',
       rawExpectedMultiplier: round(mProb, 4),
       netConvictionScore: round(
-        SIZING_FORMULA_PARAMS_V2.wEdge * pEdge +
-          SIZING_FORMULA_PARAMS_V2.wTrap * (1 - pTrap) +
-          SIZING_FORMULA_PARAMS_V2.wRr * (sRr / 4),
+        SKILL_SIZING_FORMULA_PARAMS.wEdge * pEdge +
+          SKILL_SIZING_FORMULA_PARAMS.wTrap * (1 - pTrap) +
+          SKILL_SIZING_FORMULA_PARAMS.wRr * (sRr / 4),
         4,
       ),
       boostBlockedReasons: [],
@@ -569,15 +569,15 @@ export function combineDecisionV2(
 
   // Step 2: 连续概率期望融合与 6 档量化
   const C =
-    SIZING_FORMULA_PARAMS_V2.wEdge * pEdge +
-    SIZING_FORMULA_PARAMS_V2.wTrap * (1 - pTrap) +
-    SIZING_FORMULA_PARAMS_V2.wRr * (sRr / 4);
+    SKILL_SIZING_FORMULA_PARAMS.wEdge * pEdge +
+    SKILL_SIZING_FORMULA_PARAMS.wTrap * (1 - pTrap) +
+    SKILL_SIZING_FORMULA_PARAMS.wRr * (sRr / 4);
   const normConv = clamp((C - gate.convLow) / Math.max(1e-6, gate.convHigh - gate.convLow), 0, 1);
   const mRaw =
-    SIZING_FORMULA_PARAMS_V2.wProb * mProb + SIZING_FORMULA_PARAMS_V2.wConv * (1.25 * normConv);
+    SKILL_SIZING_FORMULA_PARAMS.wProb * mProb + SKILL_SIZING_FORMULA_PARAMS.wConv * (1.25 * normConv);
 
   const { skipMax, quarterMax, halfMax, threeQuarterMax, fullMax } =
-    SIZING_FORMULA_PARAMS_V2.quantCuts;
+    SKILL_SIZING_FORMULA_PARAMS.quantCuts;
 
   let mult: number;
   if (mRaw < skipMax) mult = 0;
@@ -645,9 +645,9 @@ export function combineDecisionV2(
 
     // 护栏 3：三维度高阈值交叉确认
     if (
-      pEdge < SIZING_FORMULA_PARAMS_V2.boostMinEdgeProb ||
-      pTrap > SIZING_FORMULA_PARAMS_V2.boostMaxTrapProb ||
-      sRr < SIZING_FORMULA_PARAMS_V2.boostMinRrScore
+      pEdge < SKILL_SIZING_FORMULA_PARAMS.boostMinEdgeProb ||
+      pTrap > SKILL_SIZING_FORMULA_PARAMS.boostMaxTrapProb ||
+      sRr < SKILL_SIZING_FORMULA_PARAMS.boostMinRrScore
     ) {
       boostBlockedReasons.push(
         `未达三维度高确信门槛 (pEdge=${pEdge.toFixed(2)}>=0.78, pTrap=${pTrap.toFixed(2)}<=0.18, sRr=${sRr.toFixed(2)}>=2.80)`,

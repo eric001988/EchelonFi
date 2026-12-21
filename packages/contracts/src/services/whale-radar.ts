@@ -297,7 +297,7 @@ export const RulesetPromotionGateResultSchema = z.object({
 export type RulesetPromotionGateResult = z.infer<typeof RulesetPromotionGateResultSchema>;
 
 /** V2 触发全量/定向重算请求 */
-export const RescoreRadarV2RequestSchema = z
+export const RescoreRadarRequestSchema = z
   .object({
     network: NetworkModeSchema.optional(),
     rulesetVersion: z.string().min(1).optional(),
@@ -308,10 +308,10 @@ export const RescoreRadarV2RequestSchema = z
     projectToWhales: z.boolean().default(true),
   })
   .default({ windowDays: 90, limit: 200, projectToWhales: true });
-export type RescoreRadarV2Request = z.infer<typeof RescoreRadarV2RequestSchema>;
+export type RescoreRadarRequest = z.infer<typeof RescoreRadarRequestSchema>;
 
 /** V2 重算解剖响应 */
-export const RescoreRadarV2ResponseSchema = z.object({
+export const RescoreRadarResponseSchema = z.object({
   network: NetworkModeSchema,
   rulesetVersion: z.string(),
   asOfMs: z.number(),
@@ -343,4 +343,4 @@ export const RescoreRadarV2ResponseSchema = z.object({
     }),
   ),
 });
-export type RescoreRadarV2Response = z.infer<typeof RescoreRadarV2ResponseSchema>;
+export type RescoreRadarResponse = z.infer<typeof RescoreRadarResponseSchema>;

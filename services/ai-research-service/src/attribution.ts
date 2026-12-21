@@ -1,5 +1,5 @@
 import type { ClickHouseClient } from '@clickhouse/client';
-import type { PitAssetClass, PitCandleV2 } from '@echelonfi/decision-core';
+import type { PitAssetClass, RichPitCandle } from '@echelonfi/decision-core';
 import type { CopyBacktestEquityPoint } from './copy-preview-simulator.js';
 
 const HOUR_MS = 3_600_000;
@@ -34,7 +34,7 @@ export type ModelDecisionMode =
   | 'research_lab';
 
 /**
- * ClickHouse echelonfi.model_decisions 完整 37 列行结构（与 002_data_center_v2.sql 逐列 1:1 对齐）
+ * ClickHouse echelonfi.model_decisions 完整 37 列行结构（与 002_data_center.sql 逐列 1:1 对齐）
  */
 export interface ModelDecisionRow {
   decision_id: string;
@@ -77,7 +77,7 @@ export interface ModelDecisionRow {
 }
 
 /**
- * ClickHouse echelonfi.model_decision_outcomes 完整 21 列行结构（与 002_data_center_v2.sql 逐列 1:1 对齐）
+ * ClickHouse echelonfi.model_decision_outcomes 完整 21 列行结构（与 002_data_center.sql 逐列 1:1 对齐）
  */
 export interface ModelDecisionOutcomeRow {
   decision_id: string;
@@ -121,7 +121,7 @@ export interface DecisionOutcomeInput {
   /** 单笔止损风险基数（USDC，用于计算 R 倍数） */
   riskUnitUsdc?: number;
   /** 该币种已收盘 K 线（优先 15m，其次 1h；用于计算 1h/4h/24h 前向收益与 MFE/MAE） */
-  forwardCandles?: readonly PitCandleV2[];
+  forwardCandles?: readonly RichPitCandle[];
   /** 中性盈亏阈值（USDC，默认 0.05） */
   neutralThresholdUsdc?: number;
   /** 归因计算时间戳（ms） */
@@ -223,7 +223,7 @@ export function computeForwardPriceMetrics(params: {
   asOfMs: number;
   entryRefPx: number;
   side: 'buy' | 'sell';
-  candles?: readonly PitCandleV2[];
+  candles?: readonly RichPitCandle[];
 }): {
   fwdRet1h: number | null;
   fwdRet4h: number | null;
@@ -248,7 +248,7 @@ export function computeForwardPriceMetrics(params: {
   const target24h = asOfMs + 24 * HOUR_MS;
 
   const lookupPriceAt = (targetMs: number): number | null => {
-    let best: PitCandleV2 | null = null;
+    let best: RichPitCandle | null = null;
     for (const c of candles) {
       if (c.closeMs <= asOfMs) continue;
       if (c.closeMs >= targetMs) {
@@ -624,7 +624,7 @@ export function summarizeExperimentAttribution(
 
     // 逐 Skill 命中与盈亏归因
     const skills = d.matched_skill_ids.length > 0 ? d.matched_skill_ids : ['__base_neutral__'];
-    const versions = d.matched_skill_ids.length > 0 ? d.skill_versions : ['v1.0.0'];
+    const versions = d.matched_skill_ids.length > 0 ? d.skill_versions : ['0.0.2-baseline'];
     skills.forEach((skillId, idx) => {
       const version = versions[idx] ?? 'unknown';
       const key = `${skillId}@${version}`;

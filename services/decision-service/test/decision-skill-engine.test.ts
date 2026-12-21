@@ -8,15 +8,15 @@ import {
   PromptSkillDtoSchema,
 } from '@echelonfi/contracts';
 import {
-  ARENA_FUSION_SKILLS_V3,
-  ARENA_FUSION_VERSION,
-  createArrayPitSourceV2,
-  DEFAULT_DECISION_SKILLS_V2,
+  REFINED_BASE_SKILLS,
+  REFINED_BASE_SKILL_VERSION,
+  createRichArrayPitSource,
+  DEFAULT_DECISION_SKILLS,
   HOUR_MS,
   MODEL_UNAVAILABLE_PREFIX,
   type DecisionsApi,
   type PitCandle,
-  type PitFillV2,
+  type RichPitFill,
 } from '@echelonfi/decision-core';
 import { createClickHouseClient, createPgPool } from '@echelonfi/service-kit';
 import type { DecisionConfig } from '../src/config.js';
@@ -56,8 +56,8 @@ function makeTrendBars(count: number, endCloseMs: number, stepMs: number, startP
   });
 }
 
-function makePastWinningFills(coin = 'SOL'): PitFillV2[] {
-  const fills: PitFillV2[] = [];
+function makePastWinningFills(coin = 'SOL'): RichPitFill[] {
+  const fills: RichPitFill[] = [];
   for (let i = 0; i < 8; i += 1) {
     const openMs = T0 - (16 - i * 2) * 12 * HOUR_MS;
     const closeMs = openMs + 5 * HOUR_MS;
@@ -164,7 +164,7 @@ describe('decision-service V2 端到端 Mock 单测（零本地 DB/CH 污染）'
     const btc1h = makeTrendBars(25, BASE_HOUR, HOUR_MS, 80_000, 0.0005);
     const lastPx = bars1h[bars1h.length - 1]!.close;
 
-    const pitV2 = createArrayPitSourceV2({
+    const pitV2 = createRichArrayPitSource({
       fills: { [WHALE]: makePastWinningFills('SOL') },
       candles15m: { SOL: bars15m },
       candles1h: { SOL: bars1h, BTC: btc1h },
@@ -204,7 +204,7 @@ describe('decision-service V2 端到端 Mock 单测（零本地 DB/CH 污染）'
         listDecisions: async () => ({ items: [], total: 0 }),
       },
       geminiClient,
-      pitSourceV2Factory: () => pitV2,
+      richPitSourceFactory: () => pitV2,
       skillsStore,
       conversationStore,
       dynamicTickersProvider: () => ['BTC', 'ETH', 'SOL', 'ARB', 'xyz:NVDA', 'STABLE', 'xyz:COST'],
@@ -246,8 +246,8 @@ describe('decision-service V2 端到端 Mock 单测（零本地 DB/CH 污染）'
       assert.equal(bodyBal.isBoosted, true);
       assert.equal(bodyBal.decisionBasis, 'model_conviction_boost');
       assert.deepEqual(bodyBal.matchedSkillIds, ['trend-resonance', 'high-conviction-sizing']);
-      assert.deepEqual(bodyBal.skillVersions, ['v2.0.0', 'v2.0.0']);
-      assert.equal(bodyBal.assemblerVersion, 'v2.0.0');
+      assert.deepEqual(bodyBal.skillVersions, ['0.0.2-baseline', '0.0.2-baseline']);
+      assert.equal(bodyBal.assemblerVersion, '0.0.2-baseline');
       assert.ok(bodyBal.promptHash && bodyBal.promptHash.length === 64);
       assert.ok(bodyBal.questionsJson && bodyBal.questionsJson.includes('follow_edge'));
 
@@ -407,12 +407,12 @@ describe('decision-service V2 端到端 Mock 单测（零本地 DB/CH 污染）'
           category: 'trend',
           status: 'draft',
           priority: 70,
-          triggerDsl: DEFAULT_DECISION_SKILLS_V2[6]!.triggerDsl,
-          promptBlockEn: DEFAULT_DECISION_SKILLS_V2[6]!.promptBlockEn,
-          counterExamplesEn: DEFAULT_DECISION_SKILLS_V2[6]!.counterExamplesEn,
-          incompatibleSkills: [...DEFAULT_DECISION_SKILLS_V2[6]!.incompatibleSkills],
+          triggerDsl: DEFAULT_DECISION_SKILLS[6]!.triggerDsl,
+          promptBlockEn: DEFAULT_DECISION_SKILLS[6]!.promptBlockEn,
+          counterExamplesEn: DEFAULT_DECISION_SKILLS[6]!.counterExamplesEn,
+          incompatibleSkills: [...DEFAULT_DECISION_SKILLS[6]!.incompatibleSkills],
           maxTokens: 155,
-          parentVersion: 'v2.0.0',
+          parentVersion: '0.0.2-baseline',
         },
       });
       assert.equal(createRes.statusCode, 201);
@@ -433,7 +433,7 @@ describe('decision-service V2 端到端 Mock 单测（零本地 DB/CH 污染）'
 });
 
 describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelonfi.model_decisions 37 列冒烟验证（测试行全清理）', () => {
-  it('幂等灌入 8 套 v2.0.0 种子 Skill 到真实 PG，端到端真实写查 CH 37 列并彻底清理测试行', async () => {
+  it('幂等灌入 8 套基线种子 Skill 到真实 PG，端到端真实写查 CH 37 列并彻底清理测试行', async () => {
     const pool = createPgPool({ schema: 'decision' });
     const chClient = createClickHouseClient({ mode: 'rw' });
     const skillsRepo = new PromptSkillsRepository(pool);
@@ -441,11 +441,11 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
     const chStore = new ClickHouseConversationStore(chClient);
 
     const smokeSignalId = `smoke-v2-${randomUUID()}`;
-    const smokeTempSkillVersion = `v2.0.0-smoke-${Date.now()}`;
+    const smokeTempSkillVersion = `0.0.2-smoke-${Date.now()}`;
     let smokeDecisionId = '';
 
     try {
-      // 1. 幂等灌入 8 套 v2.0.0 种子 Skill（连跑两次验证幂等性）
+      // 1. 幂等灌入 8 套基线种子 Skill（连跑两次验证幂等性）
       await skillsRepo.seedDefaultSkills();
       const secondSeed = await skillsRepo.seedDefaultSkills();
       assert.equal(secondSeed.inserted, 0, '第二次幂等灌入应 0 新增');
@@ -455,14 +455,15 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
       const activeIds = activeSkills.map((s) => s.skillId).sort();
       assert.deepEqual(
         activeIds,
-        DEFAULT_DECISION_SKILLS_V2.map((s) => s.skillId).sort(),
+        DEFAULT_DECISION_SKILLS.map((s) => s.skillId).sort(),
         'PG decision.prompt_skills 必须落盘全部 8 套正交活跃 Skill',
       );
+      const activeVersion = activeSkills[0]!.version;
       for (const s of activeSkills) {
-        assert.equal(s.version, 'v2.0.0');
+        assert.equal(s.version, activeVersion);
       }
 
-      // 2. 验证真实 PG 创建临时版本 -> 事务切换激活 -> 切回 v2.0.0
+      // 2. 验证真实 PG 创建临时版本 -> 事务切换激活 -> 切回原活跃版本
       const createdTemp = await skillsRepo.createSkill({
         skillId: 'trend-resonance',
         version: smokeTempSkillVersion,
@@ -470,12 +471,12 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
         category: 'trend',
         status: 'draft',
         priority: 70,
-        triggerDsl: DEFAULT_DECISION_SKILLS_V2[6]!.triggerDsl as unknown as Record<string, unknown>,
-        promptBlockEn: DEFAULT_DECISION_SKILLS_V2[6]!.promptBlockEn,
-        counterExamplesEn: DEFAULT_DECISION_SKILLS_V2[6]!.counterExamplesEn,
-        incompatibleSkills: [...DEFAULT_DECISION_SKILLS_V2[6]!.incompatibleSkills],
+        triggerDsl: DEFAULT_DECISION_SKILLS[6]!.triggerDsl as unknown as Record<string, unknown>,
+        promptBlockEn: DEFAULT_DECISION_SKILLS[6]!.promptBlockEn,
+        counterExamplesEn: DEFAULT_DECISION_SKILLS[6]!.counterExamplesEn,
+        incompatibleSkills: [...DEFAULT_DECISION_SKILLS[6]!.incompatibleSkills],
         maxTokens: 155,
-        parentVersion: 'v2.0.0',
+        parentVersion: activeVersion,
       });
       assert.equal(createdTemp.status, 'draft');
 
@@ -485,7 +486,7 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
       );
       assert.equal(activatedTemp.status, 'active');
 
-      const restored = await skillsRepo.activateSkillVersion('trend-resonance', 'v2.0.0');
+      const restored = await skillsRepo.activateSkillVersion('trend-resonance', activeVersion);
       assert.equal(restored.status, 'active');
 
       // 3. 真实端到端 POST /v1/decisions/evaluate（mock Gemini + 真实 PG + 真实 CH 37 列写入与查询）
@@ -495,7 +496,7 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
       const btc1h = makeTrendBars(25, BASE_HOUR, HOUR_MS, 80_000, 0.0005);
       const lastPx = bars1h[bars1h.length - 1]!.close;
 
-      const pitV2 = createArrayPitSourceV2({
+      const pitV2 = createRichArrayPitSource({
         fills: { [WHALE]: makePastWinningFills('SOL') },
         candles15m: { SOL: bars15m },
         candles1h: { SOL: bars1h, BTC: btc1h },
@@ -518,7 +519,7 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
         geminiClient: new GeminiShadowClient('mock-key', {
           decisionsApi: { create: async () => makeV2ModelResponse() as never },
         }),
-        pitSourceV2Factory: () => pitV2,
+        richPitSourceFactory: () => pitV2,
         skillsStore: skillsRepo,
         conversationStore: chStore,
         nowFn: () => T0,
@@ -569,11 +570,11 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
         assert.equal(dto.subscriptionId, 'smoke-sub-1');
         assert.equal(dto.mode, 'live');
         assert.deepEqual(dto.matchedSkillIds, ['trend-resonance', 'high-conviction-sizing']);
-        assert.deepEqual(dto.skillVersions, ['v2.0.0', 'v2.0.0']);
-        assert.equal(dto.assemblerVersion, 'v2.0.0');
-        assert.equal(dto.questionsSchemaVersion, 'v2.0.0');
+        assert.deepEqual(dto.skillVersions, [activeVersion, activeVersion]);
+        assert.equal(dto.assemblerVersion, '0.0.2-baseline');
+        assert.equal(dto.questionsSchemaVersion, '0.0.2-baseline');
         assert.equal(dto.promptHash, evalBody.promptHash);
-        assert.ok(dto.featuresV2Json.length > 200);
+        assert.ok(dto.featuresJson.length > 200);
         assert.ok(dto.assembledPromptInput.includes('=== [6] ACTIVE DECISION SKILLS'));
         assert.ok(dto.questionsJson.includes('follow_edge'));
         assert.ok(dto.rawAnswersJson.includes('position_tier'));
@@ -586,7 +587,7 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
         await app.close();
       }
     } finally {
-      // 严格清理所有冒烟测试脏数据（仅保留 8 套正式 v2.0.0 种子 Skill）
+      // 严格清理所有冒烟测试脏数据（仅保留 8 套正式种子 Skill）
       await pool.query(
         `DELETE FROM decision.prompt_skills WHERE skill_id = 'trend-resonance' AND version = $1`,
         [smokeTempSkillVersion],
@@ -611,15 +612,15 @@ describe('本地真实 PG decision.prompt_skills 8 套种子落盘与 CH echelon
   });
 });
 
-describe('decision-service v3.0.0-arena-fusion 自动路由切换端到端单测', () => {
-  it('当活跃 Skill 全部为 v3.0.0-arena-fusion 时，自动切换双槽位精炼 Assembler 与 5 题 Rubric 并完整落盘 37 列', async () => {
+describe('decision-service 0.0.2-portfolio 自动路由切换端到端单测', () => {
+  it('当活跃 Skill 全部为 0.0.2-portfolio 时，自动切换双槽位精炼 Assembler 与 5 题 Rubric 并完整落盘 37 列', async () => {
     const bars1h = makeTrendBars(168, BASE_HOUR, HOUR_MS, 100, 0.004);
     const bars4h = makeTrendBars(48, BASE_4H, 4 * HOUR_MS, 80, 0.014);
     const bars15m = makeTrendBars(32, BASE_15M, 900_000, bars1h[bars1h.length - 1]!.close * 1.01, -0.001);
     const btc1h = makeTrendBars(25, BASE_HOUR, HOUR_MS, 80_000, 0.0005);
     const lastPx = bars1h[bars1h.length - 1]!.close;
 
-    const pitV2 = createArrayPitSourceV2({
+    const pitV2 = createRichArrayPitSource({
       fills: { [WHALE]: makePastWinningFills('SOL') },
       candles15m: { SOL: bars15m },
       candles1h: { SOL: bars1h, BTC: btc1h },
@@ -635,7 +636,7 @@ describe('decision-service v3.0.0-arena-fusion 自动路由切换端到端单测
     });
 
     const skillsStore = createInMemoryPromptSkillsStore();
-    for (const s of ARENA_FUSION_SKILLS_V3) {
+    for (const s of REFINED_BASE_SKILLS) {
       await skillsStore.createSkill({
         skillId: s.skillId,
         version: s.version,
@@ -666,7 +667,7 @@ describe('decision-service v3.0.0-arena-fusion 自动路由切换端到端单测
       geminiClient: new GeminiShadowClient('test-key', {
         decisionsApi: { create: async () => makeV2ModelResponse({ edge: 0.86, trap: 0.1, rr: 2.2 }) as never },
       }),
-      pitSourceV2Factory: () => pitV2,
+      richPitSourceFactory: () => pitV2,
       skillsStore,
       conversationStore,
       dynamicTickersProvider: () => ['BTC', 'ETH', 'SOL', 'ARB', 'xyz:NVDA', 'STABLE', 'xyz:COST'],
@@ -697,7 +698,7 @@ describe('decision-service v3.0.0-arena-fusion 自动路由切换端到端单测
       });
       assert.equal(res.statusCode, 200);
       const body = EvaluateResponseSchema.parse(res.json());
-      assert.ok(body.matchedSkillIds.length <= 2, 'v3.0.0-arena-fusion 必须严格限制 <= 2 个命中 Skill');
+      assert.ok(body.matchedSkillIds.length <= 2, '0.0.2-portfolio 必须严格限制 <= 2 个命中 Skill');
 
       const convRes = await app.inject({
         method: 'GET',
@@ -707,8 +708,8 @@ describe('decision-service v3.0.0-arena-fusion 自动路由切换端到端单测
       const convPayload = convRes.json() as { items: unknown[]; total: number };
       assert.equal(convPayload.total, 1);
       const dto = ModelConversationDtoSchema.parse(convPayload.items[0]);
-      assert.equal(dto.assemblerVersion, ARENA_FUSION_VERSION);
-      assert.equal(dto.questionsSchemaVersion, ARENA_FUSION_VERSION);
+      assert.equal(dto.assemblerVersion, REFINED_BASE_SKILL_VERSION);
+      assert.equal(dto.questionsSchemaVersion, REFINED_BASE_SKILL_VERSION);
       assert.ok(dto.assembledPromptInput.includes('[GATE]'));
       assert.ok(!dto.assembledPromptInput.includes('SOL'), 'Prompt 不得泄露币种名 SOL');
     } finally {

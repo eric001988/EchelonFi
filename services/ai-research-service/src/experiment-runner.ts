@@ -1,38 +1,38 @@
 import crypto from 'node:crypto';
 import type { Pool } from 'pg';
 import {
-  ARENA_FUSION_MAX_MATCHED_SKILLS,
-  ARENA_FUSION_V31_VERSION,
-  ARENA_FUSION_VERSION,
-  assembleDecisionPromptV2,
-  assembleDecisionPromptV3Fusion,
-  buildDecisionFeaturesV2,
-  combineDecisionV2,
+  REFINED_MAX_MATCHED_SKILLS,
+  REFINED_SKILL_VERSION,
+  REFINED_BASE_SKILL_VERSION,
+  assembleDecisionPrompt,
+  assembleRefinedDecisionPrompt,
+  buildSkillDecisionFeatures,
+  combineSkillDecision,
   createDecisionsApi,
-  DECISION_QUESTIONS_V2,
-  DECISION_QUESTIONS_V31_FUSION,
-  DECISION_QUESTIONS_V3_FUSION,
-  DEFAULT_DECISION_SKILLS_V2,
+  SKILL_DECISION_QUESTIONS,
+  REFINED_DECISION_QUESTIONS,
+  REFINED_BASE_DECISION_QUESTIONS,
+  DEFAULT_DECISION_SKILLS,
   DEFENSIVE_RED_CARD_SKILL_IDS,
-  evaluateHardVetoV2,
-  evaluateWithModelV2,
-  isArenaFusionSkillSet,
-  isArenaFusionVersion,
-  isModelUsableV2,
+  evaluateSkillHardVeto,
+  evaluateWithSkillModel,
+  isRefinedSkillSet,
+  isRefinedSkillVersion,
+  isSkillModelUsable,
   matchDecisionSkills,
   MODEL_NAME,
-  parseModelAnswersV2,
+  parseSkillModelAnswers,
   PROMPT_ASSEMBLER_VERSION,
-  QUESTIONS_SCHEMA_VERSION_V2,
-  SIZING_FORMULA_PARAMS_V2,
-  type AssembledPromptV2,
-  type CombinedDecisionV2,
-  type DecisionFeaturesV2,
+  SKILL_QUESTIONS_SCHEMA_VERSION,
+  SKILL_SIZING_FORMULA_PARAMS,
+  type AssembledPrompt,
+  type SkillCombinedDecision,
+  type SkillDecisionFeatures,
   type DecisionsApi,
-  type ExtendedPointInTimeSourceV2,
-  type ModelVerdictV2,
-  type PitCandleV2,
-  type PointInTimeSourceV2,
+  type ExtendedPointInTimeSource,
+  type SkillModelVerdict,
+  type RichPitCandle,
+  type RichPointInTimeSource,
   type RiskPreference,
   type SkillCategory,
   type SkillDefinition,
@@ -96,8 +96,8 @@ function round(v: number, digits = 6): number {
 /**
  * 筛选活跃 Skill 集合（支持按 skillIds 做消融或定向实验）
  */
-export function selectActiveSkillsV2(
-  baseSkills: readonly SkillDefinition[] = DEFAULT_DECISION_SKILLS_V2,
+export function selectActiveSkills(
+  baseSkills: readonly SkillDefinition[] = DEFAULT_DECISION_SKILLS,
   skillIds?: readonly string[],
 ): SkillDefinition[] {
   if (!skillIds || skillIds.length === 0) {
@@ -108,14 +108,14 @@ export function selectActiveSkillsV2(
 }
 
 /**
- * 从 PG decision.prompt_skills 加载活跃版本化 Skill（缺省或无记录时平滑回退 DEFAULT_DECISION_SKILLS_V2）
+ * 从 PG decision.prompt_skills 加载活跃版本化 Skill（缺省或无记录时平滑回退 DEFAULT_DECISION_SKILLS）
  */
 export async function loadActiveSkillsFromPg(
   pgPool: Pool | null | undefined,
   skillIds?: readonly string[],
 ): Promise<SkillDefinition[]> {
   if (!pgPool) {
-    return selectActiveSkillsV2(DEFAULT_DECISION_SKILLS_V2, skillIds);
+    return selectActiveSkills(DEFAULT_DECISION_SKILLS, skillIds);
   }
   try {
     const res = await pgPool.query<{
@@ -137,7 +137,7 @@ export async function loadActiveSkillsFromPg(
        ORDER BY priority ASC, skill_id ASC`,
     );
     if (res.rows.length === 0) {
-      return selectActiveSkillsV2(DEFAULT_DECISION_SKILLS_V2, skillIds);
+      return selectActiveSkills(DEFAULT_DECISION_SKILLS, skillIds);
     }
     const loaded: SkillDefinition[] = res.rows.map((r) => ({
       skillId: r.skill_id,
@@ -151,14 +151,14 @@ export async function loadActiveSkillsFromPg(
       counterExamplesEn: r.counter_examples_en ?? '',
       maxTokens: Number(r.max_tokens ?? 160),
     }));
-    return selectActiveSkillsV2(loaded, skillIds);
+    return selectActiveSkills(loaded, skillIds);
   } catch {
-    return selectActiveSkillsV2(DEFAULT_DECISION_SKILLS_V2, skillIds);
+    return selectActiveSkills(DEFAULT_DECISION_SKILLS, skillIds);
   }
 }
 
 /**
- * 按精确版本号从 PG decision.prompt_skills 加载候选/验证版 Skill（如 v3.0.0-arena-fusion）
+ * 按精确版本号从 PG decision.prompt_skills 加载候选/验证版 Skill（如 0.0.2-portfolio）
  */
 export async function loadSkillsByVersionFromPg(
   pgPool: Pool | null | undefined,
@@ -199,17 +199,17 @@ export async function loadSkillsByVersionFromPg(
     counterExamplesEn: r.counter_examples_en ?? '',
     maxTokens: Number(r.max_tokens ?? 160),
   }));
-  return selectActiveSkillsV2(loaded, skillIds);
+  return selectActiveSkills(loaded, skillIds);
 }
 
 /**
  * 确定性离线 V2 模拟回答生成器（严格仅在 useRealGemini=false 时使用）：
  * - 不调用任何外部 LLM API（满足 Phase 3 零真实 Gemini 调用红线）；
- * - 产出与 DECISION_QUESTIONS_V2 100% 同构的 5 题完整概率分布，
- *   后续完全复用 parseModelAnswersV2 + combineDecisionV2 校验全链路（含 1.25x 四重护栏）。
+ * - 产出与 SKILL_DECISION_QUESTIONS 100% 同构的 5 题完整概率分布，
+ *   后续完全复用 parseSkillModelAnswers + combineSkillDecision 校验全链路（含 1.25x 四重护栏）。
  */
 export function evaluateDeterministicV2HeuristicAnswers(
-  features: DecisionFeaturesV2,
+  features: SkillDecisionFeatures,
   matchResult: SkillMatchResult,
 ): Record<string, unknown> {
   const matchedIds = new Set(matchResult.matchedSkillIds);
@@ -356,7 +356,7 @@ export function evaluateDeterministicV2HeuristicAnswers(
 }
 
 export interface CreateV2ResolverParams {
-  pitSource: PointInTimeSourceV2 | ExtendedPointInTimeSourceV2;
+  pitSource: RichPointInTimeSource | ExtendedPointInTimeSource;
   skills?: readonly SkillDefinition[];
   maxMatchedSkills?: number;
   dynamicTickers?: readonly string[];
@@ -382,10 +382,10 @@ export interface CreateV2ResolverParams {
 export interface V2DecisionRecord {
   signalKey: string;
   decisionRow: ModelDecisionRow;
-  featuresV2: DecisionFeaturesV2;
-  assembled: AssembledPromptV2;
-  verdictV2: ModelVerdictV2;
-  combined: CombinedDecisionV2;
+  richFeatures: SkillDecisionFeatures;
+  assembled: AssembledPrompt;
+  verdictV2: SkillModelVerdict;
+  combined: SkillCombinedDecision;
   cacheHit: boolean;
 }
 
@@ -398,27 +398,27 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
   getModelCallCount: () => number;
   getCacheHitCount: () => number;
 } {
-  const activeSkills = params.skills ?? DEFAULT_DECISION_SKILLS_V2;
+  const activeSkills = params.skills ?? DEFAULT_DECISION_SKILLS;
   const useArenaFusion =
-    isArenaFusionVersion(params.assemblerVersion) || isArenaFusionSkillSet(activeSkills);
+    isRefinedSkillVersion(params.assemblerVersion) || isRefinedSkillSet(activeSkills);
   const inferredFusionVersion =
-    isArenaFusionVersion(params.assemblerVersion)
+    isRefinedSkillVersion(params.assemblerVersion)
       ? params.assemblerVersion!
-      : activeSkills[0]?.version && isArenaFusionVersion(activeSkills[0].version)
+      : activeSkills[0]?.version && isRefinedSkillVersion(activeSkills[0].version)
         ? activeSkills[0].version
-        : ARENA_FUSION_VERSION;
+        : REFINED_BASE_SKILL_VERSION;
   const maxMatchedSkills =
-    params.maxMatchedSkills ?? (useArenaFusion ? ARENA_FUSION_MAX_MATCHED_SKILLS : 3);
+    params.maxMatchedSkills ?? (useArenaFusion ? REFINED_MAX_MATCHED_SKILLS : 3);
   const assemblerVersion =
     params.assemblerVersion ?? (useArenaFusion ? inferredFusionVersion : PROMPT_ASSEMBLER_VERSION);
   const questionsSchemaVersion =
     params.questionsSchemaVersion ??
-    (useArenaFusion ? assemblerVersion : QUESTIONS_SCHEMA_VERSION_V2);
+    (useArenaFusion ? assemblerVersion : SKILL_QUESTIONS_SCHEMA_VERSION);
   const effectiveQuestions = useArenaFusion
-    ? questionsSchemaVersion === ARENA_FUSION_V31_VERSION
-      ? DECISION_QUESTIONS_V31_FUSION
-      : DECISION_QUESTIONS_V3_FUSION
-    : DECISION_QUESTIONS_V2;
+    ? questionsSchemaVersion === REFINED_SKILL_VERSION
+      ? REFINED_DECISION_QUESTIONS
+      : REFINED_BASE_DECISION_QUESTIONS
+    : SKILL_DECISION_QUESTIONS;
   const modelName = params.modelName ?? MODEL_NAME;
   const network = params.network ?? 'mainnet';
   const maxCalls = params.maxGeminiCalls ?? Number.POSITIVE_INFINITY;
@@ -441,12 +441,12 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
     legacyContext,
   }) => {
     // 客观账户允许倍数与 riskPreference 解耦，确保三档风险偏好共享同一 promptHash 缓存；
-    // conservative 恒封顶 1.0x 由 combineDecisionV2 与执行层后处理强制保证
+    // conservative 恒封顶 1.0x 由 combineSkillDecision 与执行层后处理强制保证
     const objectiveMaxMult = params.userMaxAllowedMultiplier ?? portfolio.userMaxAllowedMultiplier;
     const effectiveMaxMult =
       params.riskPreference === 'conservative' ? Math.min(1.0, objectiveMaxMult) : objectiveMaxMult;
 
-    const featuresV2 = await buildDecisionFeaturesV2(
+    const richFeatures = await buildSkillDecisionFeatures(
       params.pitSource,
       {
         whale: signal.whaleAddress,
@@ -474,15 +474,15 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       },
     );
 
-    const matchResult = matchDecisionSkills(featuresV2, activeSkills, maxMatchedSkills);
+    const matchResult = matchDecisionSkills(richFeatures, activeSkills, maxMatchedSkills);
     const assembled = useArenaFusion
-      ? assembleDecisionPromptV3Fusion(featuresV2, matchResult, {
+      ? assembleRefinedDecisionPrompt(richFeatures, matchResult, {
           dynamicTickers: params.dynamicTickers,
           assemblerVersion,
           questions: effectiveQuestions,
           questionsSchemaVersion,
         })
-      : assembleDecisionPromptV2(featuresV2, matchResult, {
+      : assembleDecisionPrompt(richFeatures, matchResult, {
           dynamicTickers: params.dynamicTickers,
           assemblerVersion,
           questions: effectiveQuestions,
@@ -494,9 +494,9 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       maxAllowedMultiplier: effectiveMaxMult,
       matchedSkillIds: assembled.matchedSkillIds,
     };
-    const hardVeto = evaluateHardVetoV2(featuresV2, limits);
+    const hardVeto = evaluateSkillHardVeto(richFeatures, limits);
 
-    let verdictV2: ModelVerdictV2;
+    let verdictV2: SkillModelVerdict;
     let cacheHit = false;
     let modelSource: CopyBacktestDecisionTrace['modelSource'];
 
@@ -524,8 +524,8 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
     } else if (!params.useRealGemini) {
       // Phase 3 离线零 Gemini 确定性全链路模拟模式
       modelSource = 'rule_engine';
-      const answers = evaluateDeterministicV2HeuristicAnswers(featuresV2, matchResult);
-      const parsed = parseModelAnswersV2(answers);
+      const answers = evaluateDeterministicV2HeuristicAnswers(richFeatures, matchResult);
+      const parsed = parseSkillModelAnswers(answers);
       const answersJson = JSON.stringify(answers);
       verdictV2 = {
         status: 'ok',
@@ -554,7 +554,7 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
         cacheHit = true;
         cacheHitCount += 1;
         modelSource = 'gemini-decision-2';
-        const parsed = parseModelAnswersV2(cached.rawAnswers);
+        const parsed = parseSkillModelAnswers(cached.rawAnswers);
         verdictV2 = {
           status: 'ok',
           model: modelName,
@@ -590,12 +590,12 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
         };
       } else {
         modelCallCount += 1;
-        verdictV2 = await evaluateWithModelV2(api, assembled, {
+        verdictV2 = await evaluateWithSkillModel(api, assembled, {
           hangGuardMs: params.hangGuardMs,
           redactApiKey: params.geminiApiKey,
           modelName,
         });
-        if (isModelUsableV2(verdictV2)) {
+        if (isSkillModelUsable(verdictV2)) {
           modelSource = 'gemini-decision-2';
           if (params.geminiCache && verdictV2.rawAnswers) {
             params.geminiCache.set(
@@ -625,14 +625,14 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
             netConvictionScore: null,
             boostBlockedReasons: [],
             portfolioCapApplied: null,
-            gate: combineDecisionV2(
+            gate: combineSkillDecision(
               { hardVeto: true, vetoReasons: [] },
               verdictV2,
-              featuresV2,
+              richFeatures,
               limits,
             ).gate,
           }
-        : combineDecisionV2(hardVeto, verdictV2, featuresV2, limits, {
+        : combineSkillDecision(hardVeto, verdictV2, richFeatures, limits, {
             matchedSkillIds: assembled.matchedSkillIds,
           });
 
@@ -648,8 +648,8 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       as_of_ms: decisionTimeMs,
       trader_address: signal.whaleAddress,
       coin: signal.coin,
-      asset_class: featuresV2.signal.assetClass,
-      side: featuresV2.signal.side,
+      asset_class: richFeatures.signal.assetClass,
+      side: richFeatures.signal.side,
       signal_action: action,
       risk_preference: params.riskPreference,
       model_name: verdictV2.model,
@@ -658,7 +658,7 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       matched_skill_ids: assembled.matchedSkillIds,
       skill_versions: assembled.skillVersions,
       prompt_hash: assembled.promptHash,
-      features_v2_json: JSON.stringify(featuresV2),
+      features_v2_json: JSON.stringify(richFeatures),
       assembled_prompt_input: assembled.input,
       questions_json: assembled.questionsJson,
       model_status: verdictV2.status,
@@ -680,7 +680,7 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
     records.push({
       signalKey: signal.signalKey,
       decisionRow,
-      featuresV2,
+      richFeatures,
       assembled,
       verdictV2,
       combined,
@@ -713,12 +713,12 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       allocatedRatio: combined.sizeMultiplier,
       followProbability: verdictV2.followEdgeProb,
       riskLevel: verdictV2.riskScore1To5 ?? 3,
-      marketRegime: featuresV2.koiV2.currentRegimeBucket1h,
+      marketRegime: richFeatures.koiV2.currentRegimeBucket1h,
       promptInput: assembled.promptInput,
       features: legacy.features,
       modelFeedback: {
         decisionId,
-        decisionVersion: 'v2',
+        decisionEngineMode: 'skill',
         cacheHit,
         basis: combined.basis,
         isBoosted: combined.isBoosted,
@@ -732,7 +732,7 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
         answers: verdictV2.rawAnswers,
       },
       summaryText,
-      decisionVersion: 'v2',
+      decisionEngineMode: 'skill',
       assemblerVersion: assembled.assemblerVersion,
       questionsSchemaVersion: assembled.questionsSchemaVersion,
       matchedSkillIds: assembled.matchedSkillIds,
@@ -741,7 +741,7 @@ export function createV2DecisionResolver(params: CreateV2ResolverParams): {
       isBoosted: combined.isBoosted,
       decisionBasis: combined.basis,
       rawExpectedMultiplier: combined.rawExpectedMultiplier,
-      featuresV2,
+      richFeatures,
       questionsJson: assembled.questionsJson,
       rawResponseJson: verdictV2.rawResponseJson,
       errorMessage: verdictV2.errorMessage ?? '',
@@ -771,7 +771,7 @@ export interface RunV2DecisionExperimentParams {
   localDataset?: LocalClickHouseDataset;
   /** 未传 localDataset 时由 chDatasetLoader 自动从本地 CH 高速加载 */
   chDatasetLoader?: ChDatasetLoader;
-  /** 活跃 Skill 集合（缺省使用 DEFAULT_DECISION_SKILLS_V2，可按 skillIds 过滤） */
+  /** 活跃 Skill 集合（缺省使用 DEFAULT_DECISION_SKILLS，可按 skillIds 过滤） */
   skills?: readonly SkillDefinition[];
   skillIds?: readonly string[];
   maxMatchedSkills?: number;
@@ -862,7 +862,7 @@ function resolveOfflineMode(
 function selectForwardCandles(
   dataset: LocalClickHouseDataset,
   coin: string,
-): readonly PitCandleV2[] | undefined {
+): readonly RichPitCandle[] | undefined {
   const c15 = dataset.candlesByInterval['15m'].get(coin);
   if (c15 && c15.length > 0) return c15;
   return dataset.candlesByInterval['1h'].get(coin);
@@ -872,7 +872,7 @@ function selectForwardCandles(
  * Phase 4 超级实验运行器：
  * 1. 从本地 CH 高速加载 90d 数据集（或直接复用 localDataset）；
  * 2. 若挂载 roundRepo，先校验并占用 PG research.experiment_rounds（sealed_holdout 触发物理唯一锁）；
- * 3. 跑盲跟基线 (1.0x) vs V2 多 Skill + Prompt Assembler + combineDecisionV2（含 1.25x 用户硬上限）；
+ * 3. 跑盲跟基线 (1.0x) vs V2 多 Skill + Prompt Assembler + combineSkillDecision（含 1.25x 用户硬上限）；
  * 4. 自动计算每笔决策的 1h/4h/24h 前向收益、MFE/MAE、盲跟/模型/Alpha PnL 与 6 类归因标签；
  * 5. 批量落盘 CH model_decisions (37 列) 与 model_decision_outcomes (21 列)；
  * 6. 运行 Promotion Gate 并落盘 PG experiment_rounds 及审批流提案（pending_approval 或 rejected 归因报告）。
@@ -887,25 +887,25 @@ export async function runV2DecisionExperiment(
     (datasetSplit === 'sealed_holdout' ? 'decision_holdout_eval' : 'decision_skills_tuning');
   const mode = resolveOfflineMode(datasetSplit, params.mode);
   const riskPreference: RiskPreference = params.riskPreference ?? 'balanced';
-  const activeSkills = selectActiveSkillsV2(
-    params.skills ?? DEFAULT_DECISION_SKILLS_V2,
+  const activeSkills = selectActiveSkills(
+    params.skills ?? DEFAULT_DECISION_SKILLS,
     params.skillIds,
   );
   const useArenaFusion =
-    isArenaFusionVersion(params.assemblerVersion) || isArenaFusionSkillSet(activeSkills);
+    isRefinedSkillVersion(params.assemblerVersion) || isRefinedSkillSet(activeSkills);
   const inferredFusionVersion =
-    isArenaFusionVersion(params.assemblerVersion)
+    isRefinedSkillVersion(params.assemblerVersion)
       ? params.assemblerVersion!
-      : activeSkills[0]?.version && isArenaFusionVersion(activeSkills[0].version)
+      : activeSkills[0]?.version && isRefinedSkillVersion(activeSkills[0].version)
         ? activeSkills[0].version
-        : ARENA_FUSION_VERSION;
+        : REFINED_BASE_SKILL_VERSION;
   const assemblerVersion =
     params.assemblerVersion ?? (useArenaFusion ? inferredFusionVersion : PROMPT_ASSEMBLER_VERSION);
   const questionsSchemaVersion =
     params.questionsSchemaVersion ??
-    (useArenaFusion ? assemblerVersion : QUESTIONS_SCHEMA_VERSION_V2);
+    (useArenaFusion ? assemblerVersion : SKILL_QUESTIONS_SCHEMA_VERSION);
   const effectiveMaxMatchedSkills =
-    params.maxMatchedSkills ?? (useArenaFusion ? ARENA_FUSION_MAX_MATCHED_SKILLS : 3);
+    params.maxMatchedSkills ?? (useArenaFusion ? REFINED_MAX_MATCHED_SKILLS : 3);
 
   let dataset = params.localDataset;
   if (!dataset) {
@@ -950,7 +950,7 @@ export async function runV2DecisionExperiment(
       questionsSchemaVersion,
       activeSkillVersions: activeSkills.map((s) => ({ skill_id: s.skillId, version: s.version })),
       sizingFormulaParams: {
-        ...SIZING_FORMULA_PARAMS_V2,
+        ...SKILL_SIZING_FORMULA_PARAMS,
         riskPreference,
         initialCapitalUsdc,
         fixedMarginUsdc,
@@ -1032,7 +1032,7 @@ export async function runV2DecisionExperiment(
     // 逐笔运行事后归因计算器，生成完整 21 列 model_decision_outcomes
     const outcomes: ModelDecisionOutcomeRow[] = v2.records.map((rec) => {
       const blindOut = simResult.blindSignalOutcomes.get(rec.signalKey);
-      const entryRefPx = blindOut?.entryPx ?? rec.featuresV2.signal.whalePxRaw;
+      const entryRefPx = blindOut?.entryPx ?? rec.richFeatures.signal.whalePxRaw;
       const blindPnlUsdc = blindOut ? blindOut.netPnlUsdc : null;
       const forwardCandles = selectForwardCandles(dataset, rec.decisionRow.coin);
       const fallbackRiskUnit = Math.max(0.01, fixedMarginUsdc * maxLeverage * stopLossPct);
@@ -1275,7 +1275,7 @@ export async function runWalkForwardV2Experiment(
 export interface V2PoisoningSnapshot {
   signalKey: string;
   decisionTimeMs: number;
-  featuresV2: DecisionFeaturesV2;
+  richFeatures: SkillDecisionFeatures;
   matchedSkillIds: string[];
   skillVersions: string[];
   promptInput: string;
@@ -1286,7 +1286,7 @@ export interface V2PoisoningSnapshot {
 
 /**
  * V2 未来投毒审计专用流水线：
- * 对每个候选开/加仓信号按 asOfMs = ev.timeMs 运行完整 V2 特征 + 媒体情报 + Skill 路由 + Prompt Assembler + combineDecisionV2，
+ * 对每个候选开/加仓信号按 asOfMs = ev.timeMs 运行完整 V2 特征 + 媒体情报 + Skill 路由 + Prompt Assembler + combineSkillDecision，
  * 用于断言篡改 asOfMs 之后所有未来数据（15m/1h/4h/未收盘K线/成交/资金费/持仓快照/媒体改稿/宏观指数）后输出 100% Bit-for-Bit 不变！
  */
 export async function computeV2DecisionInputsForPoisoning(params: {
@@ -1302,24 +1302,24 @@ export async function computeV2DecisionInputsForPoisoning(params: {
 }): Promise<V2PoisoningSnapshot[]> {
   const { dataset, startTimeMs, endTimeMs } = params;
   const riskPreference: RiskPreference = params.riskPreference ?? 'balanced';
-  const skills = params.skills ?? DEFAULT_DECISION_SKILLS_V2;
+  const skills = params.skills ?? DEFAULT_DECISION_SKILLS;
   const useArenaFusion =
-    isArenaFusionVersion(params.assemblerVersion) || isArenaFusionSkillSet(skills);
+    isRefinedSkillVersion(params.assemblerVersion) || isRefinedSkillSet(skills);
   const inferredFusionVersion =
-    isArenaFusionVersion(params.assemblerVersion)
+    isRefinedSkillVersion(params.assemblerVersion)
       ? params.assemblerVersion!
-      : skills[0]?.version && isArenaFusionVersion(skills[0].version)
+      : skills[0]?.version && isRefinedSkillVersion(skills[0].version)
         ? skills[0].version
-        : ARENA_FUSION_VERSION;
+        : REFINED_BASE_SKILL_VERSION;
   const effectiveMaxMatchedSkills =
-    params.maxMatchedSkills ?? (useArenaFusion ? ARENA_FUSION_MAX_MATCHED_SKILLS : 3);
+    params.maxMatchedSkills ?? (useArenaFusion ? REFINED_MAX_MATCHED_SKILLS : 3);
   const effectiveQuestionsVersion = useArenaFusion
     ? inferredFusionVersion
-    : QUESTIONS_SCHEMA_VERSION_V2;
+    : SKILL_QUESTIONS_SCHEMA_VERSION;
   const effectiveFusionQuestions =
-    effectiveQuestionsVersion === ARENA_FUSION_V31_VERSION
-      ? DECISION_QUESTIONS_V31_FUSION
-      : DECISION_QUESTIONS_V3_FUSION;
+    effectiveQuestionsVersion === REFINED_SKILL_VERSION
+      ? REFINED_DECISION_QUESTIONS
+      : REFINED_BASE_DECISION_QUESTIONS;
   const signals = aggregateWhaleFills(dataset.rawFills, dataset.whaleAddresses[0]!, 0);
 
   const runningPos = new Map<string, number>();
@@ -1339,7 +1339,7 @@ export async function computeV2DecisionInputsForPoisoning(params: {
     if (!isSameDir && !isFlip) continue;
 
     const action: 'open' | 'add' = prev === 0 || isFlip ? 'open' : 'add';
-    const featuresV2 = await buildDecisionFeaturesV2(
+    const richFeatures = await buildSkillDecisionFeatures(
       dataset.pitSource,
       {
         whale: ev.whaleAddress,
@@ -1367,24 +1367,24 @@ export async function computeV2DecisionInputsForPoisoning(params: {
       },
     );
 
-    const matchResult = matchDecisionSkills(featuresV2, skills, effectiveMaxMatchedSkills);
+    const matchResult = matchDecisionSkills(richFeatures, skills, effectiveMaxMatchedSkills);
     const assembled = useArenaFusion
-      ? assembleDecisionPromptV3Fusion(featuresV2, matchResult, {
+      ? assembleRefinedDecisionPrompt(richFeatures, matchResult, {
           dynamicTickers: dataset.universeTickers,
           assemblerVersion: params.assemblerVersion ?? inferredFusionVersion,
           questions: effectiveFusionQuestions,
           questionsSchemaVersion: effectiveQuestionsVersion,
         })
-      : assembleDecisionPromptV2(featuresV2, matchResult, {
+      : assembleDecisionPrompt(richFeatures, matchResult, {
           dynamicTickers: dataset.universeTickers,
         });
-    const hardVeto = evaluateHardVetoV2(featuresV2, {
+    const hardVeto = evaluateSkillHardVeto(richFeatures, {
       riskPreference,
       matchedSkillIds: assembled.matchedSkillIds,
     });
-    const answers = evaluateDeterministicV2HeuristicAnswers(featuresV2, matchResult);
-    const parsed = parseModelAnswersV2(answers);
-    const verdictV2: ModelVerdictV2 = {
+    const answers = evaluateDeterministicV2HeuristicAnswers(richFeatures, matchResult);
+    const parsed = parseSkillModelAnswers(answers);
+    const verdictV2: SkillModelVerdict = {
       status: 'ok',
       model: `${MODEL_NAME}:poison-check`,
       questionsSchemaVersion: effectiveQuestionsVersion,
@@ -1396,7 +1396,7 @@ export async function computeV2DecisionInputsForPoisoning(params: {
       rawAnswersJson: JSON.stringify(answers),
       rawResponseJson: '',
     };
-    const combined = combineDecisionV2(hardVeto, verdictV2, featuresV2, {
+    const combined = combineSkillDecision(hardVeto, verdictV2, richFeatures, {
       riskPreference,
       matchedSkillIds: assembled.matchedSkillIds,
     });
@@ -1404,7 +1404,7 @@ export async function computeV2DecisionInputsForPoisoning(params: {
     out.push({
       signalKey: ev.signalKey,
       decisionTimeMs: ev.timeMs,
-      featuresV2,
+      richFeatures,
       matchedSkillIds: assembled.matchedSkillIds,
       skillVersions: assembled.skillVersions,
       promptInput: assembled.input,

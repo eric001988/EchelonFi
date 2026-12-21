@@ -67,7 +67,7 @@ function linGauss(v: number, center: number, sigma: number, floor = 0): number {
 }
 
 /**
- * L1-V3 零 REST 流式漏斗判定与优先级评分（v3.0.0-arena-fusion / koi-exp-10）：
+ * L1 零 REST 流式漏斗判定与优先级评分：
  * - 修复 $1M/$50k 线性封顶满百塌缩：采用连续对数高斯钟形体量带（中心 $480k）与 99.5 软上限
  * - 引入零 REST 盘口执行深度特征（fillsPerMin + ntlPerMin）与 24h 活跃节律
  * - 使用去重活跃分钟 activeMins14d 替代原始成交笔数防单笔扫簿碎单误杀
@@ -499,7 +499,7 @@ export async function runL1CandidateFunnel(params: {
       priorityScore: evaluation.priorityScore,
       backfillStatus: evaluation.passed ? 'discovered' : 'excluded_pre_filter',
       metricsJson: JSON.stringify({
-        l1ModelVersion: 'v3-arena-fusion',
+        l1ModelVersion: '0.0.2-funnel',
         l1ExcludeReason: evaluation.excludeReason,
         l1ScannedAtMs: nowMs,
         fillsPerMin24h: Number(fillsPerMin24h.toFixed(3)),

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { WhaleRadarRepository } from '../src/repository.js';
-import type { RadarClickHouseDataSource } from '../src/v2-data-source.js';
+import type { RadarClickHouseDataSource } from '../src/radar-data-source.js';
 import type {
   CandidateSelectionMode,
-  KoiRadarV2Repository,
+  KoiRadarRepository,
   RescoreQueueStats,
-} from '../src/v2-repository.js';
-import { RadarV2RescoreScheduler } from '../src/v2-scheduler.js';
-import { DEFAULT_KOI_RULESET_V2_BASELINE } from '../src/v2-ruleset.js';
+} from '../src/radar-repository.js';
+import { RadarRescoreScheduler } from '../src/radar-scheduler.js';
+import { DEFAULT_KOI_RULESET_CONFIG } from '../src/radar-ruleset.js';
 
 function createMockEnv(initialStats: RescoreQueueStats[]) {
   let statsIdx = 0;
@@ -22,7 +22,7 @@ function createMockEnv(initialStats: RescoreQueueStats[]) {
       const s = initialStats[Math.min(statsIdx, initialStats.length - 1)]!;
       return s;
     },
-    getRulesetConfig: async () => DEFAULT_KOI_RULESET_V2_BASELINE,
+    getRulesetConfig: async () => DEFAULT_KOI_RULESET_CONFIG,
     loadCoinLiquidityMap: async () => ({}),
     listBackfilledCandidates: async (
       _network: string,
@@ -42,7 +42,7 @@ function createMockEnv(initialStats: RescoreQueueStats[]) {
       legacySyncedCalls += 1;
       return 0;
     },
-  } as unknown as KoiRadarV2Repository;
+  } as unknown as KoiRadarRepository;
 
   const legacyRepo = {
     ensureBaselineModel: async () => 'v0.0.1-baseline',
@@ -68,7 +68,7 @@ function createMockEnv(initialStats: RescoreQueueStats[]) {
   };
 }
 
-describe('RadarV2RescoreScheduler 常驻增量结算调度器', () => {
+describe('RadarRescoreScheduler 常驻增量结算调度器', () => {
   it('优先消费完两批 pending，清零后自动切入 stale_refresh', async () => {
     const env = createMockEnv([
       { totalBackfilled: 100, pendingCount: 100, evaluatedCount: 0, passedCount: 0, staleCount: 100 },
@@ -76,7 +76,7 @@ describe('RadarV2RescoreScheduler 常驻增量结算调度器', () => {
       { totalBackfilled: 100, pendingCount: 0, evaluatedCount: 100, passedCount: 4, staleCount: 10 },
     ]);
 
-    const scheduler = new RadarV2RescoreScheduler({
+    const scheduler = new RadarRescoreScheduler({
       network: 'mainnet',
       batchSize: 60,
       pollIntervalMs: 60_000,
@@ -126,9 +126,9 @@ describe('RadarV2RescoreScheduler 常驻增量结算调度器', () => {
         await gate;
         return { totalBackfilled: 10, pendingCount: 0, evaluatedCount: 10, passedCount: 0, staleCount: 0 };
       },
-    } as unknown as KoiRadarV2Repository;
+    } as unknown as KoiRadarRepository;
 
-    const scheduler = new RadarV2RescoreScheduler({
+    const scheduler = new RadarRescoreScheduler({
       network: 'mainnet',
       batchSize: 10,
       pollIntervalMs: 60_000,
@@ -156,7 +156,7 @@ describe('RadarV2RescoreScheduler 常驻增量结算调度器', () => {
     ]);
     env.failNextRescore();
 
-    const scheduler = new RadarV2RescoreScheduler({
+    const scheduler = new RadarRescoreScheduler({
       network: 'mainnet',
       batchSize: 5,
       pollIntervalMs: 60_000,

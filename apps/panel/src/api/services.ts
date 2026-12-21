@@ -243,8 +243,8 @@ export const radarApi = {
       },
     ),
 
-  listCandidatesV2: (query: Partial<KoiCandidateListQuery> = {}) =>
-    apiRequest<KoiCandidateListResponse>('/api/radar', '/v1/radar/v2/candidates', {
+  listCandidates: (query: Partial<KoiCandidateListQuery> = {}) =>
+    apiRequest<KoiCandidateListResponse>('/api/radar', '/v1/radar/candidates', {
       query: {
         limit: query.limit ?? 100,
         offset: query.offset ?? 0,
@@ -258,18 +258,18 @@ export const radarApi = {
       },
     }),
 
-  listRulesetsV2: async (): Promise<KoiFilterRulesetDto[]> => {
-    const raw = await apiRequest<unknown>('/api/radar', '/v1/radar/v2/rulesets');
+  listRulesets: async (): Promise<KoiFilterRulesetDto[]> => {
+    const raw = await apiRequest<unknown>('/api/radar', '/v1/radar/rulesets');
     return normalizeList<KoiFilterRulesetDto>(raw, ['rulesets', 'items']).items;
   },
 
-  triggerRescoreV2: (payload: {
+  triggerRescore: (payload: {
     rulesetVersion?: string;
     windowDays?: number;
     limit?: number;
     projectToWhales?: boolean;
   } = {}) =>
-    apiRequest<Record<string, unknown>>('/api/radar', '/v1/radar/v2/rescore', {
+    apiRequest<Record<string, unknown>>('/api/radar', '/v1/radar/rescore', {
       method: 'POST',
       body: payload,
       timeoutMs: 120_000,
@@ -740,7 +740,7 @@ export interface CopyBacktestRequest {
   /** 优先读本地数据库（缺失部分由数据中心补齐入库） */
   useLocalClickHouse?: boolean;
   /** 决策引擎版本：v2 = 与实盘同一套 Skill，组合状态逐笔传递 */
-  decisionVersion?: 'v1' | 'v2';
+  decisionEngineMode?: 'basic' | 'skill';
 }
 
 /** 回测数据来源报告 */
@@ -866,7 +866,7 @@ export interface CopyBacktestDecisionTrace {
   promptInput: string;
   modelFeedback: Record<string, unknown>;
   summaryText: string;
-  decisionVersion?: 'v1' | 'v2';
+  decisionEngineMode?: 'basic' | 'skill';
   assemblerVersion?: string;
   matchedSkillIds?: string[];
   questionsJson?: string;

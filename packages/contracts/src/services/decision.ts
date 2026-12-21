@@ -158,8 +158,8 @@ export const EvaluateResponseSchema = z.object({
   decisionBasis: DecisionBasisSchema.optional(),
   /** V2 可选血缘：是否触发 1.25x 高确信放大 */
   isBoosted: z.boolean().optional(),
-  /** V2 可选血缘：完整 DecisionFeaturesV2 匿名快照 */
-  featuresV2: z.record(z.string(), z.unknown()).nullable().optional(),
+  /** V2 可选血缘：完整 SkillDecisionFeatures 匿名快照 */
+  richFeatures: z.record(z.string(), z.unknown()).nullable().optional(),
   /** V2 可选血缘：发给决策模型的完整问题集 JSON */
   questionsJson: z.string().nullable().optional(),
 });
@@ -301,7 +301,7 @@ export const ModelConversationDtoSchema = z.object({
   matchedSkillIds: z.array(z.string()),
   skillVersions: z.array(z.string()),
   promptHash: z.string(),
-  featuresV2Json: z.string(),
+  featuresJson: z.string(),
   assembledPromptInput: z.string(),
   questionsJson: z.string(),
   modelStatus: z.string(),

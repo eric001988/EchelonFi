@@ -1,5 +1,5 @@
 -- ============================================================================
--- EchelonFi v2.1 PostgreSQL 增量幂等迁移脚本 (002_data_center_and_research_v2.sql)
+-- EchelonFi 0.0.2 PostgreSQL 增量幂等迁移脚本 (002_data_center_and_research.sql)
 -- 兼容 PostgreSQL 18.3；严格零破坏已有 account.* / engine.* / radar.whales / decision.decisions
 -- ============================================================================
 
@@ -426,7 +426,7 @@ CREATE TABLE IF NOT EXISTS decision.prompt_skills (
                          )),
     status               TEXT NOT NULL CHECK (status IN ('draft', 'validation', 'active', 'archived', 'deprecated')) DEFAULT 'draft',
     priority             INTEGER NOT NULL DEFAULT 100,  -- 路由命中超过 3 个时按 priority ASC 择优截断
-    trigger_dsl          JSONB NOT NULL,                -- 纯基于无前视 DecisionFeaturesV2 的确定性触发条件 DSL
+    trigger_dsl          JSONB NOT NULL,                -- 纯基于无前视 SkillDecisionFeatures 的确定性触发条件 DSL
     prompt_block_en      TEXT NOT NULL,                 -- 注入给 gemini-decision-2 的高信噪比匿名指令块
     counter_examples_en  TEXT NOT NULL DEFAULT '',      -- 反例警戒线（均匿名化）
     incompatible_skills  TEXT[] NOT NULL DEFAULT '{}',  -- 互斥 skill_id 列表，避免冲突稀释注意力

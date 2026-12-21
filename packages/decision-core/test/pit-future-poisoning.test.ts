@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  ARENA_FUSION_MAX_MATCHED_SKILLS,
-  ARENA_FUSION_SKILLS_V3,
-  ARENA_FUSION_VERSION,
-  assembleDecisionPromptV2,
-  assembleDecisionPromptV3Fusion,
-  buildDecisionFeaturesV2,
-  combineDecisionV2,
-  createArrayPitSourceV2,
-  evaluateHardVetoV2,
+  REFINED_MAX_MATCHED_SKILLS,
+  REFINED_BASE_SKILLS,
+  REFINED_BASE_SKILL_VERSION,
+  assembleDecisionPrompt,
+  assembleRefinedDecisionPrompt,
+  buildSkillDecisionFeatures,
+  combineSkillDecision,
+  createRichArrayPitSource,
+  evaluateSkillHardVeto,
   HOUR_MS,
   matchDecisionSkills,
   type ArrayPitIntelItem,
-  type ModelVerdictV2,
+  type SkillModelVerdict,
   type PitCandle,
-  type PitFillV2,
-  type PitFundingV2,
+  type RichPitFill,
+  type RichPitFunding,
   type PitMacroIndex,
   type PitPositionSnapshot,
 } from '../src/index.js';
@@ -47,8 +47,8 @@ function makeBars(count: number, endCloseMs: number, stepMs: number, startPx: nu
   });
 }
 
-function makePastFills(): PitFillV2[] {
-  const fills: PitFillV2[] = [];
+function makePastFills(): RichPitFill[] {
+  const fills: RichPitFill[] = [];
   for (let i = 0; i < 6; i += 1) {
     const openMs = T0 - (14 - i * 2) * 12 * HOUR_MS;
     const closeMs = openMs + 4 * HOUR_MS;
@@ -130,7 +130,7 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
     const clean1h = makeBars(168, BASE_HOUR, HOUR_MS, 150, 0.002);
     const clean4h = makeBars(48, BASE_4H, HOUR4_MS, 130, 0.008);
     const cleanBtc1h = makeBars(25, BASE_HOUR, HOUR_MS, 80_000, 0.0004);
-    const cleanFunding: PitFundingV2[] = Array.from({ length: 168 }, (_, i) => ({
+    const cleanFunding: RichPitFunding[] = Array.from({ length: 168 }, (_, i) => ({
       timeMs: BASE_HOUR - (167 - i) * HOUR_MS,
       rate: 0.00008,
       premium: 0.0001,
@@ -183,7 +183,7 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
       },
     ];
 
-    const cleanSrc = createArrayPitSourceV2({
+    const cleanSrc = createRichArrayPitSource({
       fills: { [WHALE]: makePastFills() },
       candles15m: { ETH: clean15m },
       candles1h: { ETH: clean1h, BTC: cleanBtc1h },
@@ -196,7 +196,7 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
     });
 
     // 注入全维度极端未来投毒数据
-    const poisonedSrc = createArrayPitSourceV2({
+    const poisonedSrc = createRichArrayPitSource({
       fills: {
         [WHALE]: [
           ...makePastFills(),
@@ -406,10 +406,10 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
     };
     const dynamicTickers = ['BTC', 'ETH', 'SOL', 'ARB', 'xyz:NVDA', 'STABLE', 'kPEPE'];
 
-    const fClean = await buildDecisionFeaturesV2(cleanSrc, signal, portfolioCtx);
-    const fPoisoned = await buildDecisionFeaturesV2(poisonedSrc, signal, portfolioCtx);
+    const fClean = await buildSkillDecisionFeatures(cleanSrc, signal, portfolioCtx);
+    const fPoisoned = await buildSkillDecisionFeatures(poisonedSrc, signal, portfolioCtx);
 
-    // 1. DecisionFeaturesV2 逐字节一致
+    // 1. SkillDecisionFeatures 逐字节一致
     assert.deepEqual(fPoisoned, fClean);
     assert.equal(JSON.stringify(fPoisoned), JSON.stringify(fClean));
 
@@ -419,8 +419,8 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
     assert.deepEqual(mPoisoned, mClean);
 
     // 3. Prompt Assembler 产出（input / promptInput / promptHash / matchedSkillIds / skillVersions）逐字节一致
-    const pClean = assembleDecisionPromptV2(fClean, mClean, { dynamicTickers });
-    const pPoisoned = assembleDecisionPromptV2(fPoisoned, mPoisoned, { dynamicTickers });
+    const pClean = assembleDecisionPrompt(fClean, mClean, { dynamicTickers });
+    const pPoisoned = assembleDecisionPrompt(fPoisoned, mPoisoned, { dynamicTickers });
     assert.equal(pPoisoned.input, pClean.input);
     assert.equal(pPoisoned.promptInput, pClean.promptInput);
     assert.equal(pPoisoned.promptHash, pClean.promptHash);
@@ -429,14 +429,14 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
 
     // 4. 硬风控与合成裁决逐字节一致
     const limits = { riskPreference: 'balanced' as const, allowedCoins: new Set(['ETH', 'BTC']) };
-    const rClean = evaluateHardVetoV2(fClean, limits);
-    const rPoisoned = evaluateHardVetoV2(fPoisoned, limits);
+    const rClean = evaluateSkillHardVeto(fClean, limits);
+    const rPoisoned = evaluateSkillHardVeto(fPoisoned, limits);
     assert.deepEqual(rPoisoned, rClean);
 
-    const mockVerdict: ModelVerdictV2 = {
+    const mockVerdict: SkillModelVerdict = {
       status: 'ok',
       model: 'gemini-decision-2',
-      questionsSchemaVersion: 'v2.0.0',
+      questionsSchemaVersion: '0.0.2-baseline',
       followEdgeProb: 0.84,
       trapRiskProb: 0.12,
       expectedRrScore: 3.4,
@@ -452,21 +452,21 @@ describe('V2 决策内核 Bit-for-Bit 未来投毒不变量测试', () => {
       rawAnswersJson: '{}',
       rawResponseJson: '{}',
     };
-    const cClean = combineDecisionV2(rClean, mockVerdict, fClean, limits, {
+    const cClean = combineSkillDecision(rClean, mockVerdict, fClean, limits, {
       matchedSkillIds: pClean.matchedSkillIds,
     });
-    const cPoisoned = combineDecisionV2(rPoisoned, mockVerdict, fPoisoned, limits, {
+    const cPoisoned = combineSkillDecision(rPoisoned, mockVerdict, fPoisoned, limits, {
       matchedSkillIds: pPoisoned.matchedSkillIds,
     });
     assert.deepEqual(cPoisoned, cClean);
 
-    // 5. v3.0.0-arena-fusion 融合路径同样满足 Bit-for-Bit 未来投毒不变量
-    const mV3Clean = matchDecisionSkills(fClean, ARENA_FUSION_SKILLS_V3, ARENA_FUSION_MAX_MATCHED_SKILLS);
-    const mV3Poisoned = matchDecisionSkills(fPoisoned, ARENA_FUSION_SKILLS_V3, ARENA_FUSION_MAX_MATCHED_SKILLS);
+    // 5. 0.0.2-portfolio 融合路径同样满足 Bit-for-Bit 未来投毒不变量
+    const mV3Clean = matchDecisionSkills(fClean, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS);
+    const mV3Poisoned = matchDecisionSkills(fPoisoned, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS);
     assert.deepEqual(mV3Poisoned, mV3Clean);
-    const pV3Clean = assembleDecisionPromptV3Fusion(fClean, mV3Clean, { dynamicTickers });
-    const pV3Poisoned = assembleDecisionPromptV3Fusion(fPoisoned, mV3Poisoned, { dynamicTickers });
-    assert.equal(pV3Poisoned.assemblerVersion, ARENA_FUSION_VERSION);
+    const pV3Clean = assembleRefinedDecisionPrompt(fClean, mV3Clean, { dynamicTickers });
+    const pV3Poisoned = assembleRefinedDecisionPrompt(fPoisoned, mV3Poisoned, { dynamicTickers });
+    assert.equal(pV3Poisoned.assemblerVersion, REFINED_BASE_SKILL_VERSION);
     assert.equal(pV3Poisoned.input, pV3Clean.input);
     assert.equal(pV3Poisoned.promptInput, pV3Clean.promptInput);
     assert.equal(pV3Poisoned.promptHash, pV3Clean.promptHash);

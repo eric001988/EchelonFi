@@ -1,6 +1,8 @@
-# EchelonFi（雁阵）
+# EchelonFi（雁阵）· 0.0.2
 
-EchelonFi（雁阵）是一套面向 Hyperliquid 生态的非托管量化跟单与 AI 决策研究系统，包含全量行情与成交数据中心、多线程市场情报采集、锦鲤雷达（V2/V3 反作弊与常驻结算）、双层快速决策引擎（`gemini-decision-2` + 版本化 Skill）、跟单执行引擎、AI 量化研究与回测中心以及 Web 控制台。
+> **分支与演进约定**：`0.0.1` 分支（标签 `v0.0.1-final`）已完成整合清理并永久封存。当前 `0.0.2` 分支以 `v0.0.1-final` 为唯一起点独立演进，此后不再与 `0.0.1` 合并，所有内部功能版本划分从 `0.0.2` 零起点重新统一定名。
+
+EchelonFi（雁阵）是一套面向 Hyperliquid 生态的非托管量化跟单与 AI 决策研究系统，包含全量行情与成交数据中心、多线程市场情报采集、锦鲤雷达（反作弊检测与常驻增量结算）、双层快速决策引擎（`gemini-decision-2` + 版本化 Skill）、跟单执行引擎、AI 量化研究与回测中心以及 Web 控制台。
 
 ## 目录结构
 
@@ -10,7 +12,7 @@ EchelonFi/
 ├── services/
 │   ├── ingest-service/      # 实时 WebSocket 信号接入服务（4101）
 │   ├── account-service/     # SIWE 登录、资金账户、子账户与代理授权（4102）
-│   ├── whale-radar-service/ # 锦鲤雷达、画像分析与常驻 V2 结算调度（4103）
+│   ├── whale-radar-service/ # 锦鲤雷达、画像分析与常驻增量结算调度（4103）
 │   ├── intel-service/       # 多线程市场情报与宏观指标常驻采集（4104）
 │   ├── decision-service/    # 双层决策模型与 Skill 路由服务（4105）
 │   ├── copy-engine-service/ # 跟单订阅、风控执行与按需冲突隔离（4106）
@@ -64,10 +66,10 @@ gemini_api_key=你的_Gemini_API_Key
 yarn infra:up
 ```
 
-首次启动或更新数据库 schema 后，执行 V2 迁移脚本（初始化表结构与只读账号 `echelon_research_ro`）：
+首次启动或更新数据库 schema 后，执行幂等迁移脚本（初始化表结构与只读账号 `echelon_research_ro`）：
 
 ```bash
-yarn tsx scripts/apply-migrations-v2.ts
+yarn tsx scripts/apply-migrations.ts
 ```
 
 查看容器状态：
@@ -189,6 +191,6 @@ yarn --cwd services/ai-research-service dev
 
 ## 架构文档索引
 
-- 现状系统架构文档：[docs/CURRENT_SYSTEM_ARCHITECTURE.md](docs/CURRENT_SYSTEM_ARCHITECTURE.md)
-- 交互式现状系统架构图：[docs/EchelonFi_现状系统架构图.html](docs/EchelonFi_现状系统架构图.html)
-- 交互式现状功能模块思维导图：[docs/EchelonFi_现状功能模块思维导图.html](docs/EchelonFi_现状功能模块思维导图.html)
+- 0.0.2 架构诊断与重构方案：[docs/EchelonFi_0.0.2_架构诊断与重构方案.md](docs/EchelonFi_0.0.2_架构诊断与重构方案.md)
+- 0.0.2 系统全景与重构导图：[docs/雁阵系统0.0.2.xmind](docs/雁阵系统0.0.2.xmind)
+- 文档目录总览：[docs/README.md](docs/README.md)

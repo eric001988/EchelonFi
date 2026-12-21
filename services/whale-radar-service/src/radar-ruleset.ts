@@ -5,7 +5,7 @@ import type {
   RulesetPromotionGateResult,
 } from '@echelonfi/contracts';
 
-export const BASELINE_V2_RULESET_VERSION = 'v2.0.0-baseline';
+export const DEFAULT_KOI_RULESET_VERSION = '0.0.2-baseline';
 
 /** L1 公开成交流预滤配置 */
 export interface KoiPreFilterConfig {
@@ -92,7 +92,7 @@ export interface KoiAntiCheatThresholds {
   /** 低于该覆盖率时直接反作弊拦截为 rejected_price_coverage */
   minCandleCoverageHardReject: number;
 
-  // Phase 4 Walk-Forward 推敲新增可配置防漏杀/防误杀护栏（基线默认值 100% 向后兼容 v2.0.0-baseline）
+  // Phase 4 Walk-Forward 推敲新增可配置防漏杀/防误杀护栏（基线默认值 100% 向后兼容 0.0.2-baseline）
   /** 窗口内首末成交最小历史跨度天数（短窗 <= shortWindowMaxDays），0 表示不启用 */
   minHistorySpanDaysShort: number;
   /** 窗口内首末成交最小历史跨度天数（长窗 > shortWindowMaxDays），0 表示不启用 */
@@ -130,7 +130,7 @@ export interface KoiAntiCheatThresholds {
   /** 是否修复多仓位未平仓浮亏裸相加，改用名义加权平均与单仓最差浮亏保守估算 */
   useWeightedOpenMtmLoss: boolean;
 
-  // ======== v3.0.0-arena-fusion 跨流派共识融合参数（基线默认关闭，100% 向后兼容 v2.0~v2.2） ========
+  // ======== 0.0.2-portfolio 跨流派共识融合参数（基线默认关闭，100% 向后兼容 v2.0~v2.2） ========
   /** [koi-exp-3] 全可观测历史（严格 < asOfMs）零自身强平，防止老爆仓户出窗洗白 */
   zeroSelfLiqAllObservedHistory: boolean;
   /** [koi-exp-3] 启用真实价格浮亏马丁门控（按加仓瞬间浮亏 <= realLossMartingaleThreshold 判定，修复 BTC 低 ATR 正常分批误杀） */
@@ -219,7 +219,7 @@ export interface KoiCopyabilityConfig {
   /** 校准评分中模拟跟单单轮止损截断幅度（默认 0.08 = 8%） */
   scoreStopLossCapPct: number;
 
-  // ======== v3.0.0-arena-fusion 跨流派共识准入与状态参数（基线默认关闭，100% 向后兼容） ========
+  // ======== 0.0.2-portfolio 跨流派共识准入与状态参数（基线默认关闭，100% 向后兼容） ========
   /** [koi-exp-2] True SL-8% 真实 8% 止损截断保守净期望最低门槛（bps，-9999 表示禁用） */
   minTrueSl8ConservativeBps: number;
   /** [koi-exp-4] 优先使用严格 PIT 1h K 线滚动 24h 成交额判定流动性分档 */
@@ -477,8 +477,8 @@ export const DEFAULT_KOI_STYLE_CLASSIFIER_CONFIG: KoiStyleClassifierConfig = {
   fallbackTrendRatioMin: 0.5,
 };
 
-export const DEFAULT_KOI_RULESET_V2_BASELINE: KoiFilterRulesetConfig = {
-  rulesetVersion: BASELINE_V2_RULESET_VERSION,
+export const DEFAULT_KOI_RULESET_CONFIG: KoiFilterRulesetConfig = {
+  rulesetVersion: DEFAULT_KOI_RULESET_VERSION,
   name: '锦鲤雷达 V2 零排行榜基线规则集',
   description:
     '基于本地数据中心 + Round-Trip 四大硬核反作弊（对冲/做市返佣/防洗白浮亏与马丁/样本活跃与覆盖率）及双口径全摩擦净可跟单期望的 V2 基线规则集',
@@ -489,8 +489,8 @@ export const DEFAULT_KOI_RULESET_V2_BASELINE: KoiFilterRulesetConfig = {
 };
 
 /** Phase 4 Round K2 候选规则集：封杀短跨度高频暴冲新号 + B 级含费正期望 + 趋势肥尾 D2 护栏 + 低频短窗自适应 + 校准五维评分 */
-export const KOI_RULESET_V2_1_0_CANDIDATE: KoiFilterRulesetConfig = {
-  rulesetVersion: 'v2.1.0-candidate',
+export const STRICT_KOI_RULESET_CONFIG: KoiFilterRulesetConfig = {
+  rulesetVersion: '0.0.2-strict',
   name: '锦鲤雷达 V2.1 Walk-Forward 首轮推敲候选',
   description:
     '基于 Round K1 归因升级：新增最小观察跨度护栏(14d/18d)与可跟单频次上限(14 ops/d)、修复多仓浮亏裸加、引入趋势肥尾 D2 保护与低频大波段短窗自适应、收紧 B 级 all-in>=0、校准五维可跟单评分',
@@ -535,14 +535,14 @@ export const KOI_RULESET_V2_1_0_CANDIDATE: KoiFilterRulesetConfig = {
 };
 
 /** Phase 4 Round K3 终版推荐候选规则集：在 V2.1 基础上精修低频长波段休眠容忍、大样本等权 Ex-Top1 护栏、长周期肥尾保护与低噪五维权重 */
-export const KOI_RULESET_V2_2_0_CANDIDATE: KoiFilterRulesetConfig = {
-  rulesetVersion: 'v2.2.0-candidate',
+export const ENHANCED_KOI_RULESET_CONFIG: KoiFilterRulesetConfig = {
+  rulesetVersion: '0.0.2-enhanced',
   name: '锦鲤雷达 V2.2 Walk-Forward 精修推荐候选',
   description:
     '基于 Round K2 二次归因精修：进一步收紧可跟单频次上限至 12 ops/d、为 24h+ 低频大波段提供 12d 休眠自适应、新增大样本等权 Ex-Top1 双视角护栏与 30d+ 超级趋势肥尾保护、优化五维评分权重降低短期噪声干扰',
   preFilter: DEFAULT_KOI_PRE_FILTER_CONFIG,
   antiCheat: {
-    ...KOI_RULESET_V2_1_0_CANDIDATE.antiCheat,
+    ...STRICT_KOI_RULESET_CONFIG.antiCheat,
     maxOpsPerDay: 12,
     lowFreqMaxIdleDays: 12,
     lowFreqMinRecentOps7d: 0,
@@ -551,7 +551,7 @@ export const KOI_RULESET_V2_2_0_CANDIDATE: KoiFilterRulesetConfig = {
     exTop1EqFallbackMaxTop1Share: 0.35,
   },
   copyability: {
-    ...KOI_RULESET_V2_1_0_CANDIDATE.copyability,
+    ...STRICT_KOI_RULESET_CONFIG.copyability,
     expectancyWeight: 0.35,
     riskWeight: 0.25,
     consistencyWeight: 0.18,
@@ -562,12 +562,12 @@ export const KOI_RULESET_V2_2_0_CANDIDATE: KoiFilterRulesetConfig = {
   styleClassifier: DEFAULT_KOI_STYLE_CLASSIFIER_CONFIG,
 };
 
-/** 10 路赛马跨流派共识终版融合规则集（v3.0.0-arena-fusion）：吸收 koi-exp-2/3/4/6/7/8/9/10 五大正交精华 */
-export const KOI_RULESET_V3_0_0_ARENA_FUSION: KoiFilterRulesetConfig = {
-  rulesetVersion: 'v3.0.0-arena-fusion',
-  name: '锦鲤雷达 V3 十路赛马跨流派共识终版融合规则集',
+/** 10 路赛马跨流派共识终版融合规则集（0.0.2-portfolio）：吸收 koi-exp-2/3/4/6/7/8/9/10 五大正交精华 */
+export const PORTFOLIO_KOI_RULESET_CONFIG: KoiFilterRulesetConfig = {
+  rulesetVersion: '0.0.2-portfolio',
+  name: '锦鲤雷达组合共识规则集',
   description:
-    '融合 10 路赛马交叉印证的五大正交共识：L1-V3/L2-V3 漏斗升级 + 铁板反作弊零容忍与真实浮亏马丁/尾损断裂/精确TWR + True SL-8% 零扛单反弹幻觉与微结构60s延迟抗性/真实轮次日耗 + 快慢双半衰期热手衰退拦截与冷连败冷却 + 组合级 PIT 相关性与持仓时间重叠去重',
+    '综合五大正交共识：L1/L2 漏斗筛选 + 反作弊零容忍与真实浮亏马丁/尾损断裂/精确TWR + True SL-8% 零扛单反弹幻觉与微结构60s延迟抗性/真实轮次日耗 + 快慢双半衰期热手衰退拦截与冷连败冷却 + 组合级 PIT 相关性与持仓时间重叠去重',
   preFilter: {
     dustMaxSingleNotionalUsd: 1_000,
     dustTotalNotional24hUsd: 5_000,
@@ -579,7 +579,7 @@ export const KOI_RULESET_V3_0_0_ARENA_FUSION: KoiFilterRulesetConfig = {
     matrixMakerRatio: 0.82,
   },
   antiCheat: {
-    ...KOI_RULESET_V2_2_0_CANDIDATE.antiCheat,
+    ...ENHANCED_KOI_RULESET_CONFIG.antiCheat,
     // [koi-exp-3 + koi-exp-9] 铁板反作弊零容忍 + 真实行为纪律
     maxOpsPerDay: 12,
     maxMtmDrawdown: 0.28,
@@ -607,7 +607,7 @@ export const KOI_RULESET_V3_0_0_ARENA_FUSION: KoiFilterRulesetConfig = {
     maxRtsPerDay: 2.5,
   },
   copyability: {
-    ...KOI_RULESET_V2_2_0_CANDIDATE.copyability,
+    ...ENHANCED_KOI_RULESET_CONFIG.copyability,
     expectancyWeight: 0.30,
     riskWeight: 0.28,
     consistencyWeight: 0.17,

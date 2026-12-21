@@ -78,13 +78,13 @@ export function WhalesPage() {
         }),
         radarApi.listModels(),
         radarApi
-          .listCandidatesV2({
+          .listCandidates({
             limit: 100,
             offset: 0,
             onlyPassed: onlyPassedCandidates || undefined,
           })
           .catch(() => ({ items: [], total: 0, statusBreakdown: {} })),
-        radarApi.listRulesetsV2().catch(() => []),
+        radarApi.listRulesets().catch(() => []),
       ]);
       setKoiList(koiRes.items);
       setTotalKoi(koiRes.total);
@@ -299,7 +299,7 @@ export function WhalesPage() {
         </div>
       </div>
 
-      {/* 顶层视图切换：活跃锦鲤池 / V3 数据中心候选池 / 筛选规则集治理 */}
+      {/* 顶层视图切换：活跃锦鲤池 / 本地数据中心候选池 / 筛选规则集治理 */}
       <div className="sub-tabs" role="tablist" aria-label="锦鲤雷达子视图" style={{ marginBottom: 12 }}>
         <button
           type="button"
@@ -313,7 +313,7 @@ export function WhalesPage() {
           className={`sub-tab ${radarTab === 'candidates' ? 'active' : ''}`}
           onClick={() => setRadarTab('candidates')}
         >
-          2. V3 本地候选池与反作弊审计 ({candidateTotal})
+          2. 本地候选池与反作弊审计 ({candidateTotal})
         </button>
         <button
           type="button"
@@ -360,7 +360,7 @@ export function WhalesPage() {
               <tbody>
                 {candidates.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="empty-box">暂无 V3 候选池数据</td>
+                    <td colSpan={9} className="empty-box">暂无候选池数据</td>
                   </tr>
                 ) : (
                   candidates.map((c) => {
@@ -419,7 +419,7 @@ export function WhalesPage() {
       {radarTab === 'rulesets' && (
         <section className="card">
           <div className="card-header">
-            <h2 className="card-title">锦鲤雷达 V2/V3 筛选规则集治理 (radar.filter_rulesets)</h2>
+            <h2 className="card-title">锦鲤雷达筛选规则集治理 (radar.filter_rulesets)</h2>
             <StatusBadge tone="info">Promotion Gate 防篡改</StatusBadge>
           </div>
           <div className="table-wrap">
@@ -650,9 +650,9 @@ export function WhalesPage() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <span>{k.source}</span>
                           {k.antiCheatStatus === 'passed' ? (
-                            <StatusBadge tone="ok">V2验真</StatusBadge>
+                            <StatusBadge tone="ok">已验真</StatusBadge>
                           ) : (
-                            <StatusBadge tone="muted">未过V2</StatusBadge>
+                            <StatusBadge tone="muted">待验真</StatusBadge>
                           )}
                         </div>
                         <div className="text-muted" style={{ fontSize: 11 }}>

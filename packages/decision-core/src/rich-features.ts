@@ -5,12 +5,12 @@ import {
   type PitAnonymizedIntelBucket,
   type PitAssetClass,
   type PitCandleInterval,
-  type PitCandleV2,
-  type PitFillV2,
-  type PitFundingV2,
+  type RichPitCandle,
+  type RichPitFill,
+  type RichPitFunding,
   type PitMacroIndex,
   type PitPositionSnapshot,
-  type PointInTimeSourceV2,
+  type RichPointInTimeSource,
 } from './clickhouse-pit-source.js';
 import { deriveTierPit, KOI_LOOKBACK_DAYS } from './features.js';
 import { HOUR_MS, MAX_LOOKBACK_FILLS } from './pit-source.js';
@@ -219,7 +219,7 @@ export interface PortfolioV2Features {
   userMaxAllowedMultiplier: number;
 }
 
-export interface DecisionFeaturesV2 {
+export interface SkillDecisionFeatures {
   asOfMs: number;
   signal: {
     /** 仅供硬风控与匿名化扫描器比对，绝不写入 Prompt */
@@ -263,11 +263,11 @@ export interface UserPortfolioContext {
 }
 
 /** 扩展 V2 点时源可选辅助方法（覆盖模式与历史起点） */
-export interface ExtendedPointInTimeSourceV2 extends PointInTimeSourceV2 {
+export interface ExtendedPointInTimeSource extends RichPointInTimeSource {
   intelCoverageModeAt?(asOfMs: number): Promise<MediaCoverageMode> | MediaCoverageMode;
 }
 
-/** 内存版匿名结构化情报条目（供 ArrayPitSourceV2 与未来投毒测试使用，不含任何原文） */
+/** 内存版匿名结构化情报条目（供 RichArrayPitSource 与未来投毒测试使用，不含任何原文） */
 export interface ArrayPitIntelItem {
   itemId: string;
   publishedAtMs: number;
@@ -282,12 +282,12 @@ export interface ArrayPitIntelItem {
   sourceCategory?: 'global_media' | 'zh_flash' | 'exchange_announcement' | 'macro_index';
 }
 
-export interface ArrayPitSourceV2Data {
-  fills?: Record<string, readonly (PitFillV2 | RoundTripFillInput | PitFill)[]>;
-  candles15m?: Record<string, readonly (PitCandleV2 | (PitCandle & { isClosed?: boolean }))[]>;
-  candles1h?: Record<string, readonly (PitCandleV2 | (PitCandle & { isClosed?: boolean }))[]>;
-  candles4h?: Record<string, readonly (PitCandleV2 | (PitCandle & { isClosed?: boolean }))[]>;
-  funding?: Record<string, readonly (PitFundingV2 | { timeMs: number; rate: number; premium?: number })[]>;
+export interface RichArrayPitSourceData {
+  fills?: Record<string, readonly (RichPitFill | RoundTripFillInput | PitFill)[]>;
+  candles15m?: Record<string, readonly (RichPitCandle | (PitCandle & { isClosed?: boolean }))[]>;
+  candles1h?: Record<string, readonly (RichPitCandle | (PitCandle & { isClosed?: boolean }))[]>;
+  candles4h?: Record<string, readonly (RichPitCandle | (PitCandle & { isClosed?: boolean }))[]>;
+  funding?: Record<string, readonly (RichPitFunding | { timeMs: number; rate: number; premium?: number })[]>;
   positionSnapshots?: Record<string, readonly PitPositionSnapshot[]>;
   intelItems?: readonly ArrayPitIntelItem[];
   macroIndices?: Record<string, readonly PitMacroIndex[]>;
@@ -296,7 +296,7 @@ export interface ArrayPitSourceV2Data {
   dataStartMsByWhale?: Record<string, number>;
 }
 
-export interface ArrayPitSourceV2 extends ExtendedPointInTimeSourceV2 {
+export interface RichArrayPitSource extends ExtendedPointInTimeSource {
   readonly kind: 'array_pit_v2';
 }
 
@@ -880,8 +880,8 @@ function buildFearGreedBucket(
   };
 }
 
-function isV2PitSource(source: PointInTimeSource | PointInTimeSourceV2): source is ExtendedPointInTimeSourceV2 {
-  const s = source as Partial<PointInTimeSourceV2>;
+function isV2PitSource(source: PointInTimeSource | RichPointInTimeSource): source is ExtendedPointInTimeSource {
+  const s = source as Partial<RichPointInTimeSource>;
   return (
     typeof s.fundingHistory === 'function' &&
     typeof s.positionSnapshotAt === 'function' &&
@@ -890,8 +890,8 @@ function isV2PitSource(source: PointInTimeSource | PointInTimeSourceV2): source 
   );
 }
 
-function toPitFillV2(fill: PitFillV2 | RoundTripFillInput | PitFill, idx: number): PitFillV2 {
-  const f = fill as Partial<PitFillV2>;
+function toRichPitFill(fill: RichPitFill | RoundTripFillInput | PitFill, idx: number): RichPitFill {
+  const f = fill as Partial<RichPitFill>;
   const coin = normalizeCoinKey(fill.coin);
   const marketType =
     f.marketType === 'hip3_perp' || coin.includes(':') || coin.includes('/') ? 'hip3_perp' : 'perp';
@@ -927,15 +927,15 @@ function toPitFillV2(fill: PitFillV2 | RoundTripFillInput | PitFill, idx: number
  * V2 点时数据源强制零前视包装器（双保险：无论底层是 ClickHouse 还是内存源，均在边界截断未来数据）。
  */
 export function enforcePointInTimeV2(
-  src: PointInTimeSource | ExtendedPointInTimeSourceV2,
-): ExtendedPointInTimeSourceV2 {
+  src: PointInTimeSource | ExtendedPointInTimeSource,
+): ExtendedPointInTimeSource {
   const v2 = isV2PitSource(src) ? src : null;
   return {
     async whaleFills(whale, fromMs, asOfMs) {
       const rows = await src.whaleFills(whale, fromMs, asOfMs);
       return rows
         .filter((f) => f.timeMs >= fromMs && f.timeMs < asOfMs && !isSpotCoinOrFill(f))
-        .map((f, idx) => toPitFillV2(f, idx))
+        .map((f, idx) => toRichPitFill(f, idx))
         .sort((a, b) => a.timeMs - b.timeMs || a.tid.localeCompare(b.tid));
     },
     async closedCandles(coin, interval, count, asOfMs) {
@@ -1027,25 +1027,25 @@ export function enforcePointInTimeV2(
  * 构造 V2 内存点时数据源（供单测、未来投毒测试与快速本地回测使用）：
  * 完整支持 15m/1h/4h 多周期 K 线、7d 资金费率、持仓快照、Immutable First-Seen 匿名情报与宏观指数。
  */
-export function createArrayPitSourceV2(data: ArrayPitSourceV2Data): ArrayPitSourceV2 {
-  const fillsByWhale = new Map<string, PitFillV2[]>();
+export function createRichArrayPitSource(data: RichArrayPitSourceData): RichArrayPitSource {
+  const fillsByWhale = new Map<string, RichPitFill[]>();
   for (const [k, list] of Object.entries(data.fills ?? {})) {
     const normalized = list
       .filter((f) => !isSpotCoinOrFill(f))
-      .map((f, idx) => toPitFillV2(f, idx))
+      .map((f, idx) => toRichPitFill(f, idx))
       .sort((a, b) => a.timeMs - b.timeMs || a.tid.localeCompare(b.tid));
     fillsByWhale.set(k.trim().toLowerCase(), normalized);
   }
 
   const buildCandleMap = (
-    raw: Record<string, readonly (PitCandleV2 | (PitCandle & { isClosed?: boolean }))[]> | undefined,
+    raw: Record<string, readonly (RichPitCandle | (PitCandle & { isClosed?: boolean }))[]> | undefined,
     interval: PitCandleInterval,
-  ): Map<string, PitCandleV2[]> => {
-    const m = new Map<string, PitCandleV2[]>();
+  ): Map<string, RichPitCandle[]> => {
+    const m = new Map<string, RichPitCandle[]>();
     const stepMs = CANDLE_INTERVAL_MS[interval];
     for (const [k, list] of Object.entries(raw ?? {})) {
       const norm = normalizeCoinKey(k);
-      const arr: PitCandleV2[] = list
+      const arr: RichPitCandle[] = list
         .filter((b) => b.closeMs > b.openMs && !('isClosed' in b && b.isClosed === false))
         .map((b) => ({
           openMs: b.openMs,
@@ -1066,13 +1066,13 @@ export function createArrayPitSourceV2(data: ArrayPitSourceV2Data): ArrayPitSour
     return m;
   };
 
-  const candlesByInterval: Record<PitCandleInterval, Map<string, PitCandleV2[]>> = {
+  const candlesByInterval: Record<PitCandleInterval, Map<string, RichPitCandle[]>> = {
     '15m': buildCandleMap(data.candles15m, '15m'),
     '1h': buildCandleMap(data.candles1h, '1h'),
     '4h': buildCandleMap(data.candles4h, '4h'),
   };
 
-  const fundingByCoin = new Map<string, PitFundingV2[]>();
+  const fundingByCoin = new Map<string, RichPitFunding[]>();
   for (const [k, list] of Object.entries(data.funding ?? {})) {
     const norm = normalizeCoinKey(k);
     fundingByCoin.set(
@@ -1156,7 +1156,7 @@ export function createArrayPitSourceV2(data: ArrayPitSourceV2Data): ArrayPitSour
     async fundingAt(coin, asOfMs) {
       const arr = lookupCoinMap(fundingByCoin, coin);
       if (!arr) return null;
-      let latest: PitFundingV2 | null = null;
+      let latest: RichPitFunding | null = null;
       for (const f of arr) {
         if (f.timeMs <= asOfMs && (!latest || f.timeMs > latest.timeMs)) latest = f;
       }
@@ -1310,7 +1310,7 @@ function normalizePortfolioContext(ctx?: UserPortfolioContext): PortfolioV2Featu
     distanceToDailyCircuitBreakerPct = 1;
   }
 
-  // 客观默认值恒为 1.25（严禁随 riskPreference 分叉，确保三档共享同一 promptHash；conservative 恒封顶 1.0x 在 combineDecisionV2 后处理执行）
+  // 客观默认值恒为 1.25（严禁随 riskPreference 分叉，确保三档共享同一 promptHash；conservative 恒封顶 1.0x 在 combineSkillDecision 后处理执行）
   const userMaxAllowedMultiplier = round(
     clamp(ctx?.userMaxAllowedMultiplier ?? 1.25, 0, 1.25),
     4,
@@ -1462,16 +1462,16 @@ function computeIntelV2(params: {
 }
 
 /**
- * 决策机器人 V2 零前视特征矩阵构造器（支持 ClickHousePitSource 与内存 ArrayPitSourceV2）：
+ * 决策机器人 V2 零前视特征矩阵构造器（支持 ClickHousePitSource 与内存 RichArrayPitSource）：
  * - 全程无任何系统时钟调用，严格经 enforcePointInTimeV2 截断；
  * - 构造 5 大正交特征块（koiV2 / behavior / marketV2 / intelV2 / portfolio）；
  * - 任何缺失/陈旧特征保持 null，绝不静默臆测填充。
  */
-export async function buildDecisionFeaturesV2(
-  pitSource: PointInTimeSource | ExtendedPointInTimeSourceV2,
+export async function buildSkillDecisionFeatures(
+  pitSource: PointInTimeSource | ExtendedPointInTimeSource,
   signalInput: DecisionSignalInputV2,
   portfolioCtx?: UserPortfolioContext,
-): Promise<DecisionFeaturesV2> {
+): Promise<SkillDecisionFeatures> {
   const src = enforcePointInTimeV2(pitSource);
   const { asOfMs } = signalInput;
   const fromMs = asOfMs - KOI_LOOKBACK_DAYS * DAY_MS;
@@ -1498,29 +1498,29 @@ export async function buildDecisionFeaturesV2(
   ] = await Promise.all([
     src.whaleFills(signalInput.whale, fromMs, asOfMs).catch((e) => {
       dataErrors.push(`锦鲤历史成交获取失败: ${errMsg(e)}`);
-      return null as PitFillV2[] | null;
+      return null as RichPitFill[] | null;
     }),
     src.closedCandles(coin, '15m', 32, asOfMs).catch((e) => {
       dataErrors.push(`15m K 线获取失败: ${errMsg(e)}`);
-      return [] as PitCandleV2[];
+      return [] as RichPitCandle[];
     }),
     src.closedCandles(coin, '1h', 168, asOfMs).catch((e) => {
       dataErrors.push(`1h K 线获取失败: ${errMsg(e)}`);
-      return [] as PitCandleV2[];
+      return [] as RichPitCandle[];
     }),
     src.closedCandles(coin, '4h', 48, asOfMs).catch((e) => {
       dataErrors.push(`4h K 线获取失败: ${errMsg(e)}`);
-      return [] as PitCandleV2[];
+      return [] as RichPitCandle[];
     }),
     isBtcBenchmark
-      ? Promise.resolve([] as PitCandleV2[])
+      ? Promise.resolve([] as RichPitCandle[])
       : src.closedCandles('BTC', '1h', 25, asOfMs).catch((e) => {
           dataErrors.push(`BTC 基准 1h K 线获取失败: ${errMsg(e)}`);
-          return [] as PitCandleV2[];
+          return [] as RichPitCandle[];
         }),
     src.fundingHistory(coin, asOfMs - 7 * DAY_MS, asOfMs).catch((e) => {
       dataErrors.push(`7d 资金费率历史获取失败: ${errMsg(e)}`);
-      return [] as PitFundingV2[];
+      return [] as RichPitFunding[];
     }),
     src.positionSnapshotAt(signalInput.whale, asOfMs, DEFAULT_POSITION_SNAPSHOT_STALENESS_MS).catch(
       (e) => {

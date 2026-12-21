@@ -2,31 +2,31 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   AnonymizationLeakError,
-  assembleDecisionPromptV2,
+  assembleDecisionPrompt,
   BASE_NEUTRAL_RUBRIC_EN,
-  buildDecisionFeaturesV2,
+  buildSkillDecisionFeatures,
   classifyRegimeBucket1h,
-  combineDecisionV2,
-  createArrayPitSourceV2,
-  DECISION_QUESTIONS_V2,
-  DEFAULT_DECISION_SKILLS_V2,
+  combineSkillDecision,
+  createRichArrayPitSource,
+  SKILL_DECISION_QUESTIONS,
+  DEFAULT_DECISION_SKILLS,
   DEFENSIVE_RED_CARD_SKILL_IDS,
-  evaluateHardVetoV2,
-  evaluateWithModelV2,
+  evaluateSkillHardVeto,
+  evaluateWithSkillModel,
   HOUR_MS,
   matchDecisionSkills,
   MODEL_UNAVAILABLE_PREFIX,
-  parseModelAnswersV2,
+  parseSkillModelAnswers,
   PROMPT_ASSEMBLER_VERSION,
-  QUESTIONS_SCHEMA_VERSION_V2,
+  SKILL_QUESTIONS_SCHEMA_VERSION,
   scanAnonymizationLeaks,
   validateTriggerDsl,
   type ArrayPitIntelItem,
   type DecisionsApi,
-  type DecisionFeaturesV2,
+  type SkillDecisionFeatures,
   type PitCandle,
-  type PitFillV2,
-  type PitFundingV2,
+  type RichPitFill,
+  type RichPitFunding,
   type PitPositionSnapshot,
 } from '../src/index.js';
 
@@ -84,8 +84,8 @@ function makeChopBars(count: number, endCloseMs: number, stepMs: number, midPx: 
   return out;
 }
 
-function makeWinningHistoryFills(baseMs: number, coin = 'SOL'): PitFillV2[] {
-  const fills: PitFillV2[] = [];
+function makeWinningHistoryFills(baseMs: number, coin = 'SOL'): RichPitFill[] {
+  const fills: RichPitFill[] = [];
   for (let i = 0; i < 8; i += 1) {
     const openMs = baseMs - (16 - i * 2) * 12 * HOUR_MS;
     const closeMs = openMs + 5 * HOUR_MS;
@@ -142,7 +142,7 @@ function makeWinningHistoryFills(baseMs: number, coin = 'SOL'): PitFillV2[] {
   return fills;
 }
 
-function makeFundingSeries(endMs: number, count: number, baseRate: number, lastRate = baseRate): PitFundingV2[] {
+function makeFundingSeries(endMs: number, count: number, baseRate: number, lastRate = baseRate): RichPitFunding[] {
   return Array.from({ length: count }, (_, i) => ({
     timeMs: endMs - (count - 1 - i) * HOUR_MS,
     rate: i === count - 1 ? lastRate : baseRate + ((i % 5) - 2) * 0.00001,
@@ -192,7 +192,7 @@ function makeV2Answers(overrides: {
   return all;
 }
 
-describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
+describe('SkillDecisionFeatures 5 大零前视特征块构造', () => {
   it('完整构造 koiV2 / behavior / marketV2 / intelV2 / portfolio，含 Unified Account 零双算与 15m 缺失优雅降级', async () => {
     const bars1h = makeTrendBars(168, BASE_HOUR, HOUR_MS, 100, 0.004);
     const bars4h = makeTrendBars(48, BASE_4H, HOUR4_MS, 80, 0.014);
@@ -221,7 +221,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
       positionsJson: '[]',
     };
 
-    const src = createArrayPitSourceV2({
+    const src = createRichArrayPitSource({
       fills: { [WHALE]: makeWinningHistoryFills(T0, 'SOL') },
       candles15m: { SOL: bars15mPullback },
       candles1h: { SOL: bars1h, BTC: btcBars1h },
@@ -267,7 +267,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
       },
     });
 
-    const f = await buildDecisionFeaturesV2(
+    const f = await buildSkillDecisionFeatures(
       src,
       {
         whale: WHALE,
@@ -317,12 +317,12 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(f.portfolio.distanceToDailyCircuitBreakerPct, 0.8);
 
     // 缺失 15m K 线时优雅降级为 1h + 4h 双周期判定（输出 strong_aligned，不触发 pullback_in_htf_trend）
-    const srcNo15m = createArrayPitSourceV2({
+    const srcNo15m = createRichArrayPitSource({
       fills: { [WHALE]: makeWinningHistoryFills(T0, 'SOL') },
       candles1h: { SOL: bars1h, BTC: btcBars1h },
       candles4h: { SOL: bars4h },
     });
-    const fNo15m = await buildDecisionFeaturesV2(srcNo15m, {
+    const fNo15m = await buildSkillDecisionFeatures(srcNo15m, {
       whale: WHALE,
       coin: 'SOL',
       side: 'buy',
@@ -339,10 +339,10 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
       ...unifiedSnap,
       accountAbstraction: 'disabled',
     };
-    const srcNormal = createArrayPitSourceV2({
+    const srcNormal = createRichArrayPitSource({
       positionSnapshots: { [WHALE]: [normalSnap] },
     });
-    const fNormal = await buildDecisionFeaturesV2(srcNormal, {
+    const fNormal = await buildSkillDecisionFeatures(srcNormal, {
       whale: WHALE,
       coin: 'BTC',
       side: 'buy',
@@ -357,7 +357,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
 
   it('behavior 7 枚举 intentType 完备互斥 + 同 oid/twapId/5s 去碎单不误递增 pyramidAddCount', async () => {
     const bars1h = makeTrendBars(40, BASE_HOUR, HOUR_MS, 100, 0.002);
-    const makeActiveFill = (timeMs: number, px: number, sz: number, startPosition: number, oid: string, twapId: string | null = null): PitFillV2 => ({
+    const makeActiveFill = (timeMs: number, px: number, sz: number, startPosition: number, oid: string, twapId: string | null = null): RichPitFill => ({
       timeMs,
       tid: `tid-${timeMs}`,
       oid,
@@ -380,11 +380,11 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     });
 
     // 1. 同 oid 续成交首开：不递增 pyramidAddCount（保持 0）
-    const srcSameOid = createArrayPitSourceV2({
+    const srcSameOid = createRichArrayPitSource({
       fills: { [WHALE]: [makeActiveFill(T0 - 10_000, 100, 10, 0, 'oid-1')] },
       candles1h: { ARB: bars1h },
     });
-    const fSameOid = await buildDecisionFeaturesV2(srcSameOid, {
+    const fSameOid = await buildSkillDecisionFeatures(srcSameOid, {
       whale: WHALE,
       coin: 'ARB',
       side: 'buy',
@@ -399,7 +399,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(fSameOid.behavior.intentType, 'winning_pyramid_add');
 
     // 2. 浮亏 <= -1.5% 独立加仓 -> losing_martingale_add & pyramidAddCount = 1
-    const fMartingale = await buildDecisionFeaturesV2(srcSameOid, {
+    const fMartingale = await buildSkillDecisionFeatures(srcSameOid, {
       whale: WHALE,
       coin: 'ARB',
       side: 'buy',
@@ -415,7 +415,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(fMartingale.behavior.positionScaleRatio, 2.5);
 
     // 3. 建仓期 <= 2h 平价分批补齐 -> breakeven_scale_add
-    const fBreakeven = await buildDecisionFeaturesV2(srcSameOid, {
+    const fBreakeven = await buildSkillDecisionFeatures(srcSameOid, {
       whale: WHALE,
       coin: 'ARB',
       side: 'buy',
@@ -429,11 +429,11 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(fBreakeven.behavior.intentType, 'breakeven_scale_add');
 
     // 4. 长期横盘 > 2h 平价加仓 -> flat_reentry_add
-    const srcOldOpen = createArrayPitSourceV2({
+    const srcOldOpen = createRichArrayPitSource({
       fills: { [WHALE]: [makeActiveFill(T0 - 3 * HOUR_MS, 100, 10, 0, 'oid-old')] },
       candles1h: { ARB: bars1h },
     });
-    const fFlat = await buildDecisionFeaturesV2(srcOldOpen, {
+    const fFlat = await buildSkillDecisionFeatures(srcOldOpen, {
       whale: WHALE,
       coin: 'ARB',
       side: 'buy',
@@ -447,8 +447,8 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(fFlat.behavior.intentType, 'flat_reentry_add');
 
     // 5. 未知存量仓位加仓 -> add_unknown_basis
-    const srcEmpty = createArrayPitSourceV2({ candles1h: { ARB: bars1h } });
-    const fUnknown = await buildDecisionFeaturesV2(srcEmpty, {
+    const srcEmpty = createRichArrayPitSource({ candles1h: { ARB: bars1h } });
+    const fUnknown = await buildSkillDecisionFeatures(srcEmpty, {
       whale: WHALE,
       coin: 'ARB',
       side: 'buy',
@@ -463,7 +463,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(fUnknown.behavior.unrealizedPnlAtSignalPct, null);
 
     // 6. 反手 -> flip_entry
-    const fFlip = await buildDecisionFeaturesV2(srcSameOid, {
+    const fFlip = await buildSkillDecisionFeatures(srcSameOid, {
       whale: WHALE,
       coin: 'ARB',
       side: 'sell',
@@ -488,10 +488,10 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(classifyRegimeBucket1h(shockBars, T0), 'high_vol');
 
     // 低费率极高分位（|rate|=0.00009 < 0.0002）绝不误报 crowded_with_signal
-    const srcLowRate = createArrayPitSourceV2({
+    const srcLowRate = createRichArrayPitSource({
       funding: { SOL: makeFundingSeries(BASE_HOUR, 168, 0.00001, 0.00009) },
     });
-    const fLow = await buildDecisionFeaturesV2(srcLowRate, {
+    const fLow = await buildSkillDecisionFeatures(srcLowRate, {
       whale: WHALE,
       coin: 'SOL',
       side: 'buy',
@@ -503,10 +503,10 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     assert.equal(fLow.marketV2.funding?.crowdingSide, 'neutral');
 
     // 高费率同向极值（rate=0.00035 >= 0.0002 且 P>=90）-> crowded_with_signal；反方向空单 -> crowded_against_signal
-    const srcHighRate = createArrayPitSourceV2({
+    const srcHighRate = createRichArrayPitSource({
       funding: { SOL: makeFundingSeries(BASE_HOUR, 168, 0.00005, 0.00035) },
     });
-    const fHighBuy = await buildDecisionFeaturesV2(srcHighRate, {
+    const fHighBuy = await buildSkillDecisionFeatures(srcHighRate, {
       whale: WHALE,
       coin: 'SOL',
       side: 'buy',
@@ -517,7 +517,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
     });
     assert.equal(fHighBuy.marketV2.funding?.crowdingSide, 'crowded_with_signal');
 
-    const fHighSell = await buildDecisionFeaturesV2(srcHighRate, {
+    const fHighSell = await buildSkillDecisionFeatures(srcHighRate, {
       whale: WHALE,
       coin: 'SOL',
       side: 'sell',
@@ -531,7 +531,7 @@ describe('DecisionFeaturesV2 5 大零前视特征块构造', () => {
 });
 
 describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Ticker 静态安检门', () => {
-  function makeCleanFeaturesBase(): DecisionFeaturesV2 {
+  function makeCleanFeaturesBase(): SkillDecisionFeatures {
     return {
       asOfMs: T0,
       signal: {
@@ -696,8 +696,8 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
   }
 
   it('8 套种子 Skill DSL 全部合法、互斥矩阵精确生效、上限封顶 3 个且无命中时挂基准准则', () => {
-    assert.equal(DEFAULT_DECISION_SKILLS_V2.length, 8);
-    for (const s of DEFAULT_DECISION_SKILLS_V2) {
+    assert.equal(DEFAULT_DECISION_SKILLS.length, 8);
+    for (const s of DEFAULT_DECISION_SKILLS) {
       assert.deepEqual(validateTriggerDsl(s.triggerDsl), [], `${s.skillId} DSL 必须 0 错误`);
     }
 
@@ -705,7 +705,7 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
     const clean = makeCleanFeaturesBase();
     const res1 = matchDecisionSkills(clean);
     assert.deepEqual(res1.matchedSkillIds, ['trend-resonance', 'high-conviction-sizing']);
-    assert.deepEqual(res1.skillVersions, ['v2.0.0', 'v2.0.0']);
+    assert.deepEqual(res1.skillVersions, ['0.0.2-baseline', '0.0.2-baseline']);
 
     // 2. 反向逼空燃料允许与 trend-resonance + high-conviction-sizing 合法共存（3 槽满配）
     const squeezeFuel = makeCleanFeaturesBase();
@@ -760,12 +760,12 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
     neutral.behavior.chaseExtensionAtr1h = -0.5;
     const res5 = matchDecisionSkills(neutral);
     assert.deepEqual(res5.matchedSkillIds, []);
-    const assembledNeutral = assembleDecisionPromptV2(neutral, res5);
+    const assembledNeutral = assembleDecisionPrompt(neutral, res5);
     assert.ok(assembledNeutral.input.includes(BASE_NEUTRAL_RUBRIC_EN));
   });
 
   it('Prompt Assembler 三档共享同一 promptHash（不含 RiskPreference）且通过全量动态 Ticker 匿名化安检门', async () => {
-    const src = createArrayPitSourceV2({
+    const src = createRichArrayPitSource({
       fills: { [WHALE]: makeWinningHistoryFills(T0, 'SOL') },
       candles15m: { SOL: makeTrendBars(32, BASE_15M, MIN15_MS, 180, -0.001) },
       candles1h: {
@@ -787,21 +787,21 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
       asOfMs: T0,
     };
 
-    const fCons = await buildDecisionFeaturesV2(src, signal, { riskPreference: 'conservative' });
-    const fBal = await buildDecisionFeaturesV2(src, signal, { riskPreference: 'balanced' });
-    const fAgg = await buildDecisionFeaturesV2(src, signal, { riskPreference: 'aggressive' });
+    const fCons = await buildSkillDecisionFeatures(src, signal, { riskPreference: 'conservative' });
+    const fBal = await buildSkillDecisionFeatures(src, signal, { riskPreference: 'balanced' });
+    const fAgg = await buildSkillDecisionFeatures(src, signal, { riskPreference: 'aggressive' });
 
     const dynamicTickers = [
       'BTC', 'ETH', 'SOL', 'HYPE', 'ARB', 'kPEPE', 'xyz:NVDA', 'xyz:COST', 'xyz:NOW',
       'xyz:GOLD', 'para:OTHERS', 'STABLE', 'PROVE', 'USUAL', 'ZEREBRO', 'FARTCOIN',
     ];
 
-    const pCons = assembleDecisionPromptV2(fCons, matchDecisionSkills(fCons), { dynamicTickers });
-    const pBal = assembleDecisionPromptV2(fBal, matchDecisionSkills(fBal), { dynamicTickers });
-    const pAgg = assembleDecisionPromptV2(fAgg, matchDecisionSkills(fAgg), { dynamicTickers });
+    const pCons = assembleDecisionPrompt(fCons, matchDecisionSkills(fCons), { dynamicTickers });
+    const pBal = assembleDecisionPrompt(fBal, matchDecisionSkills(fBal), { dynamicTickers });
+    const pAgg = assembleDecisionPrompt(fAgg, matchDecisionSkills(fAgg), { dynamicTickers });
 
     assert.equal(pCons.assemblerVersion, PROMPT_ASSEMBLER_VERSION);
-    assert.equal(pCons.questionsSchemaVersion, QUESTIONS_SCHEMA_VERSION_V2);
+    assert.equal(pCons.questionsSchemaVersion, SKILL_QUESTIONS_SCHEMA_VERSION);
     assert.equal(pCons.input, pBal.input, 'conservative 与 balanced 必须共享完全相同的匿名化 input');
     assert.equal(pBal.input, pAgg.input, 'balanced 与 aggressive 必须共享完全相同的匿名化 input');
     assert.equal(pCons.promptHash, pBal.promptHash);
@@ -819,19 +819,19 @@ describe('8 套正交 Skill 模板库、互斥消解与 Prompt Assembler 371-Tic
 
     // 注入泄露词的恶意自定义 Skill 必须被内置 assertPromptAnonymized 阻断
     const leakySkill = {
-      ...DEFAULT_DECISION_SKILLS_V2[0]!,
+      ...DEFAULT_DECISION_SKILLS[0]!,
       skillId: 'leaky-test',
       promptBlockEn: '[SKILL: leaky] Buy SOL around $195.42 on 2026-03-20 reported by CoinDesk.',
     };
     assert.throws(
-      () => assembleDecisionPromptV2(fBal, [leakySkill], { dynamicTickers }),
+      () => assembleDecisionPrompt(fBal, [leakySkill], { dynamicTickers }),
       AnonymizationLeakError,
     );
   });
 });
 
-describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重安全护栏', () => {
-  const baseFeatures = (): DecisionFeaturesV2 => ({
+describe('SKILL_DECISION_QUESTIONS 5 题评估、概率期望融合与 1.25x 四重安全护栏', () => {
+  const baseFeatures = (): SkillDecisionFeatures => ({
     asOfMs: T0,
     signal: {
       coin: 'SOL',
@@ -981,8 +981,8 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     dataErrors: [],
   });
 
-  it('DECISION_QUESTIONS_V2 含 5 道正交题，evaluateWithModelV2 完整保存概率分布与 rawResponse，不可用一律 skip', async () => {
-    assert.deepEqual(Object.keys(DECISION_QUESTIONS_V2), [
+  it('SKILL_DECISION_QUESTIONS 含 5 道正交题，evaluateWithSkillModel 完整保存概率分布与 rawResponse，不可用一律 skip', async () => {
+    assert.deepEqual(Object.keys(SKILL_DECISION_QUESTIONS), [
       'follow_edge',
       'trap_risk',
       'expected_rr_bucket',
@@ -991,7 +991,7 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     ]);
 
     const f = baseFeatures();
-    const assembled = assembleDecisionPromptV2(f, matchDecisionSkills(f));
+    const assembled = assembleDecisionPrompt(f, matchDecisionSkills(f));
 
     const okApi: DecisionsApi = {
       create: async () =>
@@ -1000,7 +1000,7 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
           answers: makeV2Answers(),
         }) as never,
     };
-    const v = await evaluateWithModelV2(okApi, assembled);
+    const v = await evaluateWithSkillModel(okApi, assembled);
     assert.equal(v.status, 'ok');
     assert.equal(v.followEdgeProb, 0.85);
     assert.equal(v.trapRiskProb, 0.1);
@@ -1013,10 +1013,10 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     assert.ok(v.rawAnswersJson.includes('"follow_edge"'));
 
     // 无 API key / SDK 报错脱敏 / 缺失问题 parse_error / hang_guard 全部保守 skip (0x)
-    const noKey = await evaluateWithModelV2(null, assembled);
+    const noKey = await evaluateWithSkillModel(null, assembled);
     assert.equal(noKey.status, 'no_api_key');
     assert.equal(
-      combineDecisionV2({ hardVeto: false, vetoReasons: [] }, noKey, f, { riskPreference: 'aggressive' }).action,
+      combineSkillDecision({ hardVeto: false, vetoReasons: [] }, noKey, f, { riskPreference: 'aggressive' }).action,
       'skip',
     );
 
@@ -1025,7 +1025,7 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
         throw new Error('503 key=AIzaSyTOPSECRETSECRETSECRETSECRET');
       },
     };
-    const errV = await evaluateWithModelV2(errApi, assembled);
+    const errV = await evaluateWithSkillModel(errApi, assembled);
     assert.equal(errV.status, 'error');
     assert.ok(errV.errorMessage?.startsWith(MODEL_UNAVAILABLE_PREFIX));
     assert.ok(!errV.errorMessage?.includes('AIzaSyTOPSECRET'));
@@ -1033,17 +1033,17 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     const missingApi: DecisionsApi = {
       create: async () => ({ answers: makeV2Answers({ omit: ['trap_risk'] }) }) as never,
     };
-    const parseErr = await evaluateWithModelV2(missingApi, assembled);
+    const parseErr = await evaluateWithSkillModel(missingApi, assembled);
     assert.equal(parseErr.status, 'parse_error');
 
     const hangApi: DecisionsApi = { create: () => new Promise(() => {}) };
-    const hangV = await evaluateWithModelV2(hangApi, assembled, { hangGuardMs: 30 });
+    const hangV = await evaluateWithSkillModel(hangApi, assembled, { hangGuardMs: 30 });
     assert.equal(hangV.status, 'hang_guard');
   });
 
-  it('combineDecisionV2 1.25x 四重安全护栏 + 组合硬封顶 + 绝不引入 boost action 枚举', async () => {
+  it('combineSkillDecision 1.25x 四重安全护栏 + 组合硬封顶 + 绝不引入 boost action 枚举', async () => {
     const f = baseFeatures();
-    const assembled = assembleDecisionPromptV2(f, matchDecisionSkills(f));
+    const assembled = assembleDecisionPrompt(f, matchDecisionSkills(f));
     const strongApi: DecisionsApi = {
       create: async () =>
         ({
@@ -1057,19 +1057,19 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
           }),
         }) as never,
     };
-    const strongVerdict = await evaluateWithModelV2(strongApi, assembled);
-    const passRule = evaluateHardVetoV2(f, { riskPreference: 'balanced' });
+    const strongVerdict = await evaluateWithSkillModel(strongApi, assembled);
+    const passRule = evaluateSkillHardVeto(f, { riskPreference: 'balanced' });
     assert.equal(passRule.hardVeto, false);
 
     // 1. 全通过 -> action='follow', sizeMultiplier=1.25, isBoosted=true, basis='model_conviction_boost'
-    const boosted = combineDecisionV2(passRule, strongVerdict, f, { riskPreference: 'balanced' });
+    const boosted = combineSkillDecision(passRule, strongVerdict, f, { riskPreference: 'balanced' });
     assert.equal(boosted.action, 'follow');
     assert.equal(boosted.sizeMultiplier, 1.25);
     assert.equal(boosted.isBoosted, true);
     assert.equal(boosted.basis, 'model_conviction_boost');
 
     // 2. 护栏 1：conservative 恒封顶 1.0x
-    const cons = combineDecisionV2(passRule, strongVerdict, f, { riskPreference: 'conservative' });
+    const cons = combineSkillDecision(passRule, strongVerdict, f, { riskPreference: 'conservative' });
     assert.equal(cons.action, 'follow');
     assert.equal(cons.sizeMultiplier, 1.0);
     assert.equal(cons.isBoosted, false);
@@ -1078,7 +1078,7 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     // 3. 护栏 1b：用户上限为 1.0x -> 绝不突破用户上限
     const fCap1 = baseFeatures();
     fCap1.portfolio.userMaxAllowedMultiplier = 1.0;
-    const cappedUser = combineDecisionV2(passRule, strongVerdict, fCap1, { riskPreference: 'aggressive' });
+    const cappedUser = combineSkillDecision(passRule, strongVerdict, fCap1, { riskPreference: 'aggressive' });
     assert.equal(cappedUser.sizeMultiplier, 1.0);
     assert.equal(cappedUser.isBoosted, false);
 
@@ -1086,26 +1086,26 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     const fMartingale = baseFeatures();
     fMartingale.behavior.intentType = 'losing_martingale_add';
     assert.equal(
-      combineDecisionV2(passRule, strongVerdict, fMartingale, { riskPreference: 'balanced' }).sizeMultiplier,
+      combineSkillDecision(passRule, strongVerdict, fMartingale, { riskPreference: 'balanced' }).sizeMultiplier,
       1.0,
     );
 
     const fShock = baseFeatures();
     fShock.intelV2.macroRiskLevel6h = 3;
     assert.equal(
-      combineDecisionV2(passRule, strongVerdict, fShock, { riskPreference: 'balanced' }).sizeMultiplier,
+      combineSkillDecision(passRule, strongVerdict, fShock, { riskPreference: 'balanced' }).sizeMultiplier,
       1.0,
     );
 
     const fHip3 = baseFeatures();
     fHip3.signal.assetClass = 'HIP-3';
     assert.equal(
-      combineDecisionV2(passRule, strongVerdict, fHip3, { riskPreference: 'balanced' }).sizeMultiplier,
+      combineSkillDecision(passRule, strongVerdict, fHip3, { riskPreference: 'balanced' }).sizeMultiplier,
       1.0,
     );
 
     // 5. 护栏 3：三维度高阈值未达标（如 trap = 0.22 > 0.18）降回 1.0x
-    const borderlineVerdict = await evaluateWithModelV2(
+    const borderlineVerdict = await evaluateWithSkillModel(
       {
         create: async () =>
           ({
@@ -1120,26 +1120,26 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
       },
       assembled,
     );
-    const noBoost = combineDecisionV2(passRule, borderlineVerdict, f, { riskPreference: 'balanced' });
+    const noBoost = combineSkillDecision(passRule, borderlineVerdict, f, { riskPreference: 'balanced' });
     assert.equal(noBoost.sizeMultiplier, 1.0);
     assert.equal(noBoost.isBoosted, false);
 
     // 6. Step 4 组合级硬封顶：同方向敞口 >= 50% -> 封顶 0.5x；同标的 >= 25% -> 封顶 0.25x；熔断归零 -> 0x skip
     const fSameDir50 = baseFeatures();
     fSameDir50.portfolio.sameDirectionExposurePct = 0.52;
-    const cap50 = combineDecisionV2(passRule, strongVerdict, fSameDir50, { riskPreference: 'balanced' });
+    const cap50 = combineSkillDecision(passRule, strongVerdict, fSameDir50, { riskPreference: 'balanced' });
     assert.equal(cap50.action, 'reduce');
     assert.equal(cap50.sizeMultiplier, 0.5);
 
     const fSameAsset25 = baseFeatures();
     fSameAsset25.portfolio.sameAssetExistingExposurePct = 0.26;
-    const cap25 = combineDecisionV2(passRule, strongVerdict, fSameAsset25, { riskPreference: 'balanced' });
+    const cap25 = combineSkillDecision(passRule, strongVerdict, fSameAsset25, { riskPreference: 'balanced' });
     assert.equal(cap25.action, 'reduce');
     assert.equal(cap25.sizeMultiplier, 0.25);
 
     const fBreaker0 = baseFeatures();
     fBreaker0.portfolio.distanceToDailyCircuitBreakerPct = 0;
-    const cap0 = combineDecisionV2(passRule, strongVerdict, fBreaker0, { riskPreference: 'balanced' });
+    const cap0 = combineSkillDecision(passRule, strongVerdict, fBreaker0, { riskPreference: 'balanced' });
     assert.equal(cap0.action, 'skip');
     assert.equal(cap0.sizeMultiplier, 0);
 
@@ -1148,7 +1148,7 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     assert.equal(DEFENSIVE_RED_CARD_SKILL_IDS.has('funding-crowded-squeeze'), true);
     const fCrowdedSkill = baseFeatures();
     assert.equal(fCrowdedSkill.marketV2.funding?.crowdingSide, 'neutral');
-    const blockedByCrowdingRedCard = combineDecisionV2(
+    const blockedByCrowdingRedCard = combineSkillDecision(
       passRule,
       strongVerdict,
       fCrowdedSkill,
@@ -1166,9 +1166,9 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     );
   });
 
-  it('parseModelAnswersV2 严格拒绝 null / 空串 / boolean 隐式转 0，全部转为 parse_error 并保守 skip', async () => {
+  it('parseSkillModelAnswers 严格拒绝 null / 空串 / boolean 隐式转 0，全部转为 parse_error 并保守 skip', async () => {
     const f = baseFeatures();
-    const assembled = assembleDecisionPromptV2(f, matchDecisionSkills(f));
+    const assembled = assembleDecisionPrompt(f, matchDecisionSkills(f));
     const passRule = { hardVeto: false, vetoReasons: [] };
 
     // trap_risk.noul = null / "" / false 绝不能被 Number() 隐式转成 0（零陷阱）
@@ -1177,14 +1177,14 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
         ...makeV2Answers(),
         trap_risk: { type: 'noul', noul: badVal },
       };
-      assert.throws(() => parseModelAnswersV2(badTrapAnswers), /trap_risk/);
+      assert.throws(() => parseSkillModelAnswers(badTrapAnswers), /trap_risk/);
 
-      const v = await evaluateWithModelV2(
+      const v = await evaluateWithSkillModel(
         { create: async () => ({ answers: badTrapAnswers }) as never },
         assembled,
       );
       assert.equal(v.status, 'parse_error');
-      assert.equal(combineDecisionV2(passRule, v, f, { riskPreference: 'aggressive' }).action, 'skip');
+      assert.equal(combineSkillDecision(passRule, v, f, { riskPreference: 'aggressive' }).action, 'skip');
     }
 
     // risk_severity.score = null / "" / false 绝不能被 Number() 隐式转成 0+1=1（L1 最低风险）
@@ -1193,13 +1193,13 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
         ...makeV2Answers(),
         risk_severity: { type: 'score', score: badVal },
       };
-      assert.throws(() => parseModelAnswersV2(badRiskAnswers), /risk_severity/);
+      assert.throws(() => parseSkillModelAnswers(badRiskAnswers), /risk_severity/);
     }
 
     // follow_edge.noul 与 expected_rr_bucket.score 同样拒绝隐式转 0
     assert.throws(
       () =>
-        parseModelAnswersV2({
+        parseSkillModelAnswers({
           ...makeV2Answers(),
           follow_edge: { type: 'noul', noul: null },
         }),
@@ -1207,7 +1207,7 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
     );
     assert.throws(
       () =>
-        parseModelAnswersV2({
+        parseSkillModelAnswers({
           ...makeV2Answers(),
           expected_rr_bucket: { type: 'score', score: '' },
         }),
@@ -1233,10 +1233,10 @@ describe('DECISION_QUESTIONS_V2 5 题评估、概率期望融合与 1.25x 四重
         },
       },
     };
-    assert.throws(() => parseModelAnswersV2(dirtyProbAnswers), /position_tier/);
+    assert.throws(() => parseSkillModelAnswers(dirtyProbAnswers), /position_tier/);
 
     // 合法的数值 0 与非空数值串照常精确解析
-    const validZeroAndStrings = parseModelAnswersV2({
+    const validZeroAndStrings = parseSkillModelAnswers({
       follow_edge: { type: 'noul', noul: '0.85' },
       trap_risk: { type: 'noul', noul: 0 },
       expected_rr_bucket: { type: 'score', score: '0' },

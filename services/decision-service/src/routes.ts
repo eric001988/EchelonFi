@@ -14,33 +14,33 @@ import {
   type ShadowModelResult,
 } from '@echelonfi/contracts';
 import {
-  ARENA_FUSION_MAX_MATCHED_SKILLS,
-  ARENA_FUSION_V31_VERSION,
-  ARENA_FUSION_VERSION,
-  assembleDecisionPromptV2,
-  assembleDecisionPromptV3Fusion,
+  REFINED_MAX_MATCHED_SKILLS,
+  REFINED_SKILL_VERSION,
+  REFINED_BASE_SKILL_VERSION,
+  assembleDecisionPrompt,
+  assembleRefinedDecisionPrompt,
   buildDecisionFeatures,
-  buildDecisionFeaturesV2,
+  buildSkillDecisionFeatures,
   combineDecision,
-  combineDecisionV2,
+  combineSkillDecision,
   createHlHttpPitSource,
-  DECISION_QUESTIONS_V31_FUSION,
-  DECISION_QUESTIONS_V3_FUSION,
-  DEFAULT_DECISION_SKILLS_V2,
-  evaluateHardVetoV2,
+  REFINED_DECISION_QUESTIONS,
+  REFINED_BASE_DECISION_QUESTIONS,
+  DEFAULT_DECISION_SKILLS,
+  evaluateSkillHardVeto,
   evaluateRules,
-  isArenaFusionSkillSet,
-  isArenaFusionVersion,
+  isRefinedSkillSet,
+  isRefinedSkillVersion,
   isModelUsable,
-  isModelUsableV2,
+  isSkillModelUsable,
   matchDecisionSkills,
   MODEL_NAME,
   MODEL_UNAVAILABLE_PREFIX,
   PROB_THRESHOLD,
-  type ExtendedPointInTimeSourceV2,
-  type ModelVerdictV2,
+  type ExtendedPointInTimeSource,
+  type SkillModelVerdict,
   type PointInTimeSource,
-  type UserLimitsV2,
+  type SkillUserLimits,
 } from '@echelonfi/decision-core';
 import { AppError, parseWithSchema } from '@echelonfi/service-kit';
 import type { DecisionConfig } from './config.js';
@@ -57,11 +57,11 @@ export interface RegisterDecisionRoutesParams {
   app: FastifyInstance;
   config: DecisionConfig;
   repo: Pick<DecisionRepository, 'insertDecision' | 'listDecisions'>;
-  geminiClient: Pick<GeminiShadowClient, 'evaluate'> & Partial<Pick<GeminiShadowClient, 'evaluateV2'>>;
+  geminiClient: Pick<GeminiShadowClient, 'evaluate'> & Partial<Pick<GeminiShadowClient, 'evaluateWithSkills'>>;
   /** V1 兼容：可选注入时点数据源工厂（单测注入内存数组源） */
   pitSourceFactory?: (network: NetworkMode) => PointInTimeSource;
-  /** V2 点时数据源工厂（生产为 ClickHousePitSource + 实时热窗，单测可注入 ArrayPitSourceV2） */
-  pitSourceV2Factory?: (network: NetworkMode) => PointInTimeSource | ExtendedPointInTimeSourceV2;
+  /** V2 点时数据源工厂（生产为 ClickHousePitSource + 实时热窗，单测可注入 RichArrayPitSource） */
+  richPitSourceFactory?: (network: NetworkMode) => PointInTimeSource | ExtendedPointInTimeSource;
   /** PG decision.prompt_skills 仓库（未传则回退内存默认 8 套 Skill） */
   skillsStore?: PromptSkillsStore;
   /** CH echelonfi.model_decisions 完整对话仓库（未传则不写真实 CH，防止单测污染） */
@@ -69,7 +69,7 @@ export interface RegisterDecisionRoutesParams {
   /** 动态 371+ 币种列表提供器（供匿名化静态安检门扫描） */
   dynamicTickersProvider?: () => readonly string[];
   /** 可选：让旧入口 POST /v1/evaluate 也走 V2 引擎（生产默认 true，未传时保持 V1 向后兼容） */
-  enableV2OnLegacyEvaluate?: boolean;
+  enableSkillEngineOnDefaultEvaluate?: boolean;
   /** 可选注入时钟（便于单测确定性验证） */
   nowFn?: () => number;
   /** 可选注入 intel 快照 fetch（便于单测验证） */
@@ -81,14 +81,14 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
   const { app, config, repo, geminiClient, skillsStore, conversationStore } = params;
   const pitSourceFactory =
     params.pitSourceFactory ?? ((network: NetworkMode) => createHlHttpPitSource({ network }));
-  const pitSourceV2Factory = params.pitSourceV2Factory ?? pitSourceFactory;
+  const richPitSourceFactory = params.richPitSourceFactory ?? pitSourceFactory;
   const nowFn = params.nowFn ?? Date.now;
-  const useV2OnLegacy = Boolean(params.enableV2OnLegacyEvaluate && geminiClient.evaluateV2);
+  const useV2OnLegacy = Boolean(params.enableSkillEngineOnDefaultEvaluate && geminiClient.evaluateWithSkills);
 
   /**
    * V1 向后兼容评估处理器（保障既有 decision-service 9/9 单测 100% 零回归）
    */
-  const handleEvaluateV1 = async (body: EvaluateRequest, startNs: bigint): Promise<EvaluateResponse> => {
+  const handleBasicEvaluate = async (body: EvaluateRequest, startNs: bigint): Promise<EvaluateResponse> => {
     const nowMs = nowFn();
 
     if (body.asOfMs !== undefined && body.asOfMs > nowMs + MAX_FUTURE_CLOCK_SKEW_MS) {
@@ -231,12 +231,12 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
   /**
    * V2 决策评估处理器：
    * 1. 严格拒绝未来 asOfMs；
-   * 2. 通过 ClickHousePitSource（或注入的 V2 源）零前视构造 DecisionFeaturesV2；
-   * 3. 从 PG decision.prompt_skills 加载活跃 Skill 并执行 matchDecisionSkills + assembleDecisionPromptV2（内置 371-Ticker 静态安检门）；
-   * 4. 执行硬风控否决 + 无延迟预算 evaluateWithModelV2（仅 60s 防挂死）+ combineDecisionV2（含 1.25x 四重护栏）；
+   * 2. 通过 ClickHousePitSource（或注入的 V2 源）零前视构造 SkillDecisionFeatures；
+   * 3. 从 PG decision.prompt_skills 加载活跃 Skill 并执行 matchDecisionSkills + assembleDecisionPrompt（内置 371-Ticker 静态安检门）；
+   * 4. 执行硬风控否决 + 无延迟预算 evaluateWithSkillModel（仅 60s 防挂死）+ combineSkillDecision（含 1.25x 四重护栏）；
    * 5. 无论成功/跳过/报错，同步落盘 PG decision.decisions 与 CH echelonfi.model_decisions（全部 37 列）。
    */
-  const handleEvaluateV2 = async (body: EvaluateRequest, startNs: bigint): Promise<EvaluateResponse> => {
+  const handleSkillEvaluate = async (body: EvaluateRequest, startNs: bigint): Promise<EvaluateResponse> => {
     const nowMs = nowFn();
 
     if (body.asOfMs !== undefined && body.asOfMs > nowMs + MAX_FUTURE_CLOCK_SKEW_MS) {
@@ -250,9 +250,9 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
     const signalTimeMs = body.signalTimeMs ?? null;
     const decisionUuid = randomUUID();
 
-    const pitSource = pitSourceV2Factory(body.network);
-    const [featuresV2, snapshotResult, activeSkills] = await Promise.all([
-      buildDecisionFeaturesV2(
+    const pitSource = richPitSourceFactory(body.network);
+    const [richFeatures, snapshotResult, activeSkills] = await Promise.all([
+      buildSkillDecisionFeatures(
         pitSource,
         {
           whale: body.whaleAddress,
@@ -300,47 +300,47 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
               { err: err instanceof Error ? err.message : String(err) },
               '读取 PG 活跃 Skill 失败，回退内置默认 8 套 Skill',
             );
-            return [...DEFAULT_DECISION_SKILLS_V2];
+            return [...DEFAULT_DECISION_SKILLS];
           })
-        : Promise.resolve([...DEFAULT_DECISION_SKILLS_V2]),
+        : Promise.resolve([...DEFAULT_DECISION_SKILLS]),
     ]);
 
     const effectiveSkills =
-      activeSkills.length > 0 ? activeSkills : [...DEFAULT_DECISION_SKILLS_V2];
-    const useArenaFusion = isArenaFusionSkillSet(effectiveSkills);
+      activeSkills.length > 0 ? activeSkills : [...DEFAULT_DECISION_SKILLS];
+    const useArenaFusion = isRefinedSkillSet(effectiveSkills);
     const fusionVersion =
-      effectiveSkills[0]?.version && isArenaFusionVersion(effectiveSkills[0].version)
+      effectiveSkills[0]?.version && isRefinedSkillVersion(effectiveSkills[0].version)
         ? effectiveSkills[0].version
-        : ARENA_FUSION_VERSION;
+        : REFINED_BASE_SKILL_VERSION;
     const fusionQuestions =
-      fusionVersion === ARENA_FUSION_V31_VERSION
-        ? DECISION_QUESTIONS_V31_FUSION
-        : DECISION_QUESTIONS_V3_FUSION;
+      fusionVersion === REFINED_SKILL_VERSION
+        ? REFINED_DECISION_QUESTIONS
+        : REFINED_BASE_DECISION_QUESTIONS;
     const skillMatch = matchDecisionSkills(
-      featuresV2,
+      richFeatures,
       effectiveSkills,
-      useArenaFusion ? ARENA_FUSION_MAX_MATCHED_SKILLS : 3,
+      useArenaFusion ? REFINED_MAX_MATCHED_SKILLS : 3,
     );
     const dynamicTickers = params.dynamicTickersProvider?.();
     const assembled = useArenaFusion
-      ? assembleDecisionPromptV3Fusion(featuresV2, skillMatch, {
+      ? assembleRefinedDecisionPrompt(richFeatures, skillMatch, {
           dynamicTickers,
           assemblerVersion: fusionVersion,
           questions: fusionQuestions,
           questionsSchemaVersion: fusionVersion,
         })
-      : assembleDecisionPromptV2(featuresV2, skillMatch, {
+      : assembleDecisionPrompt(richFeatures, skillMatch, {
           dynamicTickers,
         });
 
-    const limits: UserLimitsV2 = {
+    const limits: SkillUserLimits = {
       riskPreference: body.riskPreference,
       allowedCoins: config.allowedCoins,
       whaleStatus: body.whaleStatus ?? null,
       maxAllowedMultiplier: body.portfolioContext?.userMaxAllowedMultiplier ?? null,
       matchedSkillIds: assembled.matchedSkillIds,
     };
-    const ruleVerdict = evaluateHardVetoV2(featuresV2, limits);
+    const ruleVerdict = evaluateSkillHardVeto(richFeatures, limits);
 
     const ruleLayer: RuleLayerResult = {
       passed: !ruleVerdict.hardVeto,
@@ -350,7 +350,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
       baseSizeMultiplier: ruleVerdict.hardVeto ? 0 : 1,
     };
 
-    let modelVerdict: ModelVerdictV2;
+    let modelVerdict: SkillModelVerdict;
     let shadowModel: ShadowModelResult;
     let chModelStatus: string;
 
@@ -394,10 +394,10 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
           matchedSkillIds: assembled.matchedSkillIds,
         },
       };
-    } else if (!geminiClient.evaluateV2) {
-      throw new AppError('INTERNAL_ERROR', 'GeminiShadowClient 未提供 evaluateV2 实现', 500);
+    } else if (!geminiClient.evaluateWithSkills) {
+      throw new AppError('INTERNAL_ERROR', 'GeminiShadowClient 未提供 evaluateWithSkills 实现', 500);
     } else {
-      const evaluated = await geminiClient.evaluateV2(assembled);
+      const evaluated = await geminiClient.evaluateWithSkills(assembled);
       modelVerdict = evaluated.verdict;
       shadowModel = evaluated.shadowModel;
       chModelStatus = modelVerdict.status;
@@ -408,7 +408,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
     );
 
     const shadowMode = config.shadowMode;
-    const combinedV2 = combineDecisionV2(ruleVerdict, modelVerdict, featuresV2, limits, {
+    const combinedV2 = combineSkillDecision(ruleVerdict, modelVerdict, richFeatures, limits, {
       matchedSkillIds: assembled.matchedSkillIds,
     });
 
@@ -416,7 +416,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
     const finalSizeMultiplier = shadowMode ? 1 : combinedV2.sizeMultiplier;
     const finalBasis = shadowMode ? ('shadow_mode' as const) : combinedV2.basis;
     const isBoosted = finalSizeMultiplier > 1;
-    const modelUsable = !ruleVerdict.hardVeto && isModelUsableV2(modelVerdict);
+    const modelUsable = !ruleVerdict.hardVeto && isSkillModelUsable(modelVerdict);
     const finalRiskLevel =
       modelVerdict.riskScore1To5 ?? (ruleVerdict.hardVeto || !modelUsable ? 5 : 3);
 
@@ -427,8 +427,8 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
       snapshotResult.warning
         ? `审计快照: ${snapshotResult.warning}`
         : `审计快照时间: ${snapshotResult.snapshotTime} (${snapshotResult.source})`,
-      ...(featuresV2.dataErrors.length > 0
-        ? [`特征数据告警: ${featuresV2.dataErrors.join('; ')}`]
+      ...(richFeatures.dataErrors.length > 0
+        ? [`特征数据告警: ${richFeatures.dataErrors.join('; ')}`]
         : []),
       ruleVerdict.hardVeto
         ? '硬风控已否决，跳过模型调用'
@@ -446,7 +446,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
     const reason = reasonParts.join(' | ');
 
     const degradedToRuleLayer = false;
-    const featuresRecord = featuresV2 as unknown as Record<string, unknown>;
+    const featuresRecord = richFeatures as unknown as Record<string, unknown>;
 
     const inserted = await repo.insertDecision({
       id: decisionUuid,
@@ -488,8 +488,8 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
         experiment_round_id: body.experimentRoundId ?? '',
         as_of_ms: asOfMs,
         trader_address: body.whaleAddress.trim().toLowerCase(),
-        coin: featuresV2.signal.coin,
-        asset_class: featuresV2.signal.assetClass,
+        coin: richFeatures.signal.coin,
+        asset_class: richFeatures.signal.assetClass,
         side: body.side,
         signal_action: body.action,
         risk_preference: body.riskPreference,
@@ -499,7 +499,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
         matched_skill_ids: assembled.matchedSkillIds,
         skill_versions: assembled.skillVersions,
         prompt_hash: assembled.promptHash,
-        features_v2_json: JSON.stringify(featuresV2),
+        features_v2_json: JSON.stringify(richFeatures),
         assembled_prompt_input: assembled.input,
         questions_json: assembled.questionsJson,
         model_status: chModelStatus,
@@ -531,53 +531,53 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
       }
     }
 
-    // 异步非阻塞前向 Shadow 观察候选版本（如 v3.1.0-arena-fusion）：绝不阻塞主链路或影响线上活跃决策结果
+    // 异步非阻塞前向 Shadow 观察候选版本（如 0.0.2-refined）：绝不阻塞主链路或影响线上活跃决策结果
     if (
       chMode === 'live' &&
       config.shadowCandidateVersion &&
       config.shadowCandidateVersion !== assembled.assemblerVersion &&
       skillsStore?.listSkillDefinitionsByVersion &&
       conversationStore &&
-      geminiClient.evaluateV2 &&
+      geminiClient.evaluateWithSkills &&
       !ruleVerdict.hardVeto
     ) {
       const candidateVersion = config.shadowCandidateVersion;
-      const evalV2Fn = geminiClient.evaluateV2.bind(geminiClient);
+      const evalV2Fn = geminiClient.evaluateWithSkills.bind(geminiClient);
       void (async () => {
         try {
           const shadowSkills = await skillsStore.listSkillDefinitionsByVersion!(candidateVersion);
           if (shadowSkills.length === 0) return;
-          const shadowUseFusion = isArenaFusionSkillSet(shadowSkills);
+          const shadowUseFusion = isRefinedSkillSet(shadowSkills);
           const shadowMatch = matchDecisionSkills(
-            featuresV2,
+            richFeatures,
             shadowSkills,
-            shadowUseFusion ? ARENA_FUSION_MAX_MATCHED_SKILLS : 3,
+            shadowUseFusion ? REFINED_MAX_MATCHED_SKILLS : 3,
           );
           const shadowQuestions =
-            candidateVersion === ARENA_FUSION_V31_VERSION
-              ? DECISION_QUESTIONS_V31_FUSION
-              : DECISION_QUESTIONS_V3_FUSION;
+            candidateVersion === REFINED_SKILL_VERSION
+              ? REFINED_DECISION_QUESTIONS
+              : REFINED_BASE_DECISION_QUESTIONS;
           const shadowAssembled = shadowUseFusion
-            ? assembleDecisionPromptV3Fusion(featuresV2, shadowMatch, {
+            ? assembleRefinedDecisionPrompt(richFeatures, shadowMatch, {
                 dynamicTickers,
                 assemblerVersion: candidateVersion,
                 questions: shadowQuestions,
                 questionsSchemaVersion: candidateVersion,
               })
-            : assembleDecisionPromptV2(featuresV2, shadowMatch, {
+            : assembleDecisionPrompt(richFeatures, shadowMatch, {
                 dynamicTickers,
                 assemblerVersion: candidateVersion,
               });
-          const shadowLimits: UserLimitsV2 = {
+          const shadowLimits: SkillUserLimits = {
             ...limits,
             maxAllowedMultiplier: 1.0,
             matchedSkillIds: shadowAssembled.matchedSkillIds,
           };
           const shadowEval = await evalV2Fn(shadowAssembled);
-          const shadowCombined = combineDecisionV2(
+          const shadowCombined = combineSkillDecision(
             ruleVerdict,
             shadowEval.verdict,
-            featuresV2,
+            richFeatures,
             shadowLimits,
             { matchedSkillIds: shadowAssembled.matchedSkillIds },
           );
@@ -591,8 +591,8 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
             experiment_round_id: `shadow-live-${candidateVersion}`,
             as_of_ms: asOfMs,
             trader_address: body.whaleAddress.trim().toLowerCase(),
-            coin: featuresV2.signal.coin,
-            asset_class: featuresV2.signal.assetClass,
+            coin: richFeatures.signal.coin,
+            asset_class: richFeatures.signal.assetClass,
             side: body.side,
             signal_action: body.action,
             risk_preference: body.riskPreference,
@@ -602,7 +602,7 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
             matched_skill_ids: shadowAssembled.matchedSkillIds,
             skill_versions: shadowAssembled.skillVersions,
             prompt_hash: shadowAssembled.promptHash,
-            features_v2_json: JSON.stringify(featuresV2),
+            features_v2_json: JSON.stringify(richFeatures),
             assembled_prompt_input: shadowAssembled.input,
             questions_json: shadowAssembled.questionsJson,
             model_status: shadowEval.verdict.status,
@@ -658,23 +658,23 @@ export function registerDecisionRoutes(params: RegisterDecisionRoutesParams): vo
       promptHash: assembled.promptHash,
       decisionBasis: finalBasis,
       isBoosted,
-      featuresV2: featuresRecord,
+      richFeatures: featuresRecord,
       questionsJson: assembled.questionsJson,
     };
   };
 
-  /** V2 主评估路由（Skill 路由 + Prompt Assembler + DECISION_QUESTIONS_V2 + CH 37 列对话落盘） */
+  /** V2 主评估路由（Skill 路由 + Prompt Assembler + SKILL_DECISION_QUESTIONS + CH 37 列对话落盘） */
   app.post('/v1/decisions/evaluate', async (request) => {
     const startNs = process.hrtime.bigint();
     const body = parseWithSchema(EvaluateRequestSchema, request.body);
-    return handleEvaluateV2(body, startNs);
+    return handleSkillEvaluate(body, startNs);
   });
 
   /** 既有评估路由（生产支持平滑切 V2，单测默认 100% 兼容 V1 路径） */
   app.post('/v1/evaluate', async (request) => {
     const startNs = process.hrtime.bigint();
     const body = parseWithSchema(EvaluateRequestSchema, request.body);
-    return useV2OnLegacy ? handleEvaluateV2(body, startNs) : handleEvaluateV1(body, startNs);
+    return useV2OnLegacy ? handleSkillEvaluate(body, startNs) : handleBasicEvaluate(body, startNs);
   });
 
   /** 分页查询 PG 决策日志 */

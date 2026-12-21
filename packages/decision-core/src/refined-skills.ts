@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Decisions } from '@google/genai';
 import { assertPromptAnonymized } from './anonymizer.js';
-import type { DecisionFeaturesV2 } from './features-v2.js';
-import type { AssemblePromptV2Options, AssembledPromptV2 } from './prompt-assembler.js';
+import type { SkillDecisionFeatures } from './rich-features.js';
+import type { AssemblePromptOptions, AssembledPrompt } from './prompt-assembler.js';
 import {
   matchDecisionSkills,
   type SkillDefinition,
@@ -11,23 +11,23 @@ import {
 } from './skills.js';
 
 /** 10 路赛马终版融合决策助手版本号（与 PG decision.prompt_skills.version 对齐） */
-export const ARENA_FUSION_VERSION = 'v3.0.0-arena-fusion';
-export const ARENA_FUSION_V31_VERSION = 'v3.1.0-arena-fusion';
-export const ARENA_FUSION_ASSEMBLER_VERSION = ARENA_FUSION_VERSION;
-export const ARENA_FUSION_QUESTIONS_VERSION = ARENA_FUSION_VERSION;
+export const REFINED_BASE_SKILL_VERSION = '0.0.2-portfolio';
+export const REFINED_SKILL_VERSION = '0.0.2-refined';
+export const REFINED_ASSEMBLER_VERSION = REFINED_BASE_SKILL_VERSION;
+export const REFINED_QUESTIONS_VERSION = REFINED_BASE_SKILL_VERSION;
 
-export const ARENA_FUSION_VERSIONS: ReadonlySet<string> = new Set([
-  ARENA_FUSION_VERSION,
-  ARENA_FUSION_V31_VERSION,
+export const REFINED_SKILL_VERSIONS: ReadonlySet<string> = new Set([
+  REFINED_BASE_SKILL_VERSION,
+  REFINED_SKILL_VERSION,
 ]);
 
-/** 判断版本号是否属于 V3 arena-fusion 体系（含 v3.0.0 与 v3.1.0） */
-export function isArenaFusionVersion(version: string | null | undefined): boolean {
-  return Boolean(version && ARENA_FUSION_VERSIONS.has(version));
+/** 判断版本号是否属于精修 Skill 体系 */
+export function isRefinedSkillVersion(version: string | null | undefined): boolean {
+  return Boolean(version && REFINED_SKILL_VERSIONS.has(version));
 }
 
 /** 奥卡姆剃刀约束：每次最多命中 2 个正交核心 Skill，彻底消除多 Skill 互搏引发的概念分裂症 */
-export const ARENA_FUSION_MAX_MATCHED_SKILLS = 2;
+export const REFINED_MAX_MATCHED_SKILLS = 2;
 
 const HARD_VETO_SKILL_IDS: ReadonlySet<string> = new Set([
   'martingale-knife-guard',
@@ -42,23 +42,23 @@ const AMBER_STEPDOWN_SKILL_IDS: ReadonlySet<string> = new Set([
 ]);
 
 /** 无红牌、无黄牌且未命中专项顺势模板时的精简无罪推定基准准则（100% 匿名化） */
-export const ARENA_FUSION_CLEAR_PRIOR_EN = [
-  '[CLEAR_PRIOR_V3]',
+export const REFINED_CLEAR_PRIOR_EN = [
+  '[CLEAR_PRIOR]',
   'No hard-trap or crowding-stepdown flag is active. Signal originates from a pre-screened swing trader with positive baseline expectancy.',
   '- On active high-ADX transition or healthy swing entries: participate smoothly at 75%-100% (follow_edge 0.72-0.84, trap_risk 0.12-0.22, expected_rr_bucket Level 2 <=2.4, risk_severity Level 2).',
   '- STRICT LOCK: Do NOT boost to 125% here (cap expected_rr_bucket at Level 2) and do NOT over-skip healthy entries without a red-card trap.',
 ].join('\n');
 
 /**
- * 10 路赛马跨流派高共识终版融合 Skill 模板库（v3.0.0-arena-fusion，共 8 套严格正交互斥 Skill）：
+ * 10 路赛马跨流派高共识终版融合 Skill 模板库（0.0.2-portfolio，共 8 套严格正交互斥 Skill）：
  * - 全部 DSL 仅引用 ALLOWED_TRIGGER_DSL_FIELDS 零前视白名单字段；
  * - 全部文案 100% 匿名化（通过 PG 371-Ticker 动态安检门，不含 RiskPreference，三档共享 promptHash）；
  * - 严格划分 4 个无冲突决策通道：RED_TRAP_VETO / AMBER_STEPDOWN / GREEN_CLEAR_TRUST (1.00x) / BOOST_ELIGIBLE_WAVE (1.25x)。
  */
-export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
+export const REFINED_BASE_SKILLS: readonly SkillDefinition[] = [
   {
     skillId: 'martingale-knife-guard',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '真实浮亏马丁摊平与空中接飞刀拦截器',
     category: 'anti_martingale',
     priority: 10,
@@ -101,7 +101,7 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
   },
   {
     skillId: 'news-macro-shock',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '匿名宏观监管黑客冲击护盾',
     category: 'macro_news',
     priority: 15,
@@ -161,7 +161,7 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
   },
   {
     skillId: 'chop-whipsaw-filter',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '低 ADX 震荡磨损与轮动换手过滤器',
     category: 'regime_filter',
     priority: 20,
@@ -222,7 +222,7 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
   },
   {
     skillId: 'koi-cold-streak-brake',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '连亏 Tilt 重仓与逆势能力圈失血刹车器',
     category: 'koi_state',
     priority: 25,
@@ -299,7 +299,7 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
   },
   {
     skillId: 'funding-crowded-squeeze',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '对称逆宏观付费拥挤与非盈利高位追拉拦截器',
     category: 'crowding',
     priority: 30,
@@ -398,7 +398,7 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
   },
   {
     skillId: 'portfolio-concentration-guard',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '主动梯度降配防撞车与极端投降试探减震器',
     category: 'portfolio_risk',
     priority: 40,
@@ -453,7 +453,7 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
   },
   {
     skillId: 'trend-resonance',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '多空对称顺势主浪与条件突破护航器',
     category: 'trend',
     priority: 60,
@@ -497,7 +497,7 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
   },
   {
     skillId: 'high-conviction-sizing',
-    version: ARENA_FUSION_VERSION,
+    version: REFINED_BASE_SKILL_VERSION,
     name: '全新零重叠双强 ADX 顺势甜点波 1.25x 增仓门禁',
     category: 'sizing',
     priority: 70,
@@ -578,11 +578,11 @@ export const ARENA_FUSION_SKILLS_V3: readonly SkillDefinition[] = [
 ];
 
 /**
- * 终版融合精炼 5 题正反锚点 Rubric（v3.0.0-arena-fusion）：
- * - 100% 兼容 parseModelAnswersV2 与 combineDecisionV2 冻结权重（0.45/0.35/0.20、0.60/0.40）；
+ * 终版融合精炼 5 题正反锚点 Rubric（0.0.2-portfolio）：
+ * - 100% 兼容 parseSkillModelAnswers 与 combineSkillDecision 冻结权重（0.45/0.35/0.20、0.60/0.40）；
  * - 内置「无罪推定 1.00x + 精准截毒 + 1.25x 防误溢」清晰正反校准锚点，不含 RiskPreference（三档共享 promptHash）。
  */
-export const DECISION_QUESTIONS_V3_FUSION: Decisions.CreateDecisionRequest['questions'] = {
+export const REFINED_BASE_DECISION_QUESTIONS: Decisions.CreateDecisionRequest['questions'] = {
   follow_edge: {
     type: 'noul',
     instructions:
@@ -645,17 +645,17 @@ export const DECISION_QUESTIONS_V3_FUSION: Decisions.CreateDecisionRequest['ques
 };
 
 /**
- * v3.1.0-arena-fusion 外科手术精修 Skill 模板库（共 8 套正交互斥 Skill）：
+ * 0.0.2-refined 外科手术精修 Skill 模板库（共 8 套正交互斥 Skill）：
  * - 完整保留 Sealed Holdout 20d 5/5 验真赚取正向 Alpha (+$769.02) 的五大风控与顺势核心 Skill；
  * - 精准根治 chop-whipsaw-filter 将滞后 56h 的 4h ADX < 18 凌驾于 strong_aligned 之上的深 V 错杀条款；
  * - 联动扩展 trend-resonance 允许 strong_aligned + 1h ADX >= 18 享受早期顺势主浪护航。
  */
-export const ARENA_FUSION_SKILLS_V31: readonly SkillDefinition[] = ARENA_FUSION_SKILLS_V3.map(
+export const REFINED_DECISION_SKILLS: readonly SkillDefinition[] = REFINED_BASE_SKILLS.map(
   (skill) => {
     if (skill.skillId === 'chop-whipsaw-filter') {
       return {
         ...skill,
-        version: ARENA_FUSION_V31_VERSION,
+        version: REFINED_SKILL_VERSION,
         name: '双周期低 ADX 震荡与弱 4h 逆势/分歧磨损过滤器',
         triggerDsl: {
           any: [
@@ -720,7 +720,7 @@ export const ARENA_FUSION_SKILLS_V31: readonly SkillDefinition[] = ARENA_FUSION_
     if (skill.skillId === 'trend-resonance') {
       return {
         ...skill,
-        version: ARENA_FUSION_V31_VERSION,
+        version: REFINED_SKILL_VERSION,
         name: '多空对称顺势主浪与早期共振启动护航器',
         triggerDsl: {
           all: [
@@ -764,14 +764,14 @@ export const ARENA_FUSION_SKILLS_V31: readonly SkillDefinition[] = ARENA_FUSION_
     }
     return {
       ...skill,
-      version: ARENA_FUSION_V31_VERSION,
+      version: REFINED_SKILL_VERSION,
     };
   },
 );
 
-/** v3.1.0-arena-fusion 精修 5 题 Rubric（与放行早期强顺势启动浪语义 100% 自洽，保持冻结权重不变） */
-export const DECISION_QUESTIONS_V31_FUSION: Decisions.CreateDecisionRequest['questions'] = {
-  ...DECISION_QUESTIONS_V3_FUSION,
+/** 0.0.2-refined 精修 5 题 Rubric（与放行早期强顺势启动浪语义 100% 自洽，保持冻结权重不变） */
+export const REFINED_DECISION_QUESTIONS: Decisions.CreateDecisionRequest['questions'] = {
+  ...REFINED_BASE_DECISION_QUESTIONS,
   follow_edge: {
     type: 'noul',
     instructions:
@@ -803,7 +803,7 @@ function isSkillMatchResult(
 }
 
 /** 零前视有效风格推导（沿用 PIT styleTagPit，并对低频长波段成长期补全） */
-function resolveEffectiveStyleLabel(features: DecisionFeaturesV2): string {
+function resolveEffectiveStyleLabel(features: SkillDecisionFeatures): string {
   const { styleTagPit, overall } = features.koiV2;
   if (styleTagPit === 'trend_swing' || styleTagPit === 'breakout_momentum') {
     return 'TREND_SWING(ride_waves_pullbacks)';
@@ -827,7 +827,7 @@ function resolveEffectiveStyleLabel(features: DecisionFeaturesV2): string {
   return 'SWING_GENERAL';
 }
 
-function classifyIntentV3(features: DecisionFeaturesV2, isCleanTrust: boolean): string {
+function classifyIntentV3(features: SkillDecisionFeatures, isCleanTrust: boolean): string {
   const { intentType, unrealizedPnlAtSignalPct } = features.behavior;
   if (intentType === 'winning_pyramid_add') return 'WINNING_PYRAMID_ADD';
   if (intentType === 'losing_martingale_add') {
@@ -863,7 +863,7 @@ function bucketAdxPairV3(adx1h: number | null, adx4h: number | null): string {
 
 /** 多空对称条件支撑阻力 + 多周期结构投影（彻底平反强趋势宽带突破、揭露逆势破位飞刀） */
 function classifyStructureV3(
-  features: DecisionFeaturesV2,
+  features: SkillDecisionFeatures,
   isCleanTrust: boolean,
   isCapitulationProbe: boolean,
 ): { mtf: string; condSr: string; rs: string } {
@@ -950,7 +950,7 @@ function classifyStructureV3(
 }
 
 function classifyTraderEdgeV3(
-  features: DecisionFeaturesV2,
+  features: SkillDecisionFeatures,
   isCleanTrust: boolean,
   isCapitulationProbe: boolean,
 ): string {
@@ -995,7 +995,7 @@ function classifyTraderEdgeV3(
 }
 
 /** 牛熊 100% 对称宏观情绪 + 真实资金费 Carry + 匿名突发冲击编码 */
-function classifyMacroCarryV3(features: DecisionFeaturesV2): {
+function classifyMacroCarryV3(features: SkillDecisionFeatures): {
   macroFlow: string;
   carry: string;
   crowd: string;
@@ -1054,7 +1054,7 @@ function classifyMacroCarryV3(features: DecisionFeaturesV2): {
   return { macroFlow, carry, crowd, shock };
 }
 
-function classifyPortfolioV3(features: DecisionFeaturesV2): { budget: string; dayState: string } {
+function classifyPortfolioV3(features: SkillDecisionFeatures): { budget: string; dayState: string } {
   const {
     sameAssetExistingExposurePct,
     sameDirectionExposurePct,
@@ -1080,46 +1080,46 @@ function classifyPortfolioV3(features: DecisionFeaturesV2): { budget: string; da
 }
 
 /**
- * 10 路赛马终版融合高信噪比 Prompt Assembler（v3.0.0-arena-fusion）：
+ * 10 路赛马终版融合高信噪比 Prompt Assembler（0.0.2-portfolio）：
  * - 精炼 Prompt（~550–780 tokens），最多命中 2 个互斥核心 Skill，彻底根治概念分裂；
  * - 100% 多空对称、方向归一化、条件支撑阻力、零前视风格聚焦、牛熊对称 Carry；
  * - 不注入 RiskPreference（三档共享同一 promptHash），强制通过 371-Ticker 动态匿名化安检门。
  */
-export function assembleDecisionPromptV3Fusion(
-  features: DecisionFeaturesV2,
+export function assembleRefinedDecisionPrompt(
+  features: SkillDecisionFeatures,
   matchedSkillsInput?: readonly SkillDefinition[] | SkillMatchResult,
-  options: AssemblePromptV2Options = {},
-): AssembledPromptV2 {
+  options: AssemblePromptOptions = {},
+): AssembledPrompt {
   const matchResult: SkillMatchResult =
     matchedSkillsInput === undefined
-      ? matchDecisionSkills(features, ARENA_FUSION_SKILLS_V3, ARENA_FUSION_MAX_MATCHED_SKILLS)
+      ? matchDecisionSkills(features, REFINED_BASE_SKILLS, REFINED_MAX_MATCHED_SKILLS)
       : isSkillMatchResult(matchedSkillsInput)
         ? matchedSkillsInput
         : {
-            matched: matchedSkillsInput.slice(0, ARENA_FUSION_MAX_MATCHED_SKILLS),
+            matched: matchedSkillsInput.slice(0, REFINED_MAX_MATCHED_SKILLS),
             matchedSkillIds: matchedSkillsInput
-              .slice(0, ARENA_FUSION_MAX_MATCHED_SKILLS)
+              .slice(0, REFINED_MAX_MATCHED_SKILLS)
               .map((s) => s.skillId),
             skillVersions: matchedSkillsInput
-              .slice(0, ARENA_FUSION_MAX_MATCHED_SKILLS)
+              .slice(0, REFINED_MAX_MATCHED_SKILLS)
               .map((s) => s.version),
             suppressedSkills: [],
           };
 
-  const matched = matchResult.matched.slice(0, ARENA_FUSION_MAX_MATCHED_SKILLS);
+  const matched = matchResult.matched.slice(0, REFINED_MAX_MATCHED_SKILLS);
   const suppressedSkills: SuppressedSkill[] = matchResult.suppressedSkills;
   const matchedSkillIds = matched.map((s) => s.skillId);
   const skillVersions = matched.map((s) => s.version);
 
   const inferredVersion =
-    matched[0]?.version && ARENA_FUSION_VERSIONS.has(matched[0].version)
+    matched[0]?.version && REFINED_SKILL_VERSIONS.has(matched[0].version)
       ? matched[0].version
-      : ARENA_FUSION_ASSEMBLER_VERSION;
+      : REFINED_ASSEMBLER_VERSION;
   const assemblerVersion = options.assemblerVersion ?? inferredVersion;
   const defaultQuestions =
-    assemblerVersion === ARENA_FUSION_V31_VERSION
-      ? DECISION_QUESTIONS_V31_FUSION
-      : DECISION_QUESTIONS_V3_FUSION;
+    assemblerVersion === REFINED_SKILL_VERSION
+      ? REFINED_DECISION_QUESTIONS
+      : REFINED_BASE_DECISION_QUESTIONS;
   const questions = options.questions ?? defaultQuestions;
   const questionsSchemaVersion = options.questionsSchemaVersion ?? assemblerVersion;
 
@@ -1253,7 +1253,7 @@ export function assembleDecisionPromptV3Fusion(
             ? `${s.promptBlockEn.trim()}\n${s.counterExamplesEn.trim()}`
             : s.promptBlockEn.trim(),
         )
-      : [ARENA_FUSION_CLEAR_PRIOR_EN];
+      : [REFINED_CLEAR_PRIOR_EN];
 
   const input = [...secLines, '', ...skillBlocks].join('\n');
 
@@ -1289,7 +1289,7 @@ export function assembleDecisionPromptV3Fusion(
   };
 }
 
-/** 判定一组 Skill 是否属于 V3 arena-fusion 融合体系（含 v3.0.0 与 v3.1.0） */
-export function isArenaFusionSkillSet(skills: readonly SkillDefinition[]): boolean {
-  return skills.length > 0 && skills.every((s) => ARENA_FUSION_VERSIONS.has(s.version));
+/** 判定一组 Skill 是否属于精修 Skill 体系 */
+export function isRefinedSkillSet(skills: readonly SkillDefinition[]): boolean {
+  return skills.length > 0 && skills.every((s) => REFINED_SKILL_VERSIONS.has(s.version));
 }

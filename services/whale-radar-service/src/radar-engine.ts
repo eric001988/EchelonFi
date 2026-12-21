@@ -2,8 +2,8 @@ import {
   computeRoundTripMtM,
   reconstructRoundTrips,
   type PitCandle,
-  type PitFillV2,
-  type PitFundingV2,
+  type RichPitFill,
+  type RichPitFunding,
   type PitPositionSnapshot,
   type ReconstructedRoundTrip,
   type RoundTripMtmSummary,
@@ -14,11 +14,11 @@ import type {
   WhaleTier,
 } from '@echelonfi/contracts';
 import {
-  DEFAULT_KOI_RULESET_V2_BASELINE,
+  DEFAULT_KOI_RULESET_CONFIG,
   type KoiCopyabilityConfig,
   type KoiFilterRulesetConfig,
   type KoiStyleClassifierConfig,
-} from './v2-ruleset.js';
+} from './radar-ruleset.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -73,20 +73,20 @@ export type SliceDelayedSlippageLookup = (params: {
 }) => number | null;
 
 /** 单交易者锦鲤雷达 V2 评估输入（严格 PIT，零系统时钟依赖） */
-export interface KoiV2EvaluationInput {
+export interface KoiEvaluationInput {
   address: `0x${string}`;
   /** 严格评估点时上界（毫秒时间戳）；所有输入均强制截断于此之前 */
   asOfMs: number;
   /** 评估回望窗口天数（默认 90，Walk-Forward 可设 42 / 30） */
   windowDays?: number;
-  fills: readonly PitFillV2[];
+  fills: readonly RichPitFill[];
   fundingPayments: readonly TraderFundingPayment[];
   ledgerUpdates: readonly TraderLedgerUpdate[];
   positionSnapshots: readonly PitPositionSnapshot[];
   candles1hByCoin: Readonly<Record<string, readonly PitCandle[]>>;
   candles15mByCoin?: Readonly<Record<string, readonly PitCandle[]>>;
   candles4hByCoin?: Readonly<Record<string, readonly PitCandle[]>>;
-  fundingRatesByCoin?: Readonly<Record<string, readonly PitFundingV2[]>>;
+  fundingRatesByCoin?: Readonly<Record<string, readonly RichPitFunding[]>>;
   coinLiquidityByCoin?: Readonly<Record<string, CoinLiquidityInfo>>;
   /** 可选：严格 PIT 1h 成交额序列（closeMs <= asOfMs），用于动态 PIT 滚动 24h 流动性分档 */
   pitVol1hByCoin?: Readonly<Record<string, readonly PitHourlyVolumePoint[]>>;
@@ -148,8 +148,8 @@ export interface RoundTripCopyCostBreakdown {
   maePct: number | null;
 }
 
-/** v3.0.0-arena-fusion 跨流派共识诊断明细（严格 PIT 零前视） */
-export interface KoiV3FusionDiagnostics {
+/** 0.0.2-portfolio 跨流派共识诊断明细（严格 PIT 零前视） */
+export interface KoiFusionDiagnostics {
   // 1. 反作弊零容忍 + 真实行为纪律 (koi-exp-3 + koi-exp-9)
   allHistorySelfLiqCount: number;
   realLossTotalAdds: number;
@@ -234,7 +234,7 @@ export interface CopyabilityScoreBreakdown {
 }
 
 /** 锦鲤雷达 V2 完整评估输出 */
-export interface KoiV2EvaluationResult {
+export interface KoiEvaluationResult {
   address: `0x${string}`;
   asOfMs: number;
   windowDays: number;
@@ -312,8 +312,8 @@ export interface KoiV2EvaluationResult {
 
   /** 供调试与单测核验的轮次摩擦明细 */
   roundTripBreakdowns: RoundTripCopyCostBreakdown[];
-  /** v3.0.0-arena-fusion 跨流派共识诊断明细（严格 PIT） */
-  v3Diagnostics?: KoiV3FusionDiagnostics;
+  /** 0.0.2-portfolio 跨流派共识诊断明细（严格 PIT） */
+  v3Diagnostics?: KoiFusionDiagnostics;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -888,7 +888,7 @@ function resolveLiquidityTier(
 /** 计算单轮真实方向性资金费成本（bps，正=付费支出，负=收资金费补贴） */
 function computeRoundTripFundingBps(
   rt: ReconstructedRoundTrip,
-  fundingRates: readonly PitFundingV2[] | undefined,
+  fundingRates: readonly RichPitFunding[] | undefined,
   cfg: KoiCopyabilityConfig,
 ): number {
   const sgn = rt.direction === 'long' ? 1 : -1;
@@ -974,7 +974,7 @@ export function classifyKoiStylePit(params: {
   asOfMs: number;
   config?: KoiStyleClassifierConfig;
 }): KoiStyleClassificationResult {
-  const cfg = params.config ?? DEFAULT_KOI_RULESET_V2_BASELINE.styleClassifier;
+  const cfg = params.config ?? DEFAULT_KOI_RULESET_CONFIG.styleClassifier;
   const rts = params.completeRoundTrips.filter(
     (rt) => !rt.openedBeforeWindow && rt.closed && rt.closeTimeMs < params.asOfMs,
   );
@@ -1145,7 +1145,7 @@ export function classifyKoiStylePit(params: {
 }
 
 /** 5 秒同币同向事件聚合计数（与全仓统一的操作频次口径） */
-function countAggregatedOps(fills: readonly PitFillV2[]): {
+function countAggregatedOps(fills: readonly RichPitFill[]): {
   totalOps: number;
   recentOps7d: number;
   ops: Array<{ coin: string; side: 'B' | 'A'; startMs: number; endMs: number }>;
@@ -1192,8 +1192,8 @@ function scoreHoldDuration(medHoldMinutes: number): number {
  * 直接复用 @echelonfi/decision-core 的 reconstructRoundTrips 与 computeRoundTripMtM，
  * 完成四大反作弊检测器、双口径全摩擦净可跟单期望、五维评分、S/A/B 分级与 6 枚举风格标签计算。
  */
-export function evaluateKoiCandidateV2(input: KoiV2EvaluationInput): KoiV2EvaluationResult {
-  const ruleset = input.ruleset ?? DEFAULT_KOI_RULESET_V2_BASELINE;
+export function evaluateKoiCandidate(input: KoiEvaluationInput): KoiEvaluationResult {
+  const ruleset = input.ruleset ?? DEFAULT_KOI_RULESET_CONFIG;
   const ac = ruleset.antiCheat;
   const cp = ruleset.copyability;
   const windowDays = input.windowDays ?? 90;
@@ -1247,7 +1247,7 @@ export function evaluateKoiCandidateV2(input: KoiV2EvaluationInput): KoiV2Evalua
   const candles4h = sanitizeCandlesMap(input.candles4hByCoin, asOfMs);
   const pitVol1h = sanitizePitVol1hMap(input.pitVol1hByCoin, asOfMs);
 
-  const fundingRatesMap: Record<string, PitFundingV2[]> = {};
+  const fundingRatesMap: Record<string, RichPitFunding[]> = {};
   if (input.fundingRatesByCoin) {
     for (const [coin, list] of Object.entries(input.fundingRatesByCoin)) {
       fundingRatesMap[coin] = list
@@ -2501,7 +2501,7 @@ export function evaluateKoiCandidateV2(input: KoiV2EvaluationInput): KoiV2Evalua
     trailingLosses >= cp.coldStreakMinTrailingLosses &&
     ewFast.all15Cons < ewMain.all15Cons;
 
-  const hotHandState: KoiV3FusionDiagnostics['hotHandState'] = isDecayingSlump
+  const hotHandState: KoiFusionDiagnostics['hotHandState'] = isDecayingSlump
     ? 'decaying_slump'
     : isCoolingStreak
       ? 'cooling_streak'
@@ -2912,4 +2912,4 @@ export {
   type DiversifiedPortfolioSelectedItem,
   type PairwiseKoiCorrelation,
   type PortfolioAssetSector,
-} from './v3-portfolio.js';
+} from './radar-portfolio.js';

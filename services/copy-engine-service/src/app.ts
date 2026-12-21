@@ -89,7 +89,7 @@ export async function createCopyEngineApp(
 
   const app = await createServiceApp({
     serviceName: 'copy-engine-service',
-    version: '0.0.1',
+    version: '0.0.2',
     network: config.network,
     logger: options.logger ?? true,
     healthCheck: options.healthCheck,

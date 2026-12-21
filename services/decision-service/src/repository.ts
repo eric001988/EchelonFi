@@ -61,7 +61,7 @@ export interface InsertDecisionInput {
   signalTimeMs?: number | null;
   snapshotTime?: string | null;
   features?: Record<string, unknown> | null;
-  /** V2 可选血缘列（对齐 002_data_center_and_research_v2.sql） */
+  /** V2 可选血缘列（对齐 002_data_center_and_research.sql） */
   datasetDecisionId?: string | null;
   assemblerVersion?: string | null;
   matchedSkillIds?: string[];

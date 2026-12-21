@@ -279,7 +279,7 @@ describe('3. L1 漏斗、Unified Account 零双算、is_self_liquidation 与 K �
     );
   });
 
-  it('L1-V3 消除满百塌缩、盘口执行深度优先、activeMins14d 防碎单误杀与 371 币原生山寨无歧视', () => {
+  it('L1 消除满百塌缩、盘口执行深度优先、activeMins14d 防碎单误杀与 371 币原生山寨无歧视', () => {
     const sweetSpotSwing = evaluateL1Candidate({
       fillCount24h: 120,
       activeMinutes24h: 4,
@@ -312,7 +312,7 @@ describe('3. L1 漏斗、Unified Account 零双算、is_self_liquidation 与 K �
     });
     assert.equal(sweetSpotSwing.passed, true);
     assert.equal(overheatedWhale.passed, true);
-    assert.ok(sweetSpotSwing.priorityScore < 100, 'L1-V3 必须消除满百塌缩');
+    assert.ok(sweetSpotSwing.priorityScore < 100, 'L1 必须消除满百塌缩');
     assert.ok(
       sweetSpotSwing.priorityScore > overheatedWhale.priorityScore,
       `甜点中大额波段应显著高于过热刷量巨鲸: ${sweetSpotSwing.priorityScore} vs ${overheatedWhale.priorityScore}`,
@@ -355,7 +355,7 @@ describe('3. L1 漏斗、Unified Account 零双算、is_self_liquidation 与 K �
     assert.equal(uncoveredTail.excludeReason, 'l1_uncovered_illiquid_tail');
   });
 
-  it('L2-V3 零额外 REST 五重止血剪枝精准拦截高磨损/短跨度/自强平/薄毛利/重马丁，不误杀 10d 空仓低频波段', () => {
+  it('L2 零额外 REST 五重止血剪枝精准拦截高磨损/短跨度/自强平/薄毛利/重马丁，不误杀 10d 空仓低频波段', () => {
     const nowMs = 1_750_000_000_000;
     const DAY = 86_400_000;
     const trader = '0x5555555555555555555555555555555555555555';

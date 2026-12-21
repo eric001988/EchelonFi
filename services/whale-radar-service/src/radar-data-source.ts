@@ -8,8 +8,8 @@ import {
   PitViolationError,
   type PitCandle,
   type PitCandleInterval,
-  type PitFillV2,
-  type PitFundingV2,
+  type RichPitFill,
+  type RichPitFunding,
   type PitPositionSnapshot,
 } from '@echelonfi/decision-core';
 import type { DependencyHealth, NetworkMode } from '@echelonfi/contracts';
@@ -17,7 +17,7 @@ import type {
   PitHourlyVolumePoint,
   TraderFundingPayment,
   TraderLedgerUpdate,
-} from './v2-engine.js';
+} from './radar-engine.js';
 
 const DEFAULT_CH_RO_DEV_PASSWORD = 'echelonfi_ro_dev';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -32,9 +32,9 @@ export interface RadarClickHouseDataSourceOptions {
   fetchImpl?: typeof fetch;
 }
 
-export interface TraderV2RawBundle {
+export interface TraderRawBundle {
   address: `0x${string}`;
-  fills: PitFillV2[];
+  fills: RichPitFill[];
   fundingPayments: TraderFundingPayment[];
   ledgerUpdates: TraderLedgerUpdate[];
   positionSnapshots: PitPositionSnapshot[];
@@ -46,7 +46,7 @@ export interface MarketDataWindowCache {
   candles15mByCoin: Record<string, PitCandle[]>;
   candles4hByCoin: Record<string, PitCandle[]>;
   pitVol1hByCoin: Record<string, PitHourlyVolumePoint[]>;
-  fundingRatesByCoin: Record<string, PitFundingV2[]>;
+  fundingRatesByCoin: Record<string, RichPitFunding[]>;
   ensureCoinsLoaded: (coins: Iterable<string>) => Promise<void>;
 }
 
@@ -468,7 +468,7 @@ FORMAT JSONEachRow
     trader: `0x${string}`,
     fromMs: number,
     asOfMs: number,
-  ): Promise<TraderV2RawBundle> {
+  ): Promise<TraderRawBundle> {
     const addr = trader.trim().toLowerCase() as `0x${string}`;
     const [fills, fundingPayments, ledgerUpdates, positionSnapshots] = await Promise.all([
       this.pitSource.whaleFills(addr, fromMs, asOfMs),
@@ -498,7 +498,7 @@ FORMAT JSONEachRow
     const candles15mByCoin: Record<string, PitCandle[]> = {};
     const candles4hByCoin: Record<string, PitCandle[]> = {};
     const pitVol1hByCoin: Record<string, PitHourlyVolumePoint[]> = {};
-    const fundingRatesByCoin: Record<string, PitFundingV2[]> = {};
+    const fundingRatesByCoin: Record<string, RichPitFunding[]> = {};
     const loadedCoins = new Set<string>();
     const inflight = new Map<string, Promise<void>>();
 

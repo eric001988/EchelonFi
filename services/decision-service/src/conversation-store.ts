@@ -87,7 +87,7 @@ function rowToConversationDto(raw: Record<string, unknown>): ModelConversationDt
     matchedSkillIds: strArr(raw.matched_skill_ids),
     skillVersions: strArr(raw.skill_versions),
     promptHash: String(raw.prompt_hash ?? ''),
-    featuresV2Json: String(raw.features_v2_json ?? '{}'),
+    featuresJson: String(raw.features_v2_json ?? '{}'),
     assembledPromptInput: String(raw.assembled_prompt_input ?? ''),
     questionsJson: String(raw.questions_json ?? '[]'),
     modelStatus: String(raw.model_status ?? ''),

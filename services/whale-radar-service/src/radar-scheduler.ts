@@ -1,14 +1,14 @@
 import type { NetworkMode } from '@echelonfi/contracts';
 import type { WhaleRadarRepository } from './repository.js';
-import type { RadarClickHouseDataSource } from './v2-data-source.js';
+import type { RadarClickHouseDataSource } from './radar-data-source.js';
 import type {
   CandidateSelectionMode,
-  KoiRadarV2Repository,
+  KoiRadarRepository,
   RescoreQueueStats,
-} from './v2-repository.js';
-import { runRadarV2Rescore } from './v2-rescore-runner.js';
+} from './radar-repository.js';
+import { runRadarRescore } from './radar-rescore-runner.js';
 
-export interface RadarV2RescoreSchedulerOptions {
+export interface RadarRescoreSchedulerOptions {
   network: NetworkMode;
   batchSize: number;
   pollIntervalMs: number;
@@ -17,7 +17,7 @@ export interface RadarV2RescoreSchedulerOptions {
   concurrency: number;
   enabled: boolean;
   chSource: RadarClickHouseDataSource;
-  v2Repo: KoiRadarV2Repository;
+  v2Repo: KoiRadarRepository;
   legacyRepo: WhaleRadarRepository;
   onProjected?: () => Promise<void> | void;
   logger?: {
@@ -27,7 +27,7 @@ export interface RadarV2RescoreSchedulerOptions {
   };
 }
 
-export interface RadarV2RescoreSchedulerStatus {
+export interface RadarRescoreSchedulerStatus {
   enabled: boolean;
   started: boolean;
   running: boolean;
@@ -50,8 +50,8 @@ export interface RadarV2RescoreSchedulerStatus {
  * 3. 队列清空后自动转入 stale_refresh，低频滚动复算过期已入池/已回溯候选的浮亏与活跃度；
  * 4. 顺带将已在数据中心漏斗预筛淘汰的旧排行榜 legacy_unchecked 记录同步标为 eliminated。
  */
-export class RadarV2RescoreScheduler {
-  private readonly opts: RadarV2RescoreSchedulerOptions;
+export class RadarRescoreScheduler {
+  private readonly opts: RadarRescoreSchedulerOptions;
   private timer: NodeJS.Timeout | null = null;
   private started = false;
   private stopping = false;
@@ -69,7 +69,7 @@ export class RadarV2RescoreScheduler {
   private lastError: string | null = null;
   private queueStats: RescoreQueueStats | null = null;
 
-  constructor(opts: RadarV2RescoreSchedulerOptions) {
+  constructor(opts: RadarRescoreSchedulerOptions) {
     this.opts = opts;
   }
 
@@ -139,7 +139,7 @@ export class RadarV2RescoreScheduler {
         }
 
         if (mode !== 'idle') {
-          const output = await runRadarV2Rescore(
+          const output = await runRadarRescore(
             {
               chSource: this.opts.chSource,
               v2Repo: this.opts.v2Repo,
@@ -212,7 +212,7 @@ export class RadarV2RescoreScheduler {
     return { skipped: false, mode, nextDelayMs };
   }
 
-  getStatus(): RadarV2RescoreSchedulerStatus {
+  getStatus(): RadarRescoreSchedulerStatus {
     return {
       enabled: this.opts.enabled,
       started: this.started,

@@ -20,7 +20,7 @@ export type BehaviorIntentType =
   | 'losing_martingale_add'
   | 'unknown_preexisting';
 
-/** 轮次重构输入成交（兼容 ClickHouse hl_trader_fills 与 PitFillV2） */
+/** 轮次重构输入成交（兼容 ClickHouse hl_trader_fills 与 RichPitFill） */
 export interface RoundTripFillInput {
   timeMs: number;
   tid?: number | string | null;

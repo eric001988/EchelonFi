@@ -25,13 +25,13 @@ async function main() {
     dynamicTickersProvider: () => dynamicTickers,
   });
 
-  // 启动自动幂等灌入 8 套 v2.0.0 正交核心 Skill
+  // 启动自动幂等灌入 8 套 0.0.2-baseline 正交核心 Skill
   const seedResult = await skillsRepo.seedDefaultSkills();
   const geminiClient = new GeminiShadowClient(config.geminiApiKey);
 
   const app = await createServiceApp({
     serviceName: 'decision-service',
-    version: '0.0.1',
+    version: '0.0.2',
     network: config.network,
     healthCheck: async () => {
       const [postgres, clickhouse] = await Promise.all([
@@ -58,8 +58,8 @@ async function main() {
     skillsStore: skillsRepo,
     conversationStore,
     dynamicTickersProvider: () => dynamicTickers,
-    enableV2OnLegacyEvaluate: config.enableV2OnLegacyEvaluate ?? true,
-    pitSourceV2Factory: (network) =>
+    enableSkillEngineOnDefaultEvaluate: config.enableSkillEngineOnDefaultEvaluate ?? true,
+    richPitSourceFactory: (network) =>
       createLiveHybridPitSource({
         network,
         hotWindowEnabled: config.chHotWindowEnabled ?? true,

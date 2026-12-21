@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { Decisions } from '@google/genai';
 import { assertPromptAnonymized } from './anonymizer.js';
-import { assembleDecisionPromptV3Fusion, isArenaFusionVersion } from './arena-fusion.js';
-import type { DecisionFeaturesV2, SliceStats, TimeframeStats } from './features-v2.js';
-import { DECISION_QUESTIONS_V2, QUESTIONS_SCHEMA_VERSION_V2 } from './model-v2.js';
+import { assembleRefinedDecisionPrompt, isRefinedSkillVersion } from './refined-skills.js';
+import type { SkillDecisionFeatures, SliceStats, TimeframeStats } from './rich-features.js';
+import { SKILL_DECISION_QUESTIONS, SKILL_QUESTIONS_SCHEMA_VERSION } from './skill-model.js';
 import type { SkillDefinition, SkillMatchResult, SuppressedSkill } from './skills.js';
 
-export const PROMPT_ASSEMBLER_VERSION = 'v2.0.0';
+export const PROMPT_ASSEMBLER_VERSION = '0.0.2-baseline';
 
 /** 当无任何专项 Skill 命中时挂载的精简基准准则（100% 匿名化） */
 export const BASE_NEUTRAL_RUBRIC_EN = [
@@ -16,22 +16,22 @@ export const BASE_NEUTRAL_RUBRIC_EN = [
   '- On counter_htf_trend without martingale: if ChaseExtension >= +0.5 ATR (chasing a counter-trend bounce), trim strictly to 0%-25%; if ChaseExtension <= +0.2 ATR (support-zone entry or calm mean-reversion open) by a trader with overall NetPF >= 1.2 or recovering Last5 (2+ wins), allow 50%-75%.',
 ].join('\n');
 
-export interface AssemblePromptV2Options {
+export interface AssemblePromptOptions {
   /** 动态注入全量 371+ HL 永续与 HIP-3 Ticker，供内置匿名化安检门扫描 */
   dynamicTickers?: ReadonlySet<string> | readonly string[];
   /** 与 anonymizer 兼容的别名 */
   universeTickers?: ReadonlySet<string> | readonly string[];
   /** 可选覆盖组装器版本号，默认 PROMPT_ASSEMBLER_VERSION */
   assemblerVersion?: string;
-  /** 可选覆盖问题集与 schema 版本，默认 DECISION_QUESTIONS_V2 */
+  /** 可选覆盖问题集与 schema 版本，默认 SKILL_DECISION_QUESTIONS */
   questions?: Decisions.CreateDecisionRequest['questions'];
   questionsSchemaVersion?: string;
 }
 
-export interface AssembledPromptV2 {
+export interface AssembledPrompt {
   /** 发给 gemini-decision-2 的 6 段 100% 匿名化文本（不含 RiskPreference，三档共享同一哈希） */
   input: string;
-  /** 本次调用的 5 题正交问题集（DECISION_QUESTIONS_V2） */
+  /** 本次调用的 5 题正交问题集（SKILL_DECISION_QUESTIONS） */
   questions: Decisions.CreateDecisionRequest['questions'];
   /** 序列化后的完整问题集 JSON（供落盘 CH model_decisions.questions_json） */
   questionsJson: string;
@@ -154,11 +154,11 @@ function isSkillMatchResult(
  * 2. 内置强制执行 assertPromptAnonymized（扫描动态 371+ Ticker / 地址 / 年份 / 月份 / 绝对价格 / 原文实体）；
  * 3. 输出确定性 promptHash = sha256(input)、questionsJson、matchedSkillIds、skillVersions 与 estimatedTokens。
  */
-export function assembleDecisionPromptV2(
-  features: DecisionFeaturesV2,
+export function assembleDecisionPrompt(
+  features: SkillDecisionFeatures,
   matchedSkillsInput: readonly SkillDefinition[] | SkillMatchResult,
-  options: AssemblePromptV2Options = {},
-): AssembledPromptV2 {
+  options: AssemblePromptOptions = {},
+): AssembledPrompt {
   const matchedSkills = isSkillMatchResult(matchedSkillsInput)
     ? matchedSkillsInput.matched
     : matchedSkillsInput;
@@ -167,11 +167,11 @@ export function assembleDecisionPromptV2(
     : [];
 
   const assemblerVersion = options.assemblerVersion ?? PROMPT_ASSEMBLER_VERSION;
-  if (isArenaFusionVersion(assemblerVersion)) {
-    return assembleDecisionPromptV3Fusion(features, matchedSkillsInput, options);
+  if (isRefinedSkillVersion(assemblerVersion)) {
+    return assembleRefinedDecisionPrompt(features, matchedSkillsInput, options);
   }
-  const questions = options.questions ?? DECISION_QUESTIONS_V2;
-  const questionsSchemaVersion = options.questionsSchemaVersion ?? QUESTIONS_SCHEMA_VERSION_V2;
+  const questions = options.questions ?? SKILL_DECISION_QUESTIONS;
+  const questionsSchemaVersion = options.questionsSchemaVersion ?? SKILL_QUESTIONS_SCHEMA_VERSION;
 
   const { signal, koiV2, behavior, marketV2, intelV2, portfolio } = features;
   const sideLabel = signal.side === 'buy' ? 'LONG' : 'SHORT';

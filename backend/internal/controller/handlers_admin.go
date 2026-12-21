@@ -1,0 +1,973 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"connectrpc.com/connect"
+	"echelonfi/gen/echelon/admin"
+	"echelonfi/gen/echelon/admin/adminconnect"
+	"echelonfi/gen/echelon/common"
+	internalpb "echelonfi/gen/echelon/internalpb"
+	"echelonfi/gen/echelon/stream"
+	"echelonfi/internal/model/mq"
+	"echelonfi/internal/model/pg"
+	"echelonfi/internal/platform/buildinfo"
+)
+
+type radarAdminHandler struct {
+	gw *Gateway
+}
+
+var _ adminconnect.RadarAdminServiceHandler = (*radarAdminHandler)(nil)
+
+func (h *radarAdminHandler) ListFilterRulesets(ctx context.Context, _ *connect.Request[admin.ListFilterRulesetsRequest]) (*connect.Response[admin.ListFilterRulesetsResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	rs, err := h.gw.deps.PG.GetActiveFilterRuleset(ctx)
+	if err != nil {
+		if pg.IsNotFound(err) {
+			return connect.NewResponse(&admin.ListFilterRulesetsResponse{Pagination: &common.PaginationMeta{}}), nil
+		}
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.ListFilterRulesetsResponse{
+		Rulesets:   []*admin.FilterRulesetItem{toProtoFilterRuleset(rs)},
+		Pagination: &common.PaginationMeta{TotalCount: 1},
+	}), nil
+}
+
+func (h *radarAdminHandler) CreateFilterRuleset(ctx context.Context, req *connect.Request[admin.CreateFilterRulesetRequest]) (*connect.Response[admin.CreateFilterRulesetResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	canonical, err := CanonicalizeJSON([]byte(req.Msg.GetPreFilterConfigJson() + req.Msg.GetAntiCheatThresholdsJson()))
+	if err != nil {
+		canonical = []byte(req.Msg.GetPreFilterConfigJson())
+	}
+	hash := sha256Hex(canonical)
+	rs, err := h.gw.deps.PG.InsertFilterRuleset(ctx, pg.InsertFilterRulesetParams{
+		RulesetHash:           hash,
+		Name:                  req.Msg.GetName(),
+		Description:           req.Msg.GetDescription(),
+		Status:                "draft",
+		PreFilterConfig:       []byte(req.Msg.GetPreFilterConfigJson()),
+		AntiCheatThresholds:   []byte(req.Msg.GetAntiCheatThresholdsJson()),
+		CopyabilityWeights:    []byte(req.Msg.GetCopyabilityWeightsJson()),
+		StyleClassifierConfig: []byte(req.Msg.GetStyleClassifierConfigJson()),
+		ParentHash:            req.Msg.GetParentHash(),
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.CreateFilterRulesetResponse{Ruleset: toProtoFilterRuleset(rs)}), nil
+}
+
+func (h *radarAdminHandler) ActivateFilterRuleset(ctx context.Context, req *connect.Request[admin.ActivateFilterRulesetRequest]) (*connect.Response[admin.ActivateFilterRulesetResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	var activated pg.RadarFilterRuleset
+	if err := h.gw.deps.PG.RunInTx(ctx, func(txCtx context.Context) error {
+		if archErr := h.gw.deps.PG.ArchiveActiveFilterRuleset(txCtx); archErr != nil {
+			return fmt.Errorf("archive active filter ruleset: %w", archErr)
+		}
+		var actErr error
+		activated, actErr = h.gw.deps.PG.ActivateFilterRuleset(txCtx, req.Msg.GetRulesetHash())
+		if actErr != nil {
+			return fmt.Errorf("activate filter ruleset: %w", actErr)
+		}
+		return nil
+	}); err != nil {
+		return nil, MapError(ctx, err)
+	}
+	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
+		Scope:          "radar_rescore",
+		IdempotencyKey: "activate:" + req.Msg.GetRulesetHash(),
+		StreamName:     mq.StreamCmdWork,
+		Subject:        "cmd.radar.rescore",
+		TraceID:        RequestIDFromContext(ctx),
+		Summary:        map[string]string{"ruleset_hash": req.Msg.GetRulesetHash(), "reason": req.Msg.GetReason()},
+		PayloadMsg:     req.Msg,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.ActivateFilterRulesetResponse{
+		Ruleset: toProtoFilterRuleset(activated),
+		Receipt: res.Receipt,
+	}), nil
+}
+
+func (h *radarAdminHandler) TriggerRadarRescore(ctx context.Context, req *connect.Request[admin.TriggerRadarRescoreRequest]) (*connect.Response[admin.TriggerRadarRescoreResponse], error) {
+	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
+		Scope:          "radar_rescore",
+		IdempotencyKey: req.Msg.GetIdempotencyKey(),
+		StreamName:     mq.StreamCmdWork,
+		Subject:        "cmd.radar.rescore",
+		TraceID:        RequestIDFromContext(ctx),
+		Summary: map[string]string{
+			"signal_network": networkModeString(req.Msg.GetSignalNetwork()),
+			"ruleset_hash":   req.Msg.GetRulesetHash(),
+			"reason":         req.Msg.GetReason(),
+		},
+		PayloadMsg: req.Msg,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.TriggerRadarRescoreResponse{Receipt: res.Receipt}), nil
+}
+
+type intelAdminHandler struct {
+	gw *Gateway
+}
+
+var _ adminconnect.IntelAdminServiceHandler = (*intelAdminHandler)(nil)
+
+func (h *intelAdminHandler) ListIntelSources(ctx context.Context, req *connect.Request[admin.ListIntelSourcesRequest]) (*connect.Response[admin.ListIntelSourcesResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	rows, err := h.gw.deps.PG.ListIntelSources(ctx)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	sources := make([]*admin.IntelSourceItem, 0, len(rows))
+	for _, r := range rows {
+		if req.Msg.GetEnabledOnly() && !r.Enabled {
+			continue
+		}
+		if req.Msg.GetCategoryFilter() != "" && r.SourceCategory != req.Msg.GetCategoryFilter() {
+			continue
+		}
+		var fetchedMs int64
+		if r.LastSuccessAt != nil {
+			fetchedMs = r.LastSuccessAt.UTC().UnixMilli()
+		}
+		status := "ok"
+		if r.ConsecutiveFailures > 0 {
+			status = "degraded"
+		}
+		sources = append(sources, &admin.IntelSourceItem{
+			SourceKey:       r.SourceKey,
+			SourceCategory:  r.SourceCategory,
+			Lang:            r.Lang,
+			SourceUrl:       r.SourceURL,
+			PollIntervalSec: uint32(max(r.PollIntervalSec, 0)),
+			PubLagMs:        r.PubLagMs,
+			Enabled:         r.Enabled,
+			LastStatus:      status,
+			LastFetchedAtMs: fetchedMs,
+		})
+	}
+	return connect.NewResponse(&admin.ListIntelSourcesResponse{Sources: sources}), nil
+}
+
+func (h *intelAdminHandler) UpdateIntelSource(ctx context.Context, req *connect.Request[admin.UpdateIntelSourceRequest]) (*connect.Response[admin.UpdateIntelSourceResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	payload, err := json.Marshal(map[string]any{
+		"source_key":        req.Msg.GetSourceKey(),
+		"enabled":           req.Msg.GetEnabled(),
+		"poll_interval_sec": req.Msg.GetPollIntervalSec(),
+		"pub_lag_ms":        req.Msg.GetPubLagMs(),
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	saved, err := UpdateRuntimeConfigAtomic(ctx, h.gw.deps.PG, RuntimeConfigUpdateInput{
+		Namespace:   "intel_scraper",
+		ApplyMode:   "config_hot_reload",
+		PayloadJSON: payload,
+		Description: "update intel source " + req.Msg.GetSourceKey(),
+		UpdatedBy:   claims.SubjectID,
+		Reason:      req.Msg.GetReason(),
+		TraceID:     RequestIDFromContext(ctx),
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.UpdateIntelSourceResponse{
+		Source: &admin.IntelSourceItem{
+			SourceKey:       req.Msg.GetSourceKey(),
+			Enabled:         req.Msg.GetEnabled(),
+			PollIntervalSec: req.Msg.GetPollIntervalSec(),
+			PubLagMs:        req.Msg.GetPubLagMs(),
+		},
+		ConfigDigest: saved.ConfigDigest,
+	}), nil
+}
+
+func (h *intelAdminHandler) ListIntelTaxonomy(ctx context.Context, _ *connect.Request[admin.ListIntelTaxonomyRequest]) (*connect.Response[admin.ListIntelTaxonomyResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	rows, err := h.gw.deps.PG.ListActiveIntelCategories(ctx)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.IntelTaxonomyItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, &admin.IntelTaxonomyItem{
+			EventCategory:      r.EventCategory,
+			DefaultImpactScope: r.DefaultImpactScope,
+			DefaultPubLagMs:    r.DefaultPubLagMs,
+			RiskWeight:         r.RiskWeight.String(),
+			DefaultSeverity:    strconv.FormatInt(int64(r.DefaultSeverity), 10),
+			IsActive:           r.IsActive,
+		})
+	}
+	return connect.NewResponse(&admin.ListIntelTaxonomyResponse{Items: items}), nil
+}
+
+func (h *intelAdminHandler) UpsertIntelTaxonomy(ctx context.Context, req *connect.Request[admin.UpsertIntelTaxonomyRequest]) (*connect.Response[admin.UpsertIntelTaxonomyResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	item := req.Msg.GetItem()
+	payload, err := json.Marshal(item)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	saved, err := UpdateRuntimeConfigAtomic(ctx, h.gw.deps.PG, RuntimeConfigUpdateInput{
+		Namespace:   "intel_taxonomy",
+		ApplyMode:   "config_hot_reload",
+		PayloadJSON: payload,
+		Description: "upsert intel taxonomy " + item.GetEventCategory(),
+		UpdatedBy:   claims.SubjectID,
+		Reason:      req.Msg.GetReason(),
+		TraceID:     RequestIDFromContext(ctx),
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.UpsertIntelTaxonomyResponse{
+		Item:         item,
+		ConfigDigest: saved.ConfigDigest,
+	}), nil
+}
+
+func (h *intelAdminHandler) TriggerIntelScrape(ctx context.Context, req *connect.Request[admin.TriggerIntelScrapeRequest]) (*connect.Response[admin.TriggerIntelScrapeResponse], error) {
+	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
+		Scope:          "intel_scrape",
+		IdempotencyKey: req.Msg.GetIdempotencyKey(),
+		StreamName:     mq.StreamCmdWork,
+		Subject:        "cmd.intel.scrape",
+		TraceID:        RequestIDFromContext(ctx),
+		Summary:        map[string]any{"source_keys": req.Msg.GetSourceKeys(), "reason": req.Msg.GetReason()},
+		PayloadMsg:     req.Msg,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.TriggerIntelScrapeResponse{Receipt: res.Receipt}), nil
+}
+
+type decisionAdminHandler struct {
+	gw *Gateway
+}
+
+var _ adminconnect.DecisionAdminServiceHandler = (*decisionAdminHandler)(nil)
+
+func (h *decisionAdminHandler) ListPromptSkills(ctx context.Context, _ *connect.Request[admin.ListPromptSkillsRequest]) (*connect.Response[admin.ListPromptSkillsResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	rows, err := h.gw.deps.PG.ListActivePromptSkills(ctx)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.PromptSkillItem, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, &admin.PromptSkillItem{
+			SkillId:         r.SkillID,
+			SkillDigest:     r.SkillDigest,
+			Title:           r.Name,
+			ContentMarkdown: r.PromptBlockEn,
+			IsActive:        r.Status == "active",
+			UpdatedAtMs:     r.UpdatedAt.UTC().UnixMilli(),
+		})
+	}
+	return connect.NewResponse(&admin.ListPromptSkillsResponse{
+		Skills:     items,
+		Pagination: &common.PaginationMeta{TotalCount: uint64(len(items))},
+	}), nil
+}
+
+func (h *decisionAdminHandler) UpsertPromptSkill(ctx context.Context, req *connect.Request[admin.UpsertPromptSkillRequest]) (*connect.Response[admin.UpsertPromptSkillResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	digest := sha256Hex([]byte(req.Msg.GetContentMarkdown()))
+	status := "draft"
+	if req.Msg.GetActivate() {
+		status = "active"
+	}
+	saved, err := h.gw.deps.PG.InsertPromptSkill(ctx, pg.InsertPromptSkillParams{
+		SkillID:       req.Msg.GetSkillId(),
+		SkillDigest:   digest,
+		Name:          req.Msg.GetTitle(),
+		Category:      "decision",
+		Status:        status,
+		Priority:      100,
+		PromptBlockEn: req.Msg.GetContentMarkdown(),
+		MaxTokens:     1024,
+		ChangeNotes:   req.Msg.GetReason(),
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.UpsertPromptSkillResponse{
+		Skill: &admin.PromptSkillItem{
+			SkillId:         saved.SkillID,
+			SkillDigest:     saved.SkillDigest,
+			Title:           saved.Name,
+			ContentMarkdown: saved.PromptBlockEn,
+			IsActive:        saved.Status == "active",
+			UpdatedAtMs:     saved.UpdatedAt.UTC().UnixMilli(),
+		},
+	}), nil
+}
+
+func (h *decisionAdminHandler) ListPromptCacheEntries(ctx context.Context, _ *connect.Request[admin.ListPromptCacheEntriesRequest]) (*connect.Response[admin.ListPromptCacheEntriesResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	total, err := h.gw.deps.PG.CountPromptCache(ctx)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.ListPromptCacheEntriesResponse{
+		Entries:    []*admin.PromptCacheEntry{},
+		Pagination: &common.PaginationMeta{TotalCount: uint64(max(total, 0))},
+	}), nil
+}
+
+func (h *decisionAdminHandler) TriggerDecisionEval(ctx context.Context, req *connect.Request[admin.TriggerDecisionEvalRequest]) (*connect.Response[admin.TriggerDecisionEvalResponse], error) {
+	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
+		Scope:          "decision_eval",
+		IdempotencyKey: req.Msg.GetIdempotencyKey(),
+		StreamName:     mq.StreamCmdWork,
+		Subject:        "cmd.decision.eval",
+		TraceID:        RequestIDFromContext(ctx),
+		Summary:        map[string]any{"dataset_split": req.Msg.GetDatasetSplit(), "skill_digests": req.Msg.GetSkillDigests()},
+		PayloadMsg:     req.Msg,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.TriggerDecisionEvalResponse{Receipt: res.Receipt}), nil
+}
+
+type opsAdminHandler struct {
+	gw *Gateway
+}
+
+var _ adminconnect.OpsAdminServiceHandler = (*opsAdminHandler)(nil)
+
+func (h *opsAdminHandler) ListExperimentRounds(_ context.Context, _ *connect.Request[admin.ListExperimentRoundsRequest]) (*connect.Response[admin.ListExperimentRoundsResponse], error) {
+	return connect.NewResponse(&admin.ListExperimentRoundsResponse{
+		Rounds:     []*admin.ExperimentRoundItem{},
+		Pagination: &common.PaginationMeta{},
+	}), nil
+}
+
+func (h *opsAdminHandler) GetExperimentRound(ctx context.Context, req *connect.Request[admin.GetExperimentRoundRequest]) (*connect.Response[admin.GetExperimentRoundResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	r, err := h.gw.deps.PG.GetExperimentRound(ctx, req.Msg.GetRoundId())
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	var completedMs int64
+	if r.CompletedAt != nil {
+		completedMs = r.CompletedAt.UTC().UnixMilli()
+	}
+	return connect.NewResponse(&admin.GetExperimentRoundResponse{
+		Round: &admin.ExperimentRoundItem{
+			RoundId:            r.ID,
+			RoundCode:          r.RoundCode,
+			ExperimentType:     r.ExperimentType,
+			DatasetSplit:       r.DatasetSplit,
+			HoldoutConsumed:    r.HoldoutConsumed,
+			TimeRange:          &common.TimeRange{StartMs: r.WindowStartMs, EndMs: r.WindowEndMs},
+			KoiRulesetHash:     r.KoiRulesetHash,
+			Status:             r.Status,
+			LeakageAuditPassed: r.LeakageAuditPassed,
+			OverfitCheckPassed: r.OverfitCheckPassed,
+			Hypothesis:         r.Hypothesis,
+			Conclusion:         r.Conclusion,
+			WikiPagePath:       r.WikiPagePath,
+			CreatedAtMs:        r.CreatedAt.UTC().UnixMilli(),
+			CompletedAtMs:      completedMs,
+		},
+		MetricsReportJson:      string(r.CandidateMetrics),
+		LeakageAuditReportJson: string(r.LeakageAuditReport),
+	}), nil
+}
+
+func (h *opsAdminHandler) TriggerResearchRound(ctx context.Context, req *connect.Request[admin.TriggerResearchRoundRequest]) (*connect.Response[admin.TriggerResearchRoundResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	if h.gw.deps.Clients.Research == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	resp, err := h.gw.deps.Clients.Research.TriggerResearchRoundInternal(ctx, connect.NewRequest(&internalpb.TriggerResearchRoundInternalRequest{
+		ExperimentType: req.Msg.GetExperimentType(),
+		DatasetSplit:   req.Msg.GetDatasetSplit(),
+		TimeRange:      req.Msg.GetTimeRange(),
+		Hypothesis:     req.Msg.GetHypothesis(),
+		Actor:          claims.SubjectID,
+		IdempotencyKey: req.Msg.GetIdempotencyKey(),
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("research TriggerResearchRoundInternal: %w", err)
+	}
+	return connect.NewResponse(&admin.TriggerResearchRoundResponse{
+		RoundId: resp.Msg.GetRoundId(),
+		Receipt: resp.Msg.GetReceipt(),
+	}), nil
+}
+
+func (h *opsAdminHandler) ListProposals(ctx context.Context, req *connect.Request[admin.ListProposalsRequest]) (*connect.Response[admin.ListProposalsResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	limit, offset := parsePagination(req.Msg.GetPagination(), 20)
+	rows, err := h.gw.deps.PG.ListProposalsByStatus(ctx, req.Msg.GetStatusFilter(), limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.ProposalItem, 0, len(rows))
+	for _, r := range rows {
+		if req.Msg.GetTargetServiceFilter() != "" && r.TargetService != req.Msg.GetTargetServiceFilter() {
+			continue
+		}
+		items = append(items, &admin.ProposalItem{
+			ProposalId:             r.ID,
+			RoundId:                r.RoundID,
+			TargetService:          r.TargetService,
+			ProposalType:           r.ProposalType,
+			Title:                  r.Title,
+			Status:                 r.Status,
+			TargetArtifactDigest:   r.TargetArtifactDigest,
+			BaselineArtifactDigest: r.BaselineArtifactDigest,
+			GitBranch:              r.GitBranch,
+			PrUrl:                  r.PrURL,
+			GitCommitSha:           r.GitCommitSha,
+			PrevCommitSha:          r.PrevCommitSha,
+			DeployedImageTag:       r.DeployedImageTag,
+			DiffSummaryJson:        string(r.DiffSummary),
+			MetricsComparisonJson:  string(r.MetricsComparison),
+			ReviewedBy:             r.ReviewedBy,
+			ReviewComment:          r.ReviewComment,
+			CreatedAtMs:            r.CreatedAt.UTC().UnixMilli(),
+			UpdatedAtMs:            r.UpdatedAt.UTC().UnixMilli(),
+		})
+	}
+	return connect.NewResponse(&admin.ListProposalsResponse{
+		Proposals:  items,
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+	}), nil
+}
+
+func (h *opsAdminHandler) ApproveProposal(ctx context.Context, req *connect.Request[admin.ApproveProposalRequest]) (*connect.Response[admin.ApproveProposalResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	if h.gw.deps.Clients.Research == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	if req.Msg.GetDecision() == admin.ProposalDecision_PROPOSAL_DECISION_REJECT {
+		_, err := h.gw.deps.Clients.Research.RejectProposalInternal(ctx, connect.NewRequest(&internalpb.RejectProposalInternalRequest{
+			ProposalId: req.Msg.GetProposalId(),
+			Actor:      claims.SubjectID,
+			Reason:     req.Msg.GetReason(),
+		}))
+		if err != nil {
+			return nil, fmt.Errorf("research RejectProposalInternal: %w", err)
+		}
+		return connect.NewResponse(&admin.ApproveProposalResponse{
+			ProposalId: req.Msg.GetProposalId(),
+			Decision:   admin.ProposalDecision_PROPOSAL_DECISION_REJECT,
+		}), nil
+	}
+	resp, err := h.gw.deps.Clients.Research.ApproveProposalRelease(ctx, connect.NewRequest(&internalpb.ApproveProposalReleaseRequest{
+		ProposalId:     req.Msg.GetProposalId(),
+		ExpectedDigest: req.Msg.GetExpectedDigest(),
+		Actor:          claims.SubjectID,
+		Comment:        req.Msg.GetReason(),
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("research ApproveProposalRelease: %w", err)
+	}
+	return connect.NewResponse(&admin.ApproveProposalResponse{
+		ProposalId: resp.Msg.GetProposalId(),
+		Decision:   admin.ProposalDecision_PROPOSAL_DECISION_APPROVE,
+		Receipt:    resp.Msg.GetReceipt(),
+	}), nil
+}
+
+func (h *opsAdminHandler) RejectProposal(ctx context.Context, req *connect.Request[admin.RejectProposalRequest]) (*connect.Response[admin.RejectProposalResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	if h.gw.deps.Clients.Research == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	resp, err := h.gw.deps.Clients.Research.RejectProposalInternal(ctx, connect.NewRequest(&internalpb.RejectProposalInternalRequest{
+		ProposalId: req.Msg.GetProposalId(),
+		Actor:      claims.SubjectID,
+		Reason:     req.Msg.GetReason(),
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("research RejectProposalInternal: %w", err)
+	}
+	return connect.NewResponse(&admin.RejectProposalResponse{
+		ProposalId: resp.Msg.GetProposalId(),
+		Status:     resp.Msg.GetStatus(),
+	}), nil
+}
+
+func (h *opsAdminHandler) RollbackModel(ctx context.Context, req *connect.Request[admin.RollbackModelRequest]) (*connect.Response[admin.RollbackModelResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	if h.gw.deps.Clients.Research == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	resp, err := h.gw.deps.Clients.Research.RollbackProposal(ctx, connect.NewRequest(&internalpb.RollbackProposalRequest{
+		ProposalId: req.Msg.GetProposalId(),
+		Actor:      claims.SubjectID,
+		Reason:     req.Msg.GetReason(),
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("research RollbackProposal: %w", err)
+	}
+	return connect.NewResponse(&admin.RollbackModelResponse{
+		ProposalId:      resp.Msg.GetProposalId(),
+		TargetCommitSha: resp.Msg.GetTargetCommitSha(),
+		Receipt:         resp.Msg.GetReceipt(),
+	}), nil
+}
+
+func (h *opsAdminHandler) ListDeadLetters(ctx context.Context, req *connect.Request[admin.ListDeadLettersRequest]) (*connect.Response[admin.ListDeadLettersResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
+	rows, err := h.gw.deps.PG.ListDeadLetterEvents(ctx, req.Msg.GetStatusFilter(), limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.DeadLetterItem, 0, len(rows))
+	for _, r := range rows {
+		if req.Msg.GetStreamFilter() != "" && r.OriginalStream != req.Msg.GetStreamFilter() {
+			continue
+		}
+		var replayedMs int64
+		if r.ReplayedAt != nil {
+			replayedMs = r.ReplayedAt.UTC().UnixMilli()
+		}
+		items = append(items, &admin.DeadLetterItem{
+			Id:                r.ID,
+			EventId:           r.EventID,
+			OriginalStream:    r.OriginalStream,
+			OriginalSubject:   r.OriginalSubject,
+			ConsumerName:      r.ConsumerName,
+			ContractDigest:    r.ContractDigest,
+			SchemaFingerprint: r.SchemaFingerprint,
+			FailureReason:     r.FailureReason,
+			DeliverCount:      uint32(max(r.DeliverCount, 0)),
+			Status:            r.Status,
+			ReplayedBy:        r.ReplayedBy,
+			CreatedAtMs:       r.CreatedAt.UTC().UnixMilli(),
+			ReplayedAtMs:      replayedMs,
+		})
+	}
+	return connect.NewResponse(&admin.ListDeadLettersResponse{
+		Items:      items,
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+	}), nil
+}
+
+func (h *opsAdminHandler) ReplayDeadLetter(ctx context.Context, req *connect.Request[admin.ReplayDeadLetterRequest]) (*connect.Response[admin.ReplayDeadLetterResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	if _, err := h.gw.deps.PG.MarkDeadLetterReplayed(ctx, req.Msg.GetDeadLetterId(), claims.SubjectID, req.Msg.GetNote()); err != nil {
+		return nil, MapError(ctx, err)
+	}
+	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
+		Scope:          "radar_rescore",
+		IdempotencyKey: "replay:" + req.Msg.GetIdempotencyKey(),
+		StreamName:     mq.StreamCmdWork,
+		Subject:        "cmd.dlq.replay",
+		TraceID:        RequestIDFromContext(ctx),
+		Summary:        map[string]string{"dead_letter_id": req.Msg.GetDeadLetterId(), "note": req.Msg.GetNote()},
+		PayloadMsg:     req.Msg,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.ReplayDeadLetterResponse{
+		DeadLetterId: req.Msg.GetDeadLetterId(),
+		Receipt:      res.Receipt,
+	}), nil
+}
+
+func (h *opsAdminHandler) GetDataCoverage(ctx context.Context, req *connect.Request[admin.GetDataCoverageRequest]) (*connect.Response[admin.GetDataCoverageResponse], error) {
+	if h.gw.deps.CH == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	parts, err := h.gw.deps.CH.GetTableRowCounts(ctx, req.Msg.GetDatabaseFilter())
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	disks, err := h.gw.deps.CH.GetDiskWatermarks(ctx)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	tables := make([]*admin.TableStorageStatusItem, 0, len(parts))
+	for _, p := range parts {
+		tables = append(tables, &admin.TableStorageStatusItem{
+			Database:           req.Msg.GetDatabaseFilter(),
+			TableName:          p.Table,
+			ApproxRows:         p.ApproxRows,
+			BytesOnDisk:        p.BytesOnDisk,
+			BytesUncompressed:  p.BytesUncompressed,
+			CompressRatio:      strconv.FormatFloat(p.CompressRatio, 'f', 2, 64),
+			ActiveParts:        p.ActiveParts,
+			MinPartitionTimeMs: p.MinPartitionTime.UTC().UnixMilli(),
+			MaxPartitionTimeMs: p.MaxPartitionTime.UTC().UnixMilli(),
+			LastModifiedAtMs:   p.LastModifiedAt.UTC().UnixMilli(),
+		})
+	}
+	diskItems := make([]*admin.DiskWatermarkItem, 0, len(disks))
+	for _, d := range disks {
+		diskItems = append(diskItems, &admin.DiskWatermarkItem{
+			DiskName:         d.Name,
+			MountPath:        d.Path,
+			TotalBytes:       d.TotalSpaceBytes,
+			FreeBytes:        d.EffectiveFree,
+			ChFreePct:        strconv.FormatFloat(d.FreePct, 'f', 2, 64),
+			EffectiveFreePct: strconv.FormatFloat(d.FreePct, 'f', 2, 64),
+			AlertLevel:       string(d.AlertLevel),
+		})
+	}
+	return connect.NewResponse(&admin.GetDataCoverageResponse{
+		Tables:       tables,
+		Disks:        diskItems,
+		ObservedAtMs: time.Now().UTC().UnixMilli(),
+	}), nil
+}
+
+func (h *opsAdminHandler) GetSyncStatus(_ context.Context, _ *connect.Request[admin.GetSyncStatusRequest]) (*connect.Response[admin.GetSyncStatusResponse], error) {
+	return connect.NewResponse(&admin.GetSyncStatusResponse{
+		Watermarks:   []*admin.SyncWatermarkItem{},
+		ObservedAtMs: time.Now().UTC().UnixMilli(),
+	}), nil
+}
+
+func (h *opsAdminHandler) ListAsyncTasks(ctx context.Context, req *connect.Request[admin.ListAsyncTasksRequest]) (*connect.Response[admin.ListAsyncTasksResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
+	rows, err := h.gw.deps.PG.ListAsyncTasks(ctx, req.Msg.GetScopeFilter(), asyncStatusFilterString(req.Msg.GetStatusFilter()), limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.AdminAsyncTaskItem, 0, len(rows))
+	for _, r := range rows {
+		if req.Msg.GetSubjectIdFilter() != "" && r.UserID != req.Msg.GetSubjectIdFilter() {
+			continue
+		}
+		items = append(items, &admin.AdminAsyncTaskItem{
+			TaskId:          r.TaskID,
+			Scope:           r.Scope,
+			SubjectId:       r.UserID,
+			Status:          mapAsyncTaskStatus(r.Status),
+			ProgressPct:     uint32(max(r.ProgressPct, 0)),
+			ProgressMessage: r.ProgressMessage,
+			ErrorCode:       r.ErrorCode,
+			ErrorMessage:    r.ErrorMessage,
+			ConfigDigest:    r.ConfigDigest,
+			CreatedAtMs:     r.CreatedAt.UTC().UnixMilli(),
+			UpdatedAtMs:     r.UpdatedAt.UTC().UnixMilli(),
+		})
+	}
+	return connect.NewResponse(&admin.ListAsyncTasksResponse{
+		Tasks:      items,
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+	}), nil
+}
+
+func (h *opsAdminHandler) CancelAsyncTask(ctx context.Context, req *connect.Request[admin.CancelAsyncTaskRequest]) (*connect.Response[admin.CancelAsyncTaskResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	code := "admin_cancelled"
+	reason := req.Msg.GetReason()
+	task, err := h.gw.deps.PG.UpdateAsyncTaskTerminal(ctx, pg.UpdateAsyncTaskTerminalParams{
+		TaskID:       req.Msg.GetTaskId(),
+		Status:       "cancelled",
+		ErrorCode:    &code,
+		ErrorMessage: &reason,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.CancelAsyncTaskResponse{
+		TaskId: task.TaskID,
+		Status: mapAsyncTaskStatus(task.Status),
+	}), nil
+}
+
+func (h *opsAdminHandler) ListRuntimeConfigs(ctx context.Context, req *connect.Request[admin.ListRuntimeConfigsRequest]) (*connect.Response[admin.ListRuntimeConfigsResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
+	rows, err := h.gw.deps.PG.ListRuntimeConfigs(ctx, req.Msg.GetConfigNamespaceFilter(), limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.RuntimeConfigItem, 0, len(rows))
+	for _, r := range rows {
+		if req.Msg.GetActiveOnly() && !r.IsActive {
+			continue
+		}
+		var activatedMs int64
+		if r.ActivatedAt != nil {
+			activatedMs = r.ActivatedAt.UTC().UnixMilli()
+		}
+		items = append(items, &admin.RuntimeConfigItem{
+			ConfigNamespace: r.Namespace,
+			ConfigDigest:    r.ConfigDigest,
+			ApplyMode:       r.ApplyMode,
+			PayloadJson:     string(r.ValueJSON),
+			IsActive:        r.IsActive,
+			Status:          r.Status,
+			Description:     r.Description,
+			UpdatedBy:       r.UpdatedBy,
+			Reason:          r.Reason,
+			ActivatedAtMs:   activatedMs,
+			CreatedAtMs:     r.CreatedAt.UTC().UnixMilli(),
+		})
+	}
+	return connect.NewResponse(&admin.ListRuntimeConfigsResponse{
+		Configs:    items,
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+	}), nil
+}
+
+func (h *opsAdminHandler) UpdateRuntimeConfig(ctx context.Context, req *connect.Request[admin.UpdateRuntimeConfigRequest]) (*connect.Response[admin.UpdateRuntimeConfigResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	saved, err := UpdateRuntimeConfigAtomic(ctx, h.gw.deps.PG, RuntimeConfigUpdateInput{
+		Namespace:      req.Msg.GetConfigNamespace(),
+		ExpectedDigest: req.Msg.GetExpectedConfigDigest(),
+		ApplyMode:      req.Msg.GetApplyMode(),
+		PayloadJSON:    []byte(req.Msg.GetPayloadJson()),
+		UpdatedBy:      claims.SubjectID,
+		Reason:         req.Msg.GetReason(),
+		TraceID:        RequestIDFromContext(ctx),
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	return connect.NewResponse(&admin.UpdateRuntimeConfigResponse{
+		ConfigNamespace: saved.Namespace,
+		ConfigDigest:    saved.ConfigDigest,
+		UpdatedAtMs:     time.Now().UTC().UnixMilli(),
+	}), nil
+}
+
+func (h *opsAdminHandler) ListAlertEvents(ctx context.Context, req *connect.Request[admin.ListAlertEventsRequest]) (*connect.Response[admin.ListAlertEventsResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
+	rows, err := h.gw.deps.PG.ListAlertEvents(ctx, req.Msg.GetStatusFilter(), limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.AlertEventItem, 0, len(rows))
+	for _, r := range rows {
+		if req.Msg.GetSeverityFilter() != "" && r.Severity != req.Msg.GetSeverityFilter() {
+			continue
+		}
+		items = append(items, &admin.AlertEventItem{
+			AlertId:         r.ID,
+			DedupKey:        r.DedupKey,
+			Severity:        r.Severity,
+			SourceService:   r.SourceService,
+			Category:        r.Category,
+			Title:           r.Title,
+			Summary:         r.Summary,
+			Status:          r.Status,
+			OccurrenceCount: uint32(max(r.OccurrenceCount, 0)),
+			SuppressedCount: uint32(max(r.SuppressedCount, 0)),
+			AcknowledgedBy:  r.AcknowledgedBy,
+			FirstSeenAtMs:   r.FirstSeenAt.UTC().UnixMilli(),
+			LastSeenAtMs:    r.LastSeenAt.UTC().UnixMilli(),
+		})
+	}
+	return connect.NewResponse(&admin.ListAlertEventsResponse{
+		Alerts:     items,
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+	}), nil
+}
+
+func (h *opsAdminHandler) AckAlertEvent(ctx context.Context, req *connect.Request[admin.AckAlertEventRequest]) (*connect.Response[admin.AckAlertEventResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	ev, err := h.gw.deps.PG.AckAlertEvent(ctx, req.Msg.GetAlertId(), claims.SubjectID)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	var ackMs int64
+	if ev.AcknowledgedAt != nil {
+		ackMs = ev.AcknowledgedAt.UTC().UnixMilli()
+	}
+	return connect.NewResponse(&admin.AckAlertEventResponse{
+		AlertId:          ev.ID,
+		Status:           ev.Status,
+		AcknowledgedAtMs: ackMs,
+	}), nil
+}
+
+func (h *opsAdminHandler) ForceRotateAgent(ctx context.Context, req *connect.Request[admin.ForceRotateAgentRequest]) (*connect.Response[admin.ForceRotateAgentResponse], error) {
+	claims, _ := ClaimsFromContext(ctx)
+	if h.gw.deps.Clients.Vault == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	resp, err := h.gw.deps.Clients.Vault.VaultForceRotateAgent(ctx, connect.NewRequest(&internalpb.VaultForceRotateAgentRequest{
+		AccountId:        req.Msg.GetAccountId(),
+		ExecutionNetwork: req.Msg.GetExecutionNetwork(),
+		Actor:            claims.SubjectID,
+		Reason:           req.Msg.GetReason(),
+		IdempotencyKey:   req.Msg.GetIdempotencyKey(),
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("vault VaultForceRotateAgent: %w", err)
+	}
+	return connect.NewResponse(&admin.ForceRotateAgentResponse{
+		AccountId:  resp.Msg.GetAccountId(),
+		RenewState: resp.Msg.GetRenewState(),
+		Receipt:    resp.Msg.GetReceipt(),
+	}), nil
+}
+
+func (h *opsAdminHandler) GetSystemStatus(ctx context.Context, _ *connect.Request[admin.GetSystemStatusRequest]) (*connect.Response[admin.GetSystemStatusResponse], error) {
+	nowMs := time.Now().UTC().UnixMilli()
+	info := buildinfo.Snapshot("gateway")
+	services := []*admin.ServiceStatusItem{
+		{
+			ServiceName: "gateway",
+			Status:      admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY,
+			BuildSha:    info.GitSHA,
+		},
+	}
+	if h.gw.deps.PG != nil {
+		st := admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
+		if h.gw.deps.PG.Ping(ctx) != nil {
+			st = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_UNAVAILABLE
+		}
+		services = append(services, &admin.ServiceStatusItem{ServiceName: "postgres", Status: st})
+	}
+	if h.gw.deps.Valkey != nil {
+		st := admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
+		if h.gw.deps.Valkey.Ping(ctx) != nil {
+			st = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_UNAVAILABLE
+		}
+		services = append(services, &admin.ServiceStatusItem{ServiceName: "valkey", Status: st})
+	}
+	if h.gw.deps.Clients.Engine != nil {
+		if resp, err := h.gw.deps.Clients.Engine.GetEngineHealth(ctx, connect.NewRequest(&internalpb.GetEngineHealthRequest{})); err == nil {
+			services = append(services, &admin.ServiceStatusItem{
+				ServiceName:  resp.Msg.GetServiceName(),
+				InstanceId:   resp.Msg.GetInstanceId(),
+				Status:       admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY,
+				BuildSha:     resp.Msg.GetBuildSha(),
+				ConfigDigest: resp.Msg.GetConfigDigest(),
+			})
+		}
+	}
+	diskItems := make([]*admin.DiskWatermarkItem, 0)
+	if h.gw.deps.CH != nil {
+		if disks, err := h.gw.deps.CH.GetDiskWatermarks(ctx); err == nil {
+			for _, d := range disks {
+				diskItems = append(diskItems, &admin.DiskWatermarkItem{
+					DiskName:         d.Name,
+					MountPath:        d.Path,
+					TotalBytes:       d.TotalSpaceBytes,
+					FreeBytes:        d.EffectiveFree,
+					ChFreePct:        strconv.FormatFloat(d.FreePct, 'f', 2, 64),
+					EffectiveFreePct: strconv.FormatFloat(d.FreePct, 'f', 2, 64),
+					AlertLevel:       string(d.AlertLevel),
+				})
+			}
+		}
+	}
+	return connect.NewResponse(&admin.GetSystemStatusResponse{
+		Services:     services,
+		Disks:        diskItems,
+		ObservedAtMs: nowMs,
+	}), nil
+}
+
+func (h *opsAdminHandler) WatchJobLogs(ctx context.Context, req *connect.Request[admin.WatchJobLogsRequest], srv *connect.ServerStream[admin.WatchJobLogsResponse]) error {
+	claims, ok := ClaimsFromContext(ctx)
+	if !ok {
+		return NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
+	}
+	topic := "ops.task." + req.Msg.GetTaskId()
+	if err := h.gw.hub.Serve(ctx, claims, []string{topic}, req.Msg.GetLastEventId(), func(env *stream.StreamEnvelope) error {
+		return srv.Send(&admin.WatchJobLogsResponse{Envelope: env})
+	}); err != nil {
+		return fmt.Errorf("watch job logs stream: %w", err)
+	}
+	return nil
+}
+
+func toProtoFilterRuleset(rs pg.RadarFilterRuleset) *admin.FilterRulesetItem {
+	var actMs int64
+	if rs.ActivatedAt != nil {
+		actMs = rs.ActivatedAt.UTC().UnixMilli()
+	}
+	return &admin.FilterRulesetItem{
+		RulesetHash:               rs.RulesetHash,
+		Name:                      rs.Name,
+		Description:               rs.Description,
+		Status:                    rs.Status,
+		PreFilterConfigJson:       string(rs.PreFilterConfig),
+		AntiCheatThresholdsJson:   string(rs.AntiCheatThresholds),
+		CopyabilityWeightsJson:    string(rs.CopyabilityWeights),
+		StyleClassifierConfigJson: string(rs.StyleClassifierConfig),
+		OosValidationSummaryJson:  string(rs.OosValidationSummary),
+		ParentHash:                rs.ParentHash,
+		ActivatedAtMs:             actMs,
+		CreatedAtMs:               rs.CreatedAt.UTC().UnixMilli(),
+	}
+}
+
+func asyncStatusFilterString(s common.AsyncTaskStatus) string {
+	switch s {
+	case common.AsyncTaskStatus_ASYNC_TASK_STATUS_PENDING:
+		return "accepted"
+	case common.AsyncTaskStatus_ASYNC_TASK_STATUS_RUNNING:
+		return "running"
+	case common.AsyncTaskStatus_ASYNC_TASK_STATUS_PAUSED:
+		return "paused"
+	case common.AsyncTaskStatus_ASYNC_TASK_STATUS_SUCCEEDED:
+		return "succeeded"
+	case common.AsyncTaskStatus_ASYNC_TASK_STATUS_FAILED:
+		return "failed"
+	case common.AsyncTaskStatus_ASYNC_TASK_STATUS_CANCELLED:
+		return "cancelled"
+	case common.AsyncTaskStatus_ASYNC_TASK_STATUS_UNSPECIFIED:
+		return ""
+	default:
+		return ""
+	}
+}

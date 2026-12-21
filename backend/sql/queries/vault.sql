@@ -147,3 +147,52 @@ WHERE phase IN ('staged', 'approving', 'verifying', 'failed')
   AND (lease_expires_at IS NULL OR lease_expires_at < NOW())
 ORDER BY next_retry_at ASC NULLS FIRST
 LIMIT $1;
+
+-- name: GetAccountByID :one
+SELECT * FROM vault.accounts
+WHERE id = $1;
+
+-- name: UpdateTransferResult :one
+UPDATE vault.transfers
+SET status = $2,
+    tx_hash = sqlc.narg('tx_hash'),
+    error_message = sqlc.narg('error_message'),
+    updated_at = $3
+WHERE id = $1
+RETURNING *;
+
+-- name: GetRenewLease :one
+SELECT * FROM vault.agent_renew_leases
+WHERE account_id = $1;
+
+-- name: RenewLeaseHeartbeat :one
+UPDATE vault.agent_renew_leases
+SET lease_expires_at = $4,
+    updated_at = NOW()
+WHERE account_id = $1
+  AND lease_owner = $2
+  AND fence_token = $3
+RETURNING *;
+
+-- name: UpdateRenewPhase :one
+UPDATE vault.agent_renew_leases
+SET phase = $4,
+    updated_at = $5
+WHERE account_id = $1
+  AND lease_owner = $2
+  AND fence_token = $3
+RETURNING *;
+
+-- name: MarkRenewFailed :one
+UPDATE vault.agent_renew_leases
+SET phase = 'failed',
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    attempts = $4,
+    next_retry_at = $5,
+    last_error = $6,
+    updated_at = $7
+WHERE account_id = $1
+  AND lease_owner = $2
+  AND fence_token = $3
+RETURNING *;

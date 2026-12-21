@@ -42,6 +42,7 @@ type Querier interface {
 	DecrementPendingRiskCount(ctx context.Context, arg DecrementPendingRiskCountParams) error
 	EnsurePositionEpochRow(ctx context.Context, arg EnsurePositionEpochRowParams) (EnginePositionEpoch, error)
 	FinishAgentRenewLease(ctx context.Context, arg FinishAgentRenewLeaseParams) (VaultAgentRenewLease, error)
+	GetAccountByID(ctx context.Context, id pgtype.UUID) (VaultAccount, error)
 	GetActiveFilterRuleset(ctx context.Context) (RadarFilterRuleset, error)
 	GetActiveRuntimeConfig(ctx context.Context, namespace string) (OpsRuntimeConfig, error)
 	GetAsyncTaskByID(ctx context.Context, taskID pgtype.UUID) (OpsAsyncTask, error)
@@ -51,6 +52,7 @@ type Querier interface {
 	GetOrderByCloid(ctx context.Context, lower string) (EngineOrder, error)
 	GetPromptCache(ctx context.Context, arg GetPromptCacheParams) (DecisionPromptCache, error)
 	GetProposal(ctx context.Context, id pgtype.UUID) (ResearchProposal, error)
+	GetRenewLease(ctx context.Context, accountID pgtype.UUID) (VaultAgentRenewLease, error)
 	GetRuntimeConfigByDigest(ctx context.Context, arg GetRuntimeConfigByDigestParams) (OpsRuntimeConfig, error)
 	GetSubscriptionByID(ctx context.Context, id pgtype.UUID) (EngineSubscription, error)
 	GetSyncWatermark(ctx context.Context, arg GetSyncWatermarkParams) (CollectorSyncWatermark, error)
@@ -118,6 +120,7 @@ type Querier interface {
 	MarkMsgOutboxDead(ctx context.Context, arg MarkMsgOutboxDeadParams) error
 	MarkMsgOutboxRetry(ctx context.Context, arg MarkMsgOutboxRetryParams) error
 	MarkMsgOutboxSent(ctx context.Context, eventID pgtype.UUID) error
+	MarkRenewFailed(ctx context.Context, arg MarkRenewFailedParams) (VaultAgentRenewLease, error)
 	MarkSyncWatermarkFailed(ctx context.Context, arg MarkSyncWatermarkFailedParams) error
 	ReadObservedOpenEpoch(ctx context.Context, arg ReadObservedOpenEpochParams) (ReadObservedOpenEpochRow, error)
 	RecordOrderSubmitting(ctx context.Context, arg RecordOrderSubmittingParams) (EngineOrder, error)
@@ -126,6 +129,7 @@ type Querier interface {
 	ReleaseEpochLease(ctx context.Context, arg ReleaseEpochLeaseParams) (ReleaseEpochLeaseRow, error)
 	RenewBacktestJobLease(ctx context.Context, arg RenewBacktestJobLeaseParams) (BacktestJob, error)
 	RenewEpochLease(ctx context.Context, arg RenewEpochLeaseParams) (RenewEpochLeaseRow, error)
+	RenewLeaseHeartbeat(ctx context.Context, arg RenewLeaseHeartbeatParams) (VaultAgentRenewLease, error)
 	RenewShardLease(ctx context.Context, arg RenewShardLeaseParams) (CollectorShardLease, error)
 	ResolveAlertEvent(ctx context.Context, dedupKey string) (OpsAlertEvent, error)
 	ResolveStopLossRepairTask(ctx context.Context, arg ResolveStopLossRepairTaskParams) (EngineStopLossRepairTask, error)
@@ -142,10 +146,12 @@ type Querier interface {
 	UpdateChArchiveOutboxStatus(ctx context.Context, arg UpdateChArchiveOutboxStatusParams) (OpsChArchiveOutbox, error)
 	UpdateExperimentRoundResult(ctx context.Context, arg UpdateExperimentRoundResultParams) (ResearchExperimentRound, error)
 	UpdateIntelSourceHealth(ctx context.Context, arg UpdateIntelSourceHealthParams) error
+	UpdateRenewPhase(ctx context.Context, arg UpdateRenewPhaseParams) (VaultAgentRenewLease, error)
 	UpdateSignalDispatchStatus(ctx context.Context, arg UpdateSignalDispatchStatusParams) error
 	UpdateSubscriptionCoinRoutes(ctx context.Context, arg UpdateSubscriptionCoinRoutesParams) (EngineSubscription, error)
 	UpdateSubscriptionRisk(ctx context.Context, arg UpdateSubscriptionRiskParams) (EngineSubscription, error)
 	UpdateSubscriptionStatus(ctx context.Context, arg UpdateSubscriptionStatusParams) (EngineSubscription, error)
+	UpdateTransferResult(ctx context.Context, arg UpdateTransferResultParams) (VaultTransfer, error)
 	UpsertAccount(ctx context.Context, arg UpsertAccountParams) (VaultAccount, error)
 	UpsertAlertEvent(ctx context.Context, arg UpsertAlertEventParams) (OpsAlertEvent, error)
 	UpsertBacktestCheckpoint(ctx context.Context, arg UpsertBacktestCheckpointParams) (BacktestJobCheckpoint, error)

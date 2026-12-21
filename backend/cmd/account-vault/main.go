@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"echelonfi/internal/model/pg"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
@@ -25,7 +29,30 @@ func main() {
 	}
 	logger := logging.NewLogger(service, cfg.LogLevel)
 
-	rt, err := vault.BuildRuntimeFromEnv(logger, nil)
+	// 非生产环境缺少独立密钥材料时生成临时随机密钥并记录告警；
+	// 若用户已显式配置 AGENT_KEK 与 VAULT_MASTER_KEK，仍交由 vaultcore 强检二者不等。
+	if err = ensureDevSecretsIfMissing(logger); err != nil {
+		logger.Error("account-vault dev secret initialization failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	pgCfg := pg.LoadConfigFromEnv()
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 10*time.Second)
+	store, err := pg.Open(initCtx, pgCfg)
+	cancelInit()
+	if err != nil {
+		logger.Error("account-vault failed to connect postgres", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer store.Close()
+
+	repo, err := vault.NewPGRepository(store)
+	if err != nil {
+		logger.Error("account-vault failed to init pg repository", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	rt, err := vault.BuildRuntimeFromEnv(logger, repo)
 	if err != nil {
 		logger.Error("account-vault startup security check failed", slog.String("error", err.Error()))
 		os.Exit(1)
@@ -82,4 +109,50 @@ func main() {
 		logger.Error("service terminated with error", slog.String("error", runErr.Error()))
 		os.Exit(1)
 	}
+}
+
+func ensureDevSecretsIfMissing(logger *slog.Logger) error {
+	if strings.EqualFold(config.String("APP_ENV", "development"), "production") {
+		return nil
+	}
+	if strings.TrimSpace(os.Getenv("VAULT_MASTER_KEK")) == "" && strings.TrimSpace(os.Getenv("VAULT_MASTER_KEK_JSON")) == "" {
+		val, err := randomKeyB64(32)
+		if err != nil {
+			return err
+		}
+		if err = os.Setenv("VAULT_MASTER_KEK", val); err != nil {
+			return fmt.Errorf("set ephemeral VAULT_MASTER_KEK: %w", err)
+		}
+		logger.Warn("VAULT_MASTER_KEK not set, generated ephemeral development key")
+	}
+	if strings.TrimSpace(os.Getenv("AGENT_KEK")) == "" && strings.TrimSpace(os.Getenv("AGENT_KEK_JSON")) == "" {
+		val, err := randomKeyB64(32)
+		if err != nil {
+			return err
+		}
+		if err = os.Setenv("AGENT_KEK", val); err != nil {
+			return fmt.Errorf("set ephemeral AGENT_KEK: %w", err)
+		}
+		logger.Warn("AGENT_KEK not set, generated ephemeral development key")
+	}
+	if strings.TrimSpace(os.Getenv("VAULT_INTERNAL_HMAC_SECRET")) == "" {
+		val, err := randomKeyB64(32)
+		if err != nil {
+			return err
+		}
+		if err = os.Setenv("VAULT_INTERNAL_HMAC_SECRET", val); err != nil {
+			return fmt.Errorf("set ephemeral VAULT_INTERNAL_HMAC_SECRET: %w", err)
+		}
+		logger.Warn("VAULT_INTERNAL_HMAC_SECRET not set, generated ephemeral development secret")
+	}
+	return nil
+}
+
+func randomKeyB64(size int) (string, error) {
+	buf := make([]byte, size)
+	defer clear(buf)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate random secret bytes: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(buf), nil
 }

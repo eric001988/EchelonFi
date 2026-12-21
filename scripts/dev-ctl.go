@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +15,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -169,10 +173,49 @@ func buildCommand(backendDir, airBin string, svc serviceSpec) (*exec.Cmd, string
 	return cmd, "go run " + svc.Pkg
 }
 
+func resolveSharedDevHMACSecret() (string, error) {
+	for _, key := range []string{
+		"INTERNAL_HMAC_SECRET",
+		"VAULT_INTERNAL_HMAC_SECRET",
+		"COPY_ENGINE_INTERNAL_HMAC_SECRET",
+		"BACKTEST_INTERNAL_HMAC_SECRET",
+		"RESEARCH_INTERNAL_HMAC_SECRET",
+	} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v, nil
+		}
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate dev hmac secret: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func buildDevChildEnv(sharedHMAC string) []string {
+	env := append([]string(nil), os.Environ()...)
+	setIfMissing := func(key, val string) {
+		if strings.TrimSpace(os.Getenv(key)) == "" {
+			env = append(env, key+"="+val)
+		}
+	}
+	setIfMissing("INTERNAL_HMAC_SECRET", sharedHMAC)
+	setIfMissing("VAULT_INTERNAL_HMAC_SECRET", sharedHMAC)
+	setIfMissing("COPY_ENGINE_INTERNAL_HMAC_SECRET", sharedHMAC)
+	setIfMissing("BACKTEST_INTERNAL_HMAC_SECRET", sharedHMAC)
+	setIfMissing("RESEARCH_INTERNAL_HMAC_SECRET", sharedHMAC)
+	return env
+}
+
 func runStart(root, recordPath string, noAir bool) error {
 	if err := checkPortsFree(devServices); err != nil {
 		return err
 	}
+	sharedHMAC, err := resolveSharedDevHMACSecret()
+	if err != nil {
+		return err
+	}
+	childEnv := buildDevChildEnv(sharedHMAC)
 	backendDir := filepath.Join(root, "backend")
 	airBin := resolveAirBin(noAir)
 	if airBin != "" {
@@ -185,17 +228,28 @@ func runStart(root, recordPath string, noAir bool) error {
 		ProjectPath: root,
 		Processes:   make([]processEntry, 0, len(devServices)),
 	}
+	var waitWG sync.WaitGroup
 
 	for _, svc := range devServices {
 		cmd, displayCmd := buildCommand(backendDir, airBin, svc)
+		cmd.Env = childEnv
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
 			// 已启动的服务按逆序回收。
 			_ = stopEntries(rec.Processes)
+			waitWG.Wait()
 			return fmt.Errorf("start %s: %w", svc.Name, err)
 		}
+		// 异步 Wait 回收退出子进程，避免 macOS 留下 zombie 进程组干扰 stop。
+		waitWG.Add(1)
+		go func(c *exec.Cmd, name string) {
+			defer waitWG.Done()
+			if wErr := c.Wait(); wErr != nil {
+				fmt.Fprintf(os.Stderr, "[dev-ctl] %s exited: %v\n", name, wErr)
+			}
+		}(cmd, svc.Name)
 		pgid := cmd.Process.Pid
 		rec.Processes = append(rec.Processes, processEntry{
 			Name:      svc.Name,
@@ -209,6 +263,7 @@ func runStart(root, recordPath string, noAir bool) error {
 		})
 		if err := writeRecordAtomic(recordPath, rec); err != nil {
 			_ = stopEntries(rec.Processes)
+			waitWG.Wait()
 			return err
 		}
 		fmt.Printf("已启动 %-16s pid=%d pgid=%d ports=%v\n", svc.Name, cmd.Process.Pid, pgid, svc.Ports)
@@ -220,6 +275,7 @@ func runStart(root, recordPath string, noAir bool) error {
 
 	fmt.Println("收到退出信号，按逆拓扑顺序停止进程组...")
 	stopErr := stopEntries(rec.Processes)
+	waitWG.Wait()
 	for i := range rec.Processes {
 		if !pgidAlive(rec.Processes[i].PGID) {
 			rec.Processes[i].Status = "stopped"
@@ -270,7 +326,7 @@ func pgidAlive(pgid int) bool {
 		return false
 	}
 	err := syscall.Kill(-pgid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return err == nil
 }
 
 func stopEntries(entries []processEntry) error {

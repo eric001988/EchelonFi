@@ -172,6 +172,58 @@ func (q *Queries) FinishAgentRenewLease(ctx context.Context, arg FinishAgentRene
 	return i, err
 }
 
+const getAccountByID = `-- name: GetAccountByID :one
+SELECT id, user_id, account_type, address, privy_wallet_id, derivation_index, network, status, created_at, updated_at FROM vault.accounts
+WHERE id = $1
+`
+
+func (q *Queries) GetAccountByID(ctx context.Context, id pgtype.UUID) (VaultAccount, error) {
+	row := q.db.QueryRow(ctx, getAccountByID, id)
+	var i VaultAccount
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.AccountType,
+		&i.Address,
+		&i.PrivyWalletID,
+		&i.DerivationIndex,
+		&i.Network,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getRenewLease = `-- name: GetRenewLease :one
+SELECT account_id, network, phase, fence_token, lease_owner, lease_expires_at, idempotency_key, pending_agent_address, pending_agent_name, pending_key_id, pending_ciphertext, pending_valid_until, attempts, next_retry_at, last_error, updated_at FROM vault.agent_renew_leases
+WHERE account_id = $1
+`
+
+func (q *Queries) GetRenewLease(ctx context.Context, accountID pgtype.UUID) (VaultAgentRenewLease, error) {
+	row := q.db.QueryRow(ctx, getRenewLease, accountID)
+	var i VaultAgentRenewLease
+	err := row.Scan(
+		&i.AccountID,
+		&i.Network,
+		&i.Phase,
+		&i.FenceToken,
+		&i.LeaseOwner,
+		&i.LeaseExpiresAt,
+		&i.IdempotencyKey,
+		&i.PendingAgentAddress,
+		&i.PendingAgentName,
+		&i.PendingKeyID,
+		&i.PendingCiphertext,
+		&i.PendingValidUntil,
+		&i.Attempts,
+		&i.NextRetryAt,
+		&i.LastError,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getUserByID = `-- name: GetUserByID :one
 SELECT id, login_address, privy_user_id, role, status, created_at, updated_at FROM vault.users WHERE id = $1
 `
@@ -587,6 +639,109 @@ func (q *Queries) ListTransfersByUser(ctx context.Context, arg ListTransfersByUs
 	return items, nil
 }
 
+const markRenewFailed = `-- name: MarkRenewFailed :one
+UPDATE vault.agent_renew_leases
+SET phase = 'failed',
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    attempts = $4,
+    next_retry_at = $5,
+    last_error = $6,
+    updated_at = $7
+WHERE account_id = $1
+  AND lease_owner = $2
+  AND fence_token = $3
+RETURNING account_id, network, phase, fence_token, lease_owner, lease_expires_at, idempotency_key, pending_agent_address, pending_agent_name, pending_key_id, pending_ciphertext, pending_valid_until, attempts, next_retry_at, last_error, updated_at
+`
+
+type MarkRenewFailedParams struct {
+	AccountID   pgtype.UUID        `json:"account_id"`
+	LeaseOwner  pgtype.Text        `json:"lease_owner"`
+	FenceToken  int64              `json:"fence_token"`
+	Attempts    int32              `json:"attempts"`
+	NextRetryAt pgtype.Timestamptz `json:"next_retry_at"`
+	LastError   pgtype.Text        `json:"last_error"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) MarkRenewFailed(ctx context.Context, arg MarkRenewFailedParams) (VaultAgentRenewLease, error) {
+	row := q.db.QueryRow(ctx, markRenewFailed,
+		arg.AccountID,
+		arg.LeaseOwner,
+		arg.FenceToken,
+		arg.Attempts,
+		arg.NextRetryAt,
+		arg.LastError,
+		arg.UpdatedAt,
+	)
+	var i VaultAgentRenewLease
+	err := row.Scan(
+		&i.AccountID,
+		&i.Network,
+		&i.Phase,
+		&i.FenceToken,
+		&i.LeaseOwner,
+		&i.LeaseExpiresAt,
+		&i.IdempotencyKey,
+		&i.PendingAgentAddress,
+		&i.PendingAgentName,
+		&i.PendingKeyID,
+		&i.PendingCiphertext,
+		&i.PendingValidUntil,
+		&i.Attempts,
+		&i.NextRetryAt,
+		&i.LastError,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const renewLeaseHeartbeat = `-- name: RenewLeaseHeartbeat :one
+UPDATE vault.agent_renew_leases
+SET lease_expires_at = $4,
+    updated_at = NOW()
+WHERE account_id = $1
+  AND lease_owner = $2
+  AND fence_token = $3
+RETURNING account_id, network, phase, fence_token, lease_owner, lease_expires_at, idempotency_key, pending_agent_address, pending_agent_name, pending_key_id, pending_ciphertext, pending_valid_until, attempts, next_retry_at, last_error, updated_at
+`
+
+type RenewLeaseHeartbeatParams struct {
+	AccountID      pgtype.UUID        `json:"account_id"`
+	LeaseOwner     pgtype.Text        `json:"lease_owner"`
+	FenceToken     int64              `json:"fence_token"`
+	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
+}
+
+func (q *Queries) RenewLeaseHeartbeat(ctx context.Context, arg RenewLeaseHeartbeatParams) (VaultAgentRenewLease, error) {
+	row := q.db.QueryRow(ctx, renewLeaseHeartbeat,
+		arg.AccountID,
+		arg.LeaseOwner,
+		arg.FenceToken,
+		arg.LeaseExpiresAt,
+	)
+	var i VaultAgentRenewLease
+	err := row.Scan(
+		&i.AccountID,
+		&i.Network,
+		&i.Phase,
+		&i.FenceToken,
+		&i.LeaseOwner,
+		&i.LeaseExpiresAt,
+		&i.IdempotencyKey,
+		&i.PendingAgentAddress,
+		&i.PendingAgentName,
+		&i.PendingKeyID,
+		&i.PendingCiphertext,
+		&i.PendingValidUntil,
+		&i.Attempts,
+		&i.NextRetryAt,
+		&i.LastError,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const stageAgentRenewPending = `-- name: StageAgentRenewPending :one
 UPDATE vault.agent_renew_leases
 SET phase = 'staged',
@@ -665,6 +820,99 @@ type SupersedeActiveAgentKeyParams struct {
 func (q *Queries) SupersedeActiveAgentKey(ctx context.Context, arg SupersedeActiveAgentKeyParams) error {
 	_, err := q.db.Exec(ctx, supersedeActiveAgentKey, arg.AccountID, arg.Network)
 	return err
+}
+
+const updateRenewPhase = `-- name: UpdateRenewPhase :one
+UPDATE vault.agent_renew_leases
+SET phase = $4,
+    updated_at = $5
+WHERE account_id = $1
+  AND lease_owner = $2
+  AND fence_token = $3
+RETURNING account_id, network, phase, fence_token, lease_owner, lease_expires_at, idempotency_key, pending_agent_address, pending_agent_name, pending_key_id, pending_ciphertext, pending_valid_until, attempts, next_retry_at, last_error, updated_at
+`
+
+type UpdateRenewPhaseParams struct {
+	AccountID  pgtype.UUID        `json:"account_id"`
+	LeaseOwner pgtype.Text        `json:"lease_owner"`
+	FenceToken int64              `json:"fence_token"`
+	Phase      string             `json:"phase"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) UpdateRenewPhase(ctx context.Context, arg UpdateRenewPhaseParams) (VaultAgentRenewLease, error) {
+	row := q.db.QueryRow(ctx, updateRenewPhase,
+		arg.AccountID,
+		arg.LeaseOwner,
+		arg.FenceToken,
+		arg.Phase,
+		arg.UpdatedAt,
+	)
+	var i VaultAgentRenewLease
+	err := row.Scan(
+		&i.AccountID,
+		&i.Network,
+		&i.Phase,
+		&i.FenceToken,
+		&i.LeaseOwner,
+		&i.LeaseExpiresAt,
+		&i.IdempotencyKey,
+		&i.PendingAgentAddress,
+		&i.PendingAgentName,
+		&i.PendingKeyID,
+		&i.PendingCiphertext,
+		&i.PendingValidUntil,
+		&i.Attempts,
+		&i.NextRetryAt,
+		&i.LastError,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateTransferResult = `-- name: UpdateTransferResult :one
+UPDATE vault.transfers
+SET status = $2,
+    tx_hash = $4,
+    error_message = $5,
+    updated_at = $3
+WHERE id = $1
+RETURNING id, user_id, idempotency_key, transfer_type, from_address, to_address, amount_usdc, network, status, tx_hash, error_message, created_at, updated_at
+`
+
+type UpdateTransferResultParams struct {
+	ID           pgtype.UUID        `json:"id"`
+	Status       string             `json:"status"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	TxHash       pgtype.Text        `json:"tx_hash"`
+	ErrorMessage pgtype.Text        `json:"error_message"`
+}
+
+func (q *Queries) UpdateTransferResult(ctx context.Context, arg UpdateTransferResultParams) (VaultTransfer, error) {
+	row := q.db.QueryRow(ctx, updateTransferResult,
+		arg.ID,
+		arg.Status,
+		arg.UpdatedAt,
+		arg.TxHash,
+		arg.ErrorMessage,
+	)
+	var i VaultTransfer
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.IdempotencyKey,
+		&i.TransferType,
+		&i.FromAddress,
+		&i.ToAddress,
+		&i.AmountUsdc,
+		&i.Network,
+		&i.Status,
+		&i.TxHash,
+		&i.ErrorMessage,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const upsertAccount = `-- name: UpsertAccount :one

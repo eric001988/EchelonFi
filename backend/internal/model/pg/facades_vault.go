@@ -506,6 +506,140 @@ func (s *Store) ListDueAgentRenewLeases(ctx context.Context, limit int32) ([]Vau
 	return out, nil
 }
 
+// GetAccountByID 按账户 UUID 查询 vault.accounts 行（自动感知 txCtx）。
+func (s *Store) GetAccountByID(ctx context.Context, accountID string) (VaultAccount, error) {
+	aid, err := parseRequiredUUID("account_id", accountID)
+	if err != nil {
+		return VaultAccount{}, err
+	}
+	row, err := s.Queries(ctx).GetAccountByID(ctx, aid)
+	if err != nil {
+		return VaultAccount{}, fmt.Errorf("get vault account by id: %w", err)
+	}
+	return toVaultAccount(row), nil
+}
+
+// UpdateTransferResultParams 更新划转结果的参数。
+type UpdateTransferResultParams struct {
+	TransferID   string
+	Status       string
+	TxHash       string
+	ErrorMessage string
+	UpdatedAt    time.Time
+}
+
+// UpdateTransferResult 更新划转终态、链上哈希与错误信息（自动感知 txCtx）。
+func (s *Store) UpdateTransferResult(ctx context.Context, arg UpdateTransferResultParams) (VaultTransfer, error) {
+	tid, err := parseRequiredUUID("transfer_id", arg.TransferID)
+	if err != nil {
+		return VaultTransfer{}, err
+	}
+	updatedAt := arg.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	row, err := s.Queries(ctx).UpdateTransferResult(ctx, sqlcdb.UpdateTransferResultParams{
+		ID:           tid,
+		Status:       arg.Status,
+		UpdatedAt:    TimestamptzFromTime(updatedAt),
+		TxHash:       OptionalText(arg.TxHash),
+		ErrorMessage: OptionalText(arg.ErrorMessage),
+	})
+	if err != nil {
+		return VaultTransfer{}, fmt.Errorf("update vault transfer result: %w", err)
+	}
+	return toVaultTransfer(row), nil
+}
+
+// GetRenewLease 按账户 UUID 查询 Agent 续签租约（自动感知 txCtx）。
+func (s *Store) GetRenewLease(ctx context.Context, accountID string) (VaultAgentRenewLease, error) {
+	aid, err := parseRequiredUUID("account_id", accountID)
+	if err != nil {
+		return VaultAgentRenewLease{}, err
+	}
+	row, err := s.Queries(ctx).GetRenewLease(ctx, aid)
+	if err != nil {
+		return VaultAgentRenewLease{}, fmt.Errorf("get agent renew lease: %w", err)
+	}
+	return toVaultAgentRenewLease(row), nil
+}
+
+// RenewLeaseHeartbeat 仅在 owner 与 fence_token 匹配时续期 Agent 续签租约（自动感知 txCtx）。
+func (s *Store) RenewLeaseHeartbeat(ctx context.Context, accountID, owner string, fenceToken int64, leaseUntil time.Time) (VaultAgentRenewLease, error) {
+	aid, err := parseRequiredUUID("account_id", accountID)
+	if err != nil {
+		return VaultAgentRenewLease{}, err
+	}
+	row, err := s.Queries(ctx).RenewLeaseHeartbeat(ctx, sqlcdb.RenewLeaseHeartbeatParams{
+		AccountID:      aid,
+		LeaseOwner:     OptionalText(owner),
+		FenceToken:     fenceToken,
+		LeaseExpiresAt: TimestamptzFromTime(leaseUntil),
+	})
+	if err != nil {
+		return VaultAgentRenewLease{}, fmt.Errorf("renew agent lease heartbeat: %w", err)
+	}
+	return toVaultAgentRenewLease(row), nil
+}
+
+// UpdateRenewPhase 仅在 owner 与 fence_token 匹配时推进续签状态机阶段（自动感知 txCtx）。
+func (s *Store) UpdateRenewPhase(ctx context.Context, accountID, owner string, fenceToken int64, phase string, updatedAt time.Time) (VaultAgentRenewLease, error) {
+	aid, err := parseRequiredUUID("account_id", accountID)
+	if err != nil {
+		return VaultAgentRenewLease{}, err
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	row, err := s.Queries(ctx).UpdateRenewPhase(ctx, sqlcdb.UpdateRenewPhaseParams{
+		AccountID:  aid,
+		LeaseOwner: OptionalText(owner),
+		FenceToken: fenceToken,
+		Phase:      phase,
+		UpdatedAt:  TimestamptzFromTime(updatedAt),
+	})
+	if err != nil {
+		return VaultAgentRenewLease{}, fmt.Errorf("update agent renew phase: %w", err)
+	}
+	return toVaultAgentRenewLease(row), nil
+}
+
+// MarkRenewFailedParams 标记续签失败并调度退避重试的参数。
+type MarkRenewFailedParams struct {
+	AccountID   string
+	LeaseOwner  string
+	FenceToken  int64
+	Attempts    int32
+	NextRetryAt time.Time
+	LastError   string
+	UpdatedAt   time.Time
+}
+
+// MarkRenewFailed 仅在 owner 与 fence_token 匹配时将租约置为 failed 并释放持有权（自动感知 txCtx）。
+func (s *Store) MarkRenewFailed(ctx context.Context, arg MarkRenewFailedParams) (VaultAgentRenewLease, error) {
+	aid, err := parseRequiredUUID("account_id", arg.AccountID)
+	if err != nil {
+		return VaultAgentRenewLease{}, err
+	}
+	updatedAt := arg.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	row, err := s.Queries(ctx).MarkRenewFailed(ctx, sqlcdb.MarkRenewFailedParams{
+		AccountID:   aid,
+		LeaseOwner:  OptionalText(arg.LeaseOwner),
+		FenceToken:  arg.FenceToken,
+		Attempts:    arg.Attempts,
+		NextRetryAt: TimestamptzFromTime(arg.NextRetryAt),
+		LastError:   OptionalText(arg.LastError),
+		UpdatedAt:   TimestamptzFromTime(updatedAt),
+	})
+	if err != nil {
+		return VaultAgentRenewLease{}, fmt.Errorf("mark agent renew failed: %w", err)
+	}
+	return toVaultAgentRenewLease(row), nil
+}
+
 func toVaultUser(r sqlcdb.VaultUser) VaultUser {
 	return VaultUser{
 		ID:           uuidPtrToString(r.ID),

@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package echelon.app;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 决策记录摘要视图。
+message DecisionRecordItem {
+  string decision_id = 1;
+  string signal_id = 2;
+  string subscription_id = 3;
+  string coin = 4;
+  string action = 5;
+  echelon.common.OpenSlippageBand slippage_band = 6;
+  uint32 max_open_slippage_bps = 7;
+  bool degraded_to_rule_layer = 8;
+  string questions_hash = 9;
+  string config_digest = 10;
+  bool cache_hit = 11;
+  int64 decided_at_ms = 12;
+}
+
+// 分页查询本人跟单关联决策记录请求。
+message ListMyDecisionsRequest {
+  string subscription_id = 1;
+  string coin_filter = 2 [(buf.validate.field).string.max_len = 32];
+  echelon.common.TimeRange time_range = 3;
+  echelon.common.PaginationRequest pagination = 4;
+}
+
+// 分页查询本人跟单关联决策记录响应。
+message ListMyDecisionsResponse {
+  repeated DecisionRecordItem decisions = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 查询单次决策详情请求。
+message GetDecisionDetailRequest {
+  string decision_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// 查询单次决策详情响应。
+message GetDecisionDetailResponse {
+  DecisionRecordItem summary = 1;
+  string answers_json = 2;
+  string attribution_json = 3;
+}
+
+// 查询本人当日决策模型配额请求。
+message GetMyDailyQuotaRequest {}
+
+// 查询本人当日决策模型配额响应。
+message GetMyDailyQuotaResponse {
+  string utc_date = 1;
+  uint32 daily_limit = 2;
+  uint32 used_count = 3;
+  uint32 cache_hit_count = 4;
+  uint32 remaining_count = 5;
+}
+
+// 应用端 AI 决策查询服务（需合法会话 JWT）。
+service DecisionAppService {
+  // 分页查询本人跟单关联的 AI 决策记录。
+  rpc ListMyDecisions(ListMyDecisionsRequest) returns (ListMyDecisionsResponse);
+  // 查询单次决策详情与归因摘要。
+  rpc GetDecisionDetail(GetDecisionDetailRequest) returns (GetDecisionDetailResponse);
+  // 查询当前账号 Gemini UTC 自然日配额与缓存命中数。
+  rpc GetMyDailyQuota(GetMyDailyQuotaRequest) returns (GetMyDailyQuotaResponse);
+}

@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package echelon.admin;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 雷达筛选规则集详情。
+message FilterRulesetItem {
+  string ruleset_hash = 1;
+  string name = 2;
+  string description = 3;
+  string status = 4;
+  string pre_filter_config_json = 5;
+  string anti_cheat_thresholds_json = 6;
+  string copyability_weights_json = 7;
+  string style_classifier_config_json = 8;
+  string oos_validation_summary_json = 9;
+  string parent_hash = 10;
+  int64 activated_at_ms = 11;
+  int64 created_at_ms = 12;
+}
+
+// 查询筛选规则集列表请求。
+message ListFilterRulesetsRequest {
+  string status_filter = 1 [(buf.validate.field).string.max_len = 32];
+  echelon.common.PaginationRequest pagination = 2;
+}
+
+// 查询筛选规则集列表响应。
+message ListFilterRulesetsResponse {
+  repeated FilterRulesetItem rulesets = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 创建筛选规则集草稿请求。
+message CreateFilterRulesetRequest {
+  string name = 1 [(buf.validate.field).string.min_len = 1];
+  string description = 2;
+  string pre_filter_config_json = 3 [(buf.validate.field).string.min_len = 2];
+  string anti_cheat_thresholds_json = 4 [(buf.validate.field).string.min_len = 2];
+  string copyability_weights_json = 5 [(buf.validate.field).string.min_len = 2];
+  string style_classifier_config_json = 6 [(buf.validate.field).string.min_len = 2];
+  string parent_hash = 7;
+}
+
+// 创建筛选规则集草稿响应。
+message CreateFilterRulesetResponse {
+  FilterRulesetItem ruleset = 1;
+}
+
+// 激活指定筛选规则集请求。
+message ActivateFilterRulesetRequest {
+  string ruleset_hash = 1 [(buf.validate.field).string.len = 64];
+  string reason = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 激活指定筛选规则集响应。
+message ActivateFilterRulesetResponse {
+  FilterRulesetItem ruleset = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
+// 手动触发雷达重算请求。
+message TriggerRadarRescoreRequest {
+  echelon.common.NetworkMode signal_network = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string ruleset_hash = 2;
+  string reason = 3;
+  string idempotency_key = 4 [(buf.validate.field).string.min_len = 1];
+}
+
+// 手动触发雷达重算响应。
+message TriggerRadarRescoreResponse {
+  echelon.common.AsyncTaskReceipt receipt = 1;
+}
+
+// 管理后台雷达规则与重算服务（仅限管理员 RBAC 角色）。
+service RadarAdminService {
+  // 分页查询筛选规则集历史与当前激活规则。
+  rpc ListFilterRulesets(ListFilterRulesetsRequest) returns (ListFilterRulesetsResponse);
+  // 创建新的筛选规则集草稿。
+  rpc CreateFilterRuleset(CreateFilterRulesetRequest) returns (CreateFilterRulesetResponse);
+  // 激活指定 ruleset_hash 并记录审计日志。
+  rpc ActivateFilterRuleset(ActivateFilterRulesetRequest) returns (ActivateFilterRulesetResponse);
+  // 投递异步雷达重算任务。
+  rpc TriggerRadarRescore(TriggerRadarRescoreRequest) returns (TriggerRadarRescoreResponse);
+}

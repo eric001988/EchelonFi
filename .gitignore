@@ -26,9 +26,9 @@ coverage.out
 node_modules/
 dist/
 .turbo/
-.yarn/cache/
-.yarn/unplugged/
-.yarn/install-state.gz
+**/.yarn/cache/
+**/.yarn/unplugged/
+**/.yarn/install-state.gz
 
 # Playwright E2E 产物
 e2e/test-results/

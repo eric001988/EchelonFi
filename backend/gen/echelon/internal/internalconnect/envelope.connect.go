@@ -25,6 +25,10 @@ const (
 	VaultInternalServiceName = "echelon.internal.VaultInternalService"
 	// EngineInternalServiceName is the fully-qualified name of the EngineInternalService service.
 	EngineInternalServiceName = "echelon.internal.EngineInternalService"
+	// BacktestInternalServiceName is the fully-qualified name of the BacktestInternalService service.
+	BacktestInternalServiceName = "echelon.internal.BacktestInternalService"
+	// ResearchInternalServiceName is the fully-qualified name of the ResearchInternalService service.
+	ResearchInternalServiceName = "echelon.internal.ResearchInternalService"
 )
 
 // These constants are the fully-qualified names of the RPCs defined in this package. They're
@@ -41,12 +45,75 @@ const (
 	// VaultInternalServiceGetJwksProcedure is the fully-qualified name of the VaultInternalService's
 	// GetJwks RPC.
 	VaultInternalServiceGetJwksProcedure = "/echelon.internal.VaultInternalService/GetJwks"
+	// VaultInternalServiceVaultIssueSiweNonceProcedure is the fully-qualified name of the
+	// VaultInternalService's VaultIssueSiweNonce RPC.
+	VaultInternalServiceVaultIssueSiweNonceProcedure = "/echelon.internal.VaultInternalService/VaultIssueSiweNonce"
+	// VaultInternalServiceVerifySiweAndIssueTokenProcedure is the fully-qualified name of the
+	// VaultInternalService's VerifySiweAndIssueToken RPC.
+	VaultInternalServiceVerifySiweAndIssueTokenProcedure = "/echelon.internal.VaultInternalService/VerifySiweAndIssueToken"
+	// VaultInternalServiceEnsureTradingAccountsProcedure is the fully-qualified name of the
+	// VaultInternalService's EnsureTradingAccounts RPC.
+	VaultInternalServiceEnsureTradingAccountsProcedure = "/echelon.internal.VaultInternalService/EnsureTradingAccounts"
+	// VaultInternalServiceProvisionIsolatedAccountProcedure is the fully-qualified name of the
+	// VaultInternalService's ProvisionIsolatedAccount RPC.
+	VaultInternalServiceProvisionIsolatedAccountProcedure = "/echelon.internal.VaultInternalService/ProvisionIsolatedAccount"
+	// VaultInternalServiceReclaimIsolatedAccountProcedure is the fully-qualified name of the
+	// VaultInternalService's ReclaimIsolatedAccount RPC.
+	VaultInternalServiceReclaimIsolatedAccountProcedure = "/echelon.internal.VaultInternalService/ReclaimIsolatedAccount"
+	// VaultInternalServiceExecuteWithdrawProcedure is the fully-qualified name of the
+	// VaultInternalService's ExecuteWithdraw RPC.
+	VaultInternalServiceExecuteWithdrawProcedure = "/echelon.internal.VaultInternalService/ExecuteWithdraw"
+	// VaultInternalServiceVaultGetAgentHealthProcedure is the fully-qualified name of the
+	// VaultInternalService's VaultGetAgentHealth RPC.
+	VaultInternalServiceVaultGetAgentHealthProcedure = "/echelon.internal.VaultInternalService/VaultGetAgentHealth"
+	// VaultInternalServiceVaultForceRotateAgentProcedure is the fully-qualified name of the
+	// VaultInternalService's VaultForceRotateAgent RPC.
+	VaultInternalServiceVaultForceRotateAgentProcedure = "/echelon.internal.VaultInternalService/VaultForceRotateAgent"
 	// EngineInternalServiceGetEngineHealthProcedure is the fully-qualified name of the
 	// EngineInternalService's GetEngineHealth RPC.
 	EngineInternalServiceGetEngineHealthProcedure = "/echelon.internal.EngineInternalService/GetEngineHealth"
 	// EngineInternalServiceRequestDrainProcedure is the fully-qualified name of the
 	// EngineInternalService's RequestDrain RPC.
 	EngineInternalServiceRequestDrainProcedure = "/echelon.internal.EngineInternalService/RequestDrain"
+	// EngineInternalServiceGetPositionEpochStateProcedure is the fully-qualified name of the
+	// EngineInternalService's GetPositionEpochState RPC.
+	EngineInternalServiceGetPositionEpochStateProcedure = "/echelon.internal.EngineInternalService/GetPositionEpochState"
+	// EngineInternalServiceListPendingRepairTasksProcedure is the fully-qualified name of the
+	// EngineInternalService's ListPendingRepairTasks RPC.
+	EngineInternalServiceListPendingRepairTasksProcedure = "/echelon.internal.EngineInternalService/ListPendingRepairTasks"
+	// BacktestInternalServiceSubmitBacktestJobInternalProcedure is the fully-qualified name of the
+	// BacktestInternalService's SubmitBacktestJobInternal RPC.
+	BacktestInternalServiceSubmitBacktestJobInternalProcedure = "/echelon.internal.BacktestInternalService/SubmitBacktestJobInternal"
+	// BacktestInternalServicePauseBacktestJobInternalProcedure is the fully-qualified name of the
+	// BacktestInternalService's PauseBacktestJobInternal RPC.
+	BacktestInternalServicePauseBacktestJobInternalProcedure = "/echelon.internal.BacktestInternalService/PauseBacktestJobInternal"
+	// BacktestInternalServiceResumeBacktestJobInternalProcedure is the fully-qualified name of the
+	// BacktestInternalService's ResumeBacktestJobInternal RPC.
+	BacktestInternalServiceResumeBacktestJobInternalProcedure = "/echelon.internal.BacktestInternalService/ResumeBacktestJobInternal"
+	// BacktestInternalServiceCancelBacktestJobInternalProcedure is the fully-qualified name of the
+	// BacktestInternalService's CancelBacktestJobInternal RPC.
+	BacktestInternalServiceCancelBacktestJobInternalProcedure = "/echelon.internal.BacktestInternalService/CancelBacktestJobInternal"
+	// BacktestInternalServiceGetBacktestJobStatusProcedure is the fully-qualified name of the
+	// BacktestInternalService's GetBacktestJobStatus RPC.
+	BacktestInternalServiceGetBacktestJobStatusProcedure = "/echelon.internal.BacktestInternalService/GetBacktestJobStatus"
+	// BacktestInternalServiceGetBacktestCheckpointProcedure is the fully-qualified name of the
+	// BacktestInternalService's GetBacktestCheckpoint RPC.
+	BacktestInternalServiceGetBacktestCheckpointProcedure = "/echelon.internal.BacktestInternalService/GetBacktestCheckpoint"
+	// ResearchInternalServiceTriggerResearchRoundInternalProcedure is the fully-qualified name of the
+	// ResearchInternalService's TriggerResearchRoundInternal RPC.
+	ResearchInternalServiceTriggerResearchRoundInternalProcedure = "/echelon.internal.ResearchInternalService/TriggerResearchRoundInternal"
+	// ResearchInternalServiceApproveProposalReleaseProcedure is the fully-qualified name of the
+	// ResearchInternalService's ApproveProposalRelease RPC.
+	ResearchInternalServiceApproveProposalReleaseProcedure = "/echelon.internal.ResearchInternalService/ApproveProposalRelease"
+	// ResearchInternalServiceRejectProposalInternalProcedure is the fully-qualified name of the
+	// ResearchInternalService's RejectProposalInternal RPC.
+	ResearchInternalServiceRejectProposalInternalProcedure = "/echelon.internal.ResearchInternalService/RejectProposalInternal"
+	// ResearchInternalServiceRollbackProposalProcedure is the fully-qualified name of the
+	// ResearchInternalService's RollbackProposal RPC.
+	ResearchInternalServiceRollbackProposalProcedure = "/echelon.internal.ResearchInternalService/RollbackProposal"
+	// ResearchInternalServiceNotifyRolloutResultProcedure is the fully-qualified name of the
+	// ResearchInternalService's NotifyRolloutResult RPC.
+	ResearchInternalServiceNotifyRolloutResultProcedure = "/echelon.internal.ResearchInternalService/NotifyRolloutResult"
 )
 
 // VaultInternalServiceClient is a client for the echelon.internal.VaultInternalService service.
@@ -55,6 +122,22 @@ type VaultInternalServiceClient interface {
 	IssueSessionToken(context.Context, *connect.Request[internal.IssueSessionTokenRequest]) (*connect.Response[internal.IssueSessionTokenResponse], error)
 	// 暴露 RS256 公钥集合供网关本地验签。
 	GetJwks(context.Context, *connect.Request[internal.GetJwksRequest]) (*connect.Response[internal.GetJwksResponse], error)
+	// 签发并落库 SIWE nonce。
+	VaultIssueSiweNonce(context.Context, *connect.Request[internal.VaultIssueSiweNonceRequest]) (*connect.Response[internal.VaultIssueSiweNonceResponse], error)
+	// 核销 nonce、验签 EIP-4361 并签发 JWT。
+	VerifySiweAndIssueToken(context.Context, *connect.Request[internal.VerifySiweAndIssueTokenRequest]) (*connect.Response[internal.VerifySiweAndIssueTokenResponse], error)
+	// 幂等创建 Privy 托管钱包与初始 30d Agent。
+	EnsureTradingAccounts(context.Context, *connect.Request[internal.EnsureTradingAccountsRequest]) (*connect.Response[internal.EnsureTradingAccountsResponse], error)
+	// 同币冲突时按需派生隔离子账户。
+	ProvisionIsolatedAccount(context.Context, *connect.Request[internal.ProvisionIsolatedAccountRequest]) (*connect.Response[internal.ProvisionIsolatedAccountResponse], error)
+	// 回收隔离子账户资金回主资金账户。
+	ReclaimIsolatedAccount(context.Context, *connect.Request[internal.ReclaimIsolatedAccountRequest]) (*connect.Response[internal.ReclaimIsolatedAccountResponse], error)
+	// 校验主钱包显式签名后执行提现。
+	ExecuteWithdraw(context.Context, *connect.Request[internal.ExecuteWithdrawRequest]) (*connect.Response[internal.ExecuteWithdrawResponse], error)
+	// 返回 Agent 元数据健康状态（绝不包含密文或私钥）。
+	VaultGetAgentHealth(context.Context, *connect.Request[internal.VaultGetAgentHealthRequest]) (*connect.Response[internal.VaultGetAgentHealthResponse], error)
+	// 经标准租约与栅栏协议强制续签指定账户 Agent。
+	VaultForceRotateAgent(context.Context, *connect.Request[internal.VaultForceRotateAgentRequest]) (*connect.Response[internal.VaultForceRotateAgentResponse], error)
 }
 
 // NewVaultInternalServiceClient constructs a client for the echelon.internal.VaultInternalService
@@ -80,13 +163,69 @@ func NewVaultInternalServiceClient(httpClient connect.HTTPClient, baseURL string
 			connect.WithSchema(vaultInternalServiceMethods.ByName("GetJwks")),
 			connect.WithClientOptions(opts...),
 		),
+		vaultIssueSiweNonce: connect.NewClient[internal.VaultIssueSiweNonceRequest, internal.VaultIssueSiweNonceResponse](
+			httpClient,
+			baseURL+VaultInternalServiceVaultIssueSiweNonceProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("VaultIssueSiweNonce")),
+			connect.WithClientOptions(opts...),
+		),
+		verifySiweAndIssueToken: connect.NewClient[internal.VerifySiweAndIssueTokenRequest, internal.VerifySiweAndIssueTokenResponse](
+			httpClient,
+			baseURL+VaultInternalServiceVerifySiweAndIssueTokenProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("VerifySiweAndIssueToken")),
+			connect.WithClientOptions(opts...),
+		),
+		ensureTradingAccounts: connect.NewClient[internal.EnsureTradingAccountsRequest, internal.EnsureTradingAccountsResponse](
+			httpClient,
+			baseURL+VaultInternalServiceEnsureTradingAccountsProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("EnsureTradingAccounts")),
+			connect.WithClientOptions(opts...),
+		),
+		provisionIsolatedAccount: connect.NewClient[internal.ProvisionIsolatedAccountRequest, internal.ProvisionIsolatedAccountResponse](
+			httpClient,
+			baseURL+VaultInternalServiceProvisionIsolatedAccountProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("ProvisionIsolatedAccount")),
+			connect.WithClientOptions(opts...),
+		),
+		reclaimIsolatedAccount: connect.NewClient[internal.ReclaimIsolatedAccountRequest, internal.ReclaimIsolatedAccountResponse](
+			httpClient,
+			baseURL+VaultInternalServiceReclaimIsolatedAccountProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("ReclaimIsolatedAccount")),
+			connect.WithClientOptions(opts...),
+		),
+		executeWithdraw: connect.NewClient[internal.ExecuteWithdrawRequest, internal.ExecuteWithdrawResponse](
+			httpClient,
+			baseURL+VaultInternalServiceExecuteWithdrawProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("ExecuteWithdraw")),
+			connect.WithClientOptions(opts...),
+		),
+		vaultGetAgentHealth: connect.NewClient[internal.VaultGetAgentHealthRequest, internal.VaultGetAgentHealthResponse](
+			httpClient,
+			baseURL+VaultInternalServiceVaultGetAgentHealthProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("VaultGetAgentHealth")),
+			connect.WithClientOptions(opts...),
+		),
+		vaultForceRotateAgent: connect.NewClient[internal.VaultForceRotateAgentRequest, internal.VaultForceRotateAgentResponse](
+			httpClient,
+			baseURL+VaultInternalServiceVaultForceRotateAgentProcedure,
+			connect.WithSchema(vaultInternalServiceMethods.ByName("VaultForceRotateAgent")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // vaultInternalServiceClient implements VaultInternalServiceClient.
 type vaultInternalServiceClient struct {
-	issueSessionToken *connect.Client[internal.IssueSessionTokenRequest, internal.IssueSessionTokenResponse]
-	getJwks           *connect.Client[internal.GetJwksRequest, internal.GetJwksResponse]
+	issueSessionToken        *connect.Client[internal.IssueSessionTokenRequest, internal.IssueSessionTokenResponse]
+	getJwks                  *connect.Client[internal.GetJwksRequest, internal.GetJwksResponse]
+	vaultIssueSiweNonce      *connect.Client[internal.VaultIssueSiweNonceRequest, internal.VaultIssueSiweNonceResponse]
+	verifySiweAndIssueToken  *connect.Client[internal.VerifySiweAndIssueTokenRequest, internal.VerifySiweAndIssueTokenResponse]
+	ensureTradingAccounts    *connect.Client[internal.EnsureTradingAccountsRequest, internal.EnsureTradingAccountsResponse]
+	provisionIsolatedAccount *connect.Client[internal.ProvisionIsolatedAccountRequest, internal.ProvisionIsolatedAccountResponse]
+	reclaimIsolatedAccount   *connect.Client[internal.ReclaimIsolatedAccountRequest, internal.ReclaimIsolatedAccountResponse]
+	executeWithdraw          *connect.Client[internal.ExecuteWithdrawRequest, internal.ExecuteWithdrawResponse]
+	vaultGetAgentHealth      *connect.Client[internal.VaultGetAgentHealthRequest, internal.VaultGetAgentHealthResponse]
+	vaultForceRotateAgent    *connect.Client[internal.VaultForceRotateAgentRequest, internal.VaultForceRotateAgentResponse]
 }
 
 // IssueSessionToken calls echelon.internal.VaultInternalService.IssueSessionToken.
@@ -99,6 +238,46 @@ func (c *vaultInternalServiceClient) GetJwks(ctx context.Context, req *connect.R
 	return c.getJwks.CallUnary(ctx, req)
 }
 
+// VaultIssueSiweNonce calls echelon.internal.VaultInternalService.VaultIssueSiweNonce.
+func (c *vaultInternalServiceClient) VaultIssueSiweNonce(ctx context.Context, req *connect.Request[internal.VaultIssueSiweNonceRequest]) (*connect.Response[internal.VaultIssueSiweNonceResponse], error) {
+	return c.vaultIssueSiweNonce.CallUnary(ctx, req)
+}
+
+// VerifySiweAndIssueToken calls echelon.internal.VaultInternalService.VerifySiweAndIssueToken.
+func (c *vaultInternalServiceClient) VerifySiweAndIssueToken(ctx context.Context, req *connect.Request[internal.VerifySiweAndIssueTokenRequest]) (*connect.Response[internal.VerifySiweAndIssueTokenResponse], error) {
+	return c.verifySiweAndIssueToken.CallUnary(ctx, req)
+}
+
+// EnsureTradingAccounts calls echelon.internal.VaultInternalService.EnsureTradingAccounts.
+func (c *vaultInternalServiceClient) EnsureTradingAccounts(ctx context.Context, req *connect.Request[internal.EnsureTradingAccountsRequest]) (*connect.Response[internal.EnsureTradingAccountsResponse], error) {
+	return c.ensureTradingAccounts.CallUnary(ctx, req)
+}
+
+// ProvisionIsolatedAccount calls echelon.internal.VaultInternalService.ProvisionIsolatedAccount.
+func (c *vaultInternalServiceClient) ProvisionIsolatedAccount(ctx context.Context, req *connect.Request[internal.ProvisionIsolatedAccountRequest]) (*connect.Response[internal.ProvisionIsolatedAccountResponse], error) {
+	return c.provisionIsolatedAccount.CallUnary(ctx, req)
+}
+
+// ReclaimIsolatedAccount calls echelon.internal.VaultInternalService.ReclaimIsolatedAccount.
+func (c *vaultInternalServiceClient) ReclaimIsolatedAccount(ctx context.Context, req *connect.Request[internal.ReclaimIsolatedAccountRequest]) (*connect.Response[internal.ReclaimIsolatedAccountResponse], error) {
+	return c.reclaimIsolatedAccount.CallUnary(ctx, req)
+}
+
+// ExecuteWithdraw calls echelon.internal.VaultInternalService.ExecuteWithdraw.
+func (c *vaultInternalServiceClient) ExecuteWithdraw(ctx context.Context, req *connect.Request[internal.ExecuteWithdrawRequest]) (*connect.Response[internal.ExecuteWithdrawResponse], error) {
+	return c.executeWithdraw.CallUnary(ctx, req)
+}
+
+// VaultGetAgentHealth calls echelon.internal.VaultInternalService.VaultGetAgentHealth.
+func (c *vaultInternalServiceClient) VaultGetAgentHealth(ctx context.Context, req *connect.Request[internal.VaultGetAgentHealthRequest]) (*connect.Response[internal.VaultGetAgentHealthResponse], error) {
+	return c.vaultGetAgentHealth.CallUnary(ctx, req)
+}
+
+// VaultForceRotateAgent calls echelon.internal.VaultInternalService.VaultForceRotateAgent.
+func (c *vaultInternalServiceClient) VaultForceRotateAgent(ctx context.Context, req *connect.Request[internal.VaultForceRotateAgentRequest]) (*connect.Response[internal.VaultForceRotateAgentResponse], error) {
+	return c.vaultForceRotateAgent.CallUnary(ctx, req)
+}
+
 // VaultInternalServiceHandler is an implementation of the echelon.internal.VaultInternalService
 // service.
 type VaultInternalServiceHandler interface {
@@ -106,6 +285,22 @@ type VaultInternalServiceHandler interface {
 	IssueSessionToken(context.Context, *connect.Request[internal.IssueSessionTokenRequest]) (*connect.Response[internal.IssueSessionTokenResponse], error)
 	// 暴露 RS256 公钥集合供网关本地验签。
 	GetJwks(context.Context, *connect.Request[internal.GetJwksRequest]) (*connect.Response[internal.GetJwksResponse], error)
+	// 签发并落库 SIWE nonce。
+	VaultIssueSiweNonce(context.Context, *connect.Request[internal.VaultIssueSiweNonceRequest]) (*connect.Response[internal.VaultIssueSiweNonceResponse], error)
+	// 核销 nonce、验签 EIP-4361 并签发 JWT。
+	VerifySiweAndIssueToken(context.Context, *connect.Request[internal.VerifySiweAndIssueTokenRequest]) (*connect.Response[internal.VerifySiweAndIssueTokenResponse], error)
+	// 幂等创建 Privy 托管钱包与初始 30d Agent。
+	EnsureTradingAccounts(context.Context, *connect.Request[internal.EnsureTradingAccountsRequest]) (*connect.Response[internal.EnsureTradingAccountsResponse], error)
+	// 同币冲突时按需派生隔离子账户。
+	ProvisionIsolatedAccount(context.Context, *connect.Request[internal.ProvisionIsolatedAccountRequest]) (*connect.Response[internal.ProvisionIsolatedAccountResponse], error)
+	// 回收隔离子账户资金回主资金账户。
+	ReclaimIsolatedAccount(context.Context, *connect.Request[internal.ReclaimIsolatedAccountRequest]) (*connect.Response[internal.ReclaimIsolatedAccountResponse], error)
+	// 校验主钱包显式签名后执行提现。
+	ExecuteWithdraw(context.Context, *connect.Request[internal.ExecuteWithdrawRequest]) (*connect.Response[internal.ExecuteWithdrawResponse], error)
+	// 返回 Agent 元数据健康状态（绝不包含密文或私钥）。
+	VaultGetAgentHealth(context.Context, *connect.Request[internal.VaultGetAgentHealthRequest]) (*connect.Response[internal.VaultGetAgentHealthResponse], error)
+	// 经标准租约与栅栏协议强制续签指定账户 Agent。
+	VaultForceRotateAgent(context.Context, *connect.Request[internal.VaultForceRotateAgentRequest]) (*connect.Response[internal.VaultForceRotateAgentResponse], error)
 }
 
 // NewVaultInternalServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -127,12 +322,76 @@ func NewVaultInternalServiceHandler(svc VaultInternalServiceHandler, opts ...con
 		connect.WithSchema(vaultInternalServiceMethods.ByName("GetJwks")),
 		connect.WithHandlerOptions(opts...),
 	)
+	vaultInternalServiceVaultIssueSiweNonceHandler := connect.NewUnaryHandler(
+		VaultInternalServiceVaultIssueSiweNonceProcedure,
+		svc.VaultIssueSiweNonce,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("VaultIssueSiweNonce")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultInternalServiceVerifySiweAndIssueTokenHandler := connect.NewUnaryHandler(
+		VaultInternalServiceVerifySiweAndIssueTokenProcedure,
+		svc.VerifySiweAndIssueToken,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("VerifySiweAndIssueToken")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultInternalServiceEnsureTradingAccountsHandler := connect.NewUnaryHandler(
+		VaultInternalServiceEnsureTradingAccountsProcedure,
+		svc.EnsureTradingAccounts,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("EnsureTradingAccounts")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultInternalServiceProvisionIsolatedAccountHandler := connect.NewUnaryHandler(
+		VaultInternalServiceProvisionIsolatedAccountProcedure,
+		svc.ProvisionIsolatedAccount,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("ProvisionIsolatedAccount")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultInternalServiceReclaimIsolatedAccountHandler := connect.NewUnaryHandler(
+		VaultInternalServiceReclaimIsolatedAccountProcedure,
+		svc.ReclaimIsolatedAccount,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("ReclaimIsolatedAccount")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultInternalServiceExecuteWithdrawHandler := connect.NewUnaryHandler(
+		VaultInternalServiceExecuteWithdrawProcedure,
+		svc.ExecuteWithdraw,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("ExecuteWithdraw")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultInternalServiceVaultGetAgentHealthHandler := connect.NewUnaryHandler(
+		VaultInternalServiceVaultGetAgentHealthProcedure,
+		svc.VaultGetAgentHealth,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("VaultGetAgentHealth")),
+		connect.WithHandlerOptions(opts...),
+	)
+	vaultInternalServiceVaultForceRotateAgentHandler := connect.NewUnaryHandler(
+		VaultInternalServiceVaultForceRotateAgentProcedure,
+		svc.VaultForceRotateAgent,
+		connect.WithSchema(vaultInternalServiceMethods.ByName("VaultForceRotateAgent")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/echelon.internal.VaultInternalService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case VaultInternalServiceIssueSessionTokenProcedure:
 			vaultInternalServiceIssueSessionTokenHandler.ServeHTTP(w, r)
 		case VaultInternalServiceGetJwksProcedure:
 			vaultInternalServiceGetJwksHandler.ServeHTTP(w, r)
+		case VaultInternalServiceVaultIssueSiweNonceProcedure:
+			vaultInternalServiceVaultIssueSiweNonceHandler.ServeHTTP(w, r)
+		case VaultInternalServiceVerifySiweAndIssueTokenProcedure:
+			vaultInternalServiceVerifySiweAndIssueTokenHandler.ServeHTTP(w, r)
+		case VaultInternalServiceEnsureTradingAccountsProcedure:
+			vaultInternalServiceEnsureTradingAccountsHandler.ServeHTTP(w, r)
+		case VaultInternalServiceProvisionIsolatedAccountProcedure:
+			vaultInternalServiceProvisionIsolatedAccountHandler.ServeHTTP(w, r)
+		case VaultInternalServiceReclaimIsolatedAccountProcedure:
+			vaultInternalServiceReclaimIsolatedAccountHandler.ServeHTTP(w, r)
+		case VaultInternalServiceExecuteWithdrawProcedure:
+			vaultInternalServiceExecuteWithdrawHandler.ServeHTTP(w, r)
+		case VaultInternalServiceVaultGetAgentHealthProcedure:
+			vaultInternalServiceVaultGetAgentHealthHandler.ServeHTTP(w, r)
+		case VaultInternalServiceVaultForceRotateAgentProcedure:
+			vaultInternalServiceVaultForceRotateAgentHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -150,12 +409,48 @@ func (UnimplementedVaultInternalServiceHandler) GetJwks(context.Context, *connec
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.GetJwks is not implemented"))
 }
 
+func (UnimplementedVaultInternalServiceHandler) VaultIssueSiweNonce(context.Context, *connect.Request[internal.VaultIssueSiweNonceRequest]) (*connect.Response[internal.VaultIssueSiweNonceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.VaultIssueSiweNonce is not implemented"))
+}
+
+func (UnimplementedVaultInternalServiceHandler) VerifySiweAndIssueToken(context.Context, *connect.Request[internal.VerifySiweAndIssueTokenRequest]) (*connect.Response[internal.VerifySiweAndIssueTokenResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.VerifySiweAndIssueToken is not implemented"))
+}
+
+func (UnimplementedVaultInternalServiceHandler) EnsureTradingAccounts(context.Context, *connect.Request[internal.EnsureTradingAccountsRequest]) (*connect.Response[internal.EnsureTradingAccountsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.EnsureTradingAccounts is not implemented"))
+}
+
+func (UnimplementedVaultInternalServiceHandler) ProvisionIsolatedAccount(context.Context, *connect.Request[internal.ProvisionIsolatedAccountRequest]) (*connect.Response[internal.ProvisionIsolatedAccountResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.ProvisionIsolatedAccount is not implemented"))
+}
+
+func (UnimplementedVaultInternalServiceHandler) ReclaimIsolatedAccount(context.Context, *connect.Request[internal.ReclaimIsolatedAccountRequest]) (*connect.Response[internal.ReclaimIsolatedAccountResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.ReclaimIsolatedAccount is not implemented"))
+}
+
+func (UnimplementedVaultInternalServiceHandler) ExecuteWithdraw(context.Context, *connect.Request[internal.ExecuteWithdrawRequest]) (*connect.Response[internal.ExecuteWithdrawResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.ExecuteWithdraw is not implemented"))
+}
+
+func (UnimplementedVaultInternalServiceHandler) VaultGetAgentHealth(context.Context, *connect.Request[internal.VaultGetAgentHealthRequest]) (*connect.Response[internal.VaultGetAgentHealthResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.VaultGetAgentHealth is not implemented"))
+}
+
+func (UnimplementedVaultInternalServiceHandler) VaultForceRotateAgent(context.Context, *connect.Request[internal.VaultForceRotateAgentRequest]) (*connect.Response[internal.VaultForceRotateAgentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.VaultInternalService.VaultForceRotateAgent is not implemented"))
+}
+
 // EngineInternalServiceClient is a client for the echelon.internal.EngineInternalService service.
 type EngineInternalServiceClient interface {
 	// 查询引擎实例生命周期与构建摘要。
 	GetEngineHealth(context.Context, *connect.Request[internal.GetEngineHealthRequest]) (*connect.Response[internal.GetEngineHealthResponse], error)
 	// 通知引擎实例进入优雅排水态，停止拉取新消息并等待在途完成。
 	RequestDrain(context.Context, *connect.Request[internal.RequestDrainRequest]) (*connect.Response[internal.RequestDrainResponse], error)
+	// 只读查询指定仓位资金栅栏状态。
+	GetPositionEpochState(context.Context, *connect.Request[internal.GetPositionEpochStateRequest]) (*connect.Response[internal.GetPositionEpochStateResponse], error)
+	// 只读查询待处理止损修复任务。
+	ListPendingRepairTasks(context.Context, *connect.Request[internal.ListPendingRepairTasksRequest]) (*connect.Response[internal.ListPendingRepairTasksResponse], error)
 }
 
 // NewEngineInternalServiceClient constructs a client for the echelon.internal.EngineInternalService
@@ -181,13 +476,27 @@ func NewEngineInternalServiceClient(httpClient connect.HTTPClient, baseURL strin
 			connect.WithSchema(engineInternalServiceMethods.ByName("RequestDrain")),
 			connect.WithClientOptions(opts...),
 		),
+		getPositionEpochState: connect.NewClient[internal.GetPositionEpochStateRequest, internal.GetPositionEpochStateResponse](
+			httpClient,
+			baseURL+EngineInternalServiceGetPositionEpochStateProcedure,
+			connect.WithSchema(engineInternalServiceMethods.ByName("GetPositionEpochState")),
+			connect.WithClientOptions(opts...),
+		),
+		listPendingRepairTasks: connect.NewClient[internal.ListPendingRepairTasksRequest, internal.ListPendingRepairTasksResponse](
+			httpClient,
+			baseURL+EngineInternalServiceListPendingRepairTasksProcedure,
+			connect.WithSchema(engineInternalServiceMethods.ByName("ListPendingRepairTasks")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // engineInternalServiceClient implements EngineInternalServiceClient.
 type engineInternalServiceClient struct {
-	getEngineHealth *connect.Client[internal.GetEngineHealthRequest, internal.GetEngineHealthResponse]
-	requestDrain    *connect.Client[internal.RequestDrainRequest, internal.RequestDrainResponse]
+	getEngineHealth        *connect.Client[internal.GetEngineHealthRequest, internal.GetEngineHealthResponse]
+	requestDrain           *connect.Client[internal.RequestDrainRequest, internal.RequestDrainResponse]
+	getPositionEpochState  *connect.Client[internal.GetPositionEpochStateRequest, internal.GetPositionEpochStateResponse]
+	listPendingRepairTasks *connect.Client[internal.ListPendingRepairTasksRequest, internal.ListPendingRepairTasksResponse]
 }
 
 // GetEngineHealth calls echelon.internal.EngineInternalService.GetEngineHealth.
@@ -200,6 +509,16 @@ func (c *engineInternalServiceClient) RequestDrain(ctx context.Context, req *con
 	return c.requestDrain.CallUnary(ctx, req)
 }
 
+// GetPositionEpochState calls echelon.internal.EngineInternalService.GetPositionEpochState.
+func (c *engineInternalServiceClient) GetPositionEpochState(ctx context.Context, req *connect.Request[internal.GetPositionEpochStateRequest]) (*connect.Response[internal.GetPositionEpochStateResponse], error) {
+	return c.getPositionEpochState.CallUnary(ctx, req)
+}
+
+// ListPendingRepairTasks calls echelon.internal.EngineInternalService.ListPendingRepairTasks.
+func (c *engineInternalServiceClient) ListPendingRepairTasks(ctx context.Context, req *connect.Request[internal.ListPendingRepairTasksRequest]) (*connect.Response[internal.ListPendingRepairTasksResponse], error) {
+	return c.listPendingRepairTasks.CallUnary(ctx, req)
+}
+
 // EngineInternalServiceHandler is an implementation of the echelon.internal.EngineInternalService
 // service.
 type EngineInternalServiceHandler interface {
@@ -207,6 +526,10 @@ type EngineInternalServiceHandler interface {
 	GetEngineHealth(context.Context, *connect.Request[internal.GetEngineHealthRequest]) (*connect.Response[internal.GetEngineHealthResponse], error)
 	// 通知引擎实例进入优雅排水态，停止拉取新消息并等待在途完成。
 	RequestDrain(context.Context, *connect.Request[internal.RequestDrainRequest]) (*connect.Response[internal.RequestDrainResponse], error)
+	// 只读查询指定仓位资金栅栏状态。
+	GetPositionEpochState(context.Context, *connect.Request[internal.GetPositionEpochStateRequest]) (*connect.Response[internal.GetPositionEpochStateResponse], error)
+	// 只读查询待处理止损修复任务。
+	ListPendingRepairTasks(context.Context, *connect.Request[internal.ListPendingRepairTasksRequest]) (*connect.Response[internal.ListPendingRepairTasksResponse], error)
 }
 
 // NewEngineInternalServiceHandler builds an HTTP handler from the service implementation. It
@@ -228,12 +551,28 @@ func NewEngineInternalServiceHandler(svc EngineInternalServiceHandler, opts ...c
 		connect.WithSchema(engineInternalServiceMethods.ByName("RequestDrain")),
 		connect.WithHandlerOptions(opts...),
 	)
+	engineInternalServiceGetPositionEpochStateHandler := connect.NewUnaryHandler(
+		EngineInternalServiceGetPositionEpochStateProcedure,
+		svc.GetPositionEpochState,
+		connect.WithSchema(engineInternalServiceMethods.ByName("GetPositionEpochState")),
+		connect.WithHandlerOptions(opts...),
+	)
+	engineInternalServiceListPendingRepairTasksHandler := connect.NewUnaryHandler(
+		EngineInternalServiceListPendingRepairTasksProcedure,
+		svc.ListPendingRepairTasks,
+		connect.WithSchema(engineInternalServiceMethods.ByName("ListPendingRepairTasks")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/echelon.internal.EngineInternalService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case EngineInternalServiceGetEngineHealthProcedure:
 			engineInternalServiceGetEngineHealthHandler.ServeHTTP(w, r)
 		case EngineInternalServiceRequestDrainProcedure:
 			engineInternalServiceRequestDrainHandler.ServeHTTP(w, r)
+		case EngineInternalServiceGetPositionEpochStateProcedure:
+			engineInternalServiceGetPositionEpochStateHandler.ServeHTTP(w, r)
+		case EngineInternalServiceListPendingRepairTasksProcedure:
+			engineInternalServiceListPendingRepairTasksHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -249,4 +588,416 @@ func (UnimplementedEngineInternalServiceHandler) GetEngineHealth(context.Context
 
 func (UnimplementedEngineInternalServiceHandler) RequestDrain(context.Context, *connect.Request[internal.RequestDrainRequest]) (*connect.Response[internal.RequestDrainResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.EngineInternalService.RequestDrain is not implemented"))
+}
+
+func (UnimplementedEngineInternalServiceHandler) GetPositionEpochState(context.Context, *connect.Request[internal.GetPositionEpochStateRequest]) (*connect.Response[internal.GetPositionEpochStateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.EngineInternalService.GetPositionEpochState is not implemented"))
+}
+
+func (UnimplementedEngineInternalServiceHandler) ListPendingRepairTasks(context.Context, *connect.Request[internal.ListPendingRepairTasksRequest]) (*connect.Response[internal.ListPendingRepairTasksResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.EngineInternalService.ListPendingRepairTasks is not implemented"))
+}
+
+// BacktestInternalServiceClient is a client for the echelon.internal.BacktestInternalService
+// service.
+type BacktestInternalServiceClient interface {
+	// 提交并持久化回测任务。
+	SubmitBacktestJobInternal(context.Context, *connect.Request[internal.SubmitBacktestJobInternalRequest]) (*connect.Response[internal.SubmitBacktestJobInternalResponse], error)
+	// 暂停回测任务并刷写断点。
+	PauseBacktestJobInternal(context.Context, *connect.Request[internal.PauseBacktestJobInternalRequest]) (*connect.Response[internal.PauseBacktestJobInternalResponse], error)
+	// 从断点恢复回测任务。
+	ResumeBacktestJobInternal(context.Context, *connect.Request[internal.ResumeBacktestJobInternalRequest]) (*connect.Response[internal.ResumeBacktestJobInternalResponse], error)
+	// 取消回测任务。
+	CancelBacktestJobInternal(context.Context, *connect.Request[internal.CancelBacktestJobInternalRequest]) (*connect.Response[internal.CancelBacktestJobInternalResponse], error)
+	// 查询回测任务运行状态。
+	GetBacktestJobStatus(context.Context, *connect.Request[internal.GetBacktestJobStatusRequest]) (*connect.Response[internal.GetBacktestJobStatusResponse], error)
+	// 读取回测断点快照。
+	GetBacktestCheckpoint(context.Context, *connect.Request[internal.GetBacktestCheckpointRequest]) (*connect.Response[internal.GetBacktestCheckpointResponse], error)
+}
+
+// NewBacktestInternalServiceClient constructs a client for the
+// echelon.internal.BacktestInternalService service. By default, it uses the Connect protocol with
+// the binary Protobuf Codec, asks for gzipped responses, and sends uncompressed requests. To use
+// the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or connect.WithGRPCWeb() options.
+//
+// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
+// http://api.acme.com or https://acme.com/grpc).
+func NewBacktestInternalServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) BacktestInternalServiceClient {
+	baseURL = strings.TrimRight(baseURL, "/")
+	backtestInternalServiceMethods := internal.File_echelon_internal_envelope_proto.Services().ByName("BacktestInternalService").Methods()
+	return &backtestInternalServiceClient{
+		submitBacktestJobInternal: connect.NewClient[internal.SubmitBacktestJobInternalRequest, internal.SubmitBacktestJobInternalResponse](
+			httpClient,
+			baseURL+BacktestInternalServiceSubmitBacktestJobInternalProcedure,
+			connect.WithSchema(backtestInternalServiceMethods.ByName("SubmitBacktestJobInternal")),
+			connect.WithClientOptions(opts...),
+		),
+		pauseBacktestJobInternal: connect.NewClient[internal.PauseBacktestJobInternalRequest, internal.PauseBacktestJobInternalResponse](
+			httpClient,
+			baseURL+BacktestInternalServicePauseBacktestJobInternalProcedure,
+			connect.WithSchema(backtestInternalServiceMethods.ByName("PauseBacktestJobInternal")),
+			connect.WithClientOptions(opts...),
+		),
+		resumeBacktestJobInternal: connect.NewClient[internal.ResumeBacktestJobInternalRequest, internal.ResumeBacktestJobInternalResponse](
+			httpClient,
+			baseURL+BacktestInternalServiceResumeBacktestJobInternalProcedure,
+			connect.WithSchema(backtestInternalServiceMethods.ByName("ResumeBacktestJobInternal")),
+			connect.WithClientOptions(opts...),
+		),
+		cancelBacktestJobInternal: connect.NewClient[internal.CancelBacktestJobInternalRequest, internal.CancelBacktestJobInternalResponse](
+			httpClient,
+			baseURL+BacktestInternalServiceCancelBacktestJobInternalProcedure,
+			connect.WithSchema(backtestInternalServiceMethods.ByName("CancelBacktestJobInternal")),
+			connect.WithClientOptions(opts...),
+		),
+		getBacktestJobStatus: connect.NewClient[internal.GetBacktestJobStatusRequest, internal.GetBacktestJobStatusResponse](
+			httpClient,
+			baseURL+BacktestInternalServiceGetBacktestJobStatusProcedure,
+			connect.WithSchema(backtestInternalServiceMethods.ByName("GetBacktestJobStatus")),
+			connect.WithClientOptions(opts...),
+		),
+		getBacktestCheckpoint: connect.NewClient[internal.GetBacktestCheckpointRequest, internal.GetBacktestCheckpointResponse](
+			httpClient,
+			baseURL+BacktestInternalServiceGetBacktestCheckpointProcedure,
+			connect.WithSchema(backtestInternalServiceMethods.ByName("GetBacktestCheckpoint")),
+			connect.WithClientOptions(opts...),
+		),
+	}
+}
+
+// backtestInternalServiceClient implements BacktestInternalServiceClient.
+type backtestInternalServiceClient struct {
+	submitBacktestJobInternal *connect.Client[internal.SubmitBacktestJobInternalRequest, internal.SubmitBacktestJobInternalResponse]
+	pauseBacktestJobInternal  *connect.Client[internal.PauseBacktestJobInternalRequest, internal.PauseBacktestJobInternalResponse]
+	resumeBacktestJobInternal *connect.Client[internal.ResumeBacktestJobInternalRequest, internal.ResumeBacktestJobInternalResponse]
+	cancelBacktestJobInternal *connect.Client[internal.CancelBacktestJobInternalRequest, internal.CancelBacktestJobInternalResponse]
+	getBacktestJobStatus      *connect.Client[internal.GetBacktestJobStatusRequest, internal.GetBacktestJobStatusResponse]
+	getBacktestCheckpoint     *connect.Client[internal.GetBacktestCheckpointRequest, internal.GetBacktestCheckpointResponse]
+}
+
+// SubmitBacktestJobInternal calls
+// echelon.internal.BacktestInternalService.SubmitBacktestJobInternal.
+func (c *backtestInternalServiceClient) SubmitBacktestJobInternal(ctx context.Context, req *connect.Request[internal.SubmitBacktestJobInternalRequest]) (*connect.Response[internal.SubmitBacktestJobInternalResponse], error) {
+	return c.submitBacktestJobInternal.CallUnary(ctx, req)
+}
+
+// PauseBacktestJobInternal calls echelon.internal.BacktestInternalService.PauseBacktestJobInternal.
+func (c *backtestInternalServiceClient) PauseBacktestJobInternal(ctx context.Context, req *connect.Request[internal.PauseBacktestJobInternalRequest]) (*connect.Response[internal.PauseBacktestJobInternalResponse], error) {
+	return c.pauseBacktestJobInternal.CallUnary(ctx, req)
+}
+
+// ResumeBacktestJobInternal calls
+// echelon.internal.BacktestInternalService.ResumeBacktestJobInternal.
+func (c *backtestInternalServiceClient) ResumeBacktestJobInternal(ctx context.Context, req *connect.Request[internal.ResumeBacktestJobInternalRequest]) (*connect.Response[internal.ResumeBacktestJobInternalResponse], error) {
+	return c.resumeBacktestJobInternal.CallUnary(ctx, req)
+}
+
+// CancelBacktestJobInternal calls
+// echelon.internal.BacktestInternalService.CancelBacktestJobInternal.
+func (c *backtestInternalServiceClient) CancelBacktestJobInternal(ctx context.Context, req *connect.Request[internal.CancelBacktestJobInternalRequest]) (*connect.Response[internal.CancelBacktestJobInternalResponse], error) {
+	return c.cancelBacktestJobInternal.CallUnary(ctx, req)
+}
+
+// GetBacktestJobStatus calls echelon.internal.BacktestInternalService.GetBacktestJobStatus.
+func (c *backtestInternalServiceClient) GetBacktestJobStatus(ctx context.Context, req *connect.Request[internal.GetBacktestJobStatusRequest]) (*connect.Response[internal.GetBacktestJobStatusResponse], error) {
+	return c.getBacktestJobStatus.CallUnary(ctx, req)
+}
+
+// GetBacktestCheckpoint calls echelon.internal.BacktestInternalService.GetBacktestCheckpoint.
+func (c *backtestInternalServiceClient) GetBacktestCheckpoint(ctx context.Context, req *connect.Request[internal.GetBacktestCheckpointRequest]) (*connect.Response[internal.GetBacktestCheckpointResponse], error) {
+	return c.getBacktestCheckpoint.CallUnary(ctx, req)
+}
+
+// BacktestInternalServiceHandler is an implementation of the
+// echelon.internal.BacktestInternalService service.
+type BacktestInternalServiceHandler interface {
+	// 提交并持久化回测任务。
+	SubmitBacktestJobInternal(context.Context, *connect.Request[internal.SubmitBacktestJobInternalRequest]) (*connect.Response[internal.SubmitBacktestJobInternalResponse], error)
+	// 暂停回测任务并刷写断点。
+	PauseBacktestJobInternal(context.Context, *connect.Request[internal.PauseBacktestJobInternalRequest]) (*connect.Response[internal.PauseBacktestJobInternalResponse], error)
+	// 从断点恢复回测任务。
+	ResumeBacktestJobInternal(context.Context, *connect.Request[internal.ResumeBacktestJobInternalRequest]) (*connect.Response[internal.ResumeBacktestJobInternalResponse], error)
+	// 取消回测任务。
+	CancelBacktestJobInternal(context.Context, *connect.Request[internal.CancelBacktestJobInternalRequest]) (*connect.Response[internal.CancelBacktestJobInternalResponse], error)
+	// 查询回测任务运行状态。
+	GetBacktestJobStatus(context.Context, *connect.Request[internal.GetBacktestJobStatusRequest]) (*connect.Response[internal.GetBacktestJobStatusResponse], error)
+	// 读取回测断点快照。
+	GetBacktestCheckpoint(context.Context, *connect.Request[internal.GetBacktestCheckpointRequest]) (*connect.Response[internal.GetBacktestCheckpointResponse], error)
+}
+
+// NewBacktestInternalServiceHandler builds an HTTP handler from the service implementation. It
+// returns the path on which to mount the handler and the handler itself.
+//
+// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
+// and JSON codecs. They also support gzip compression.
+func NewBacktestInternalServiceHandler(svc BacktestInternalServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
+	backtestInternalServiceMethods := internal.File_echelon_internal_envelope_proto.Services().ByName("BacktestInternalService").Methods()
+	backtestInternalServiceSubmitBacktestJobInternalHandler := connect.NewUnaryHandler(
+		BacktestInternalServiceSubmitBacktestJobInternalProcedure,
+		svc.SubmitBacktestJobInternal,
+		connect.WithSchema(backtestInternalServiceMethods.ByName("SubmitBacktestJobInternal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	backtestInternalServicePauseBacktestJobInternalHandler := connect.NewUnaryHandler(
+		BacktestInternalServicePauseBacktestJobInternalProcedure,
+		svc.PauseBacktestJobInternal,
+		connect.WithSchema(backtestInternalServiceMethods.ByName("PauseBacktestJobInternal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	backtestInternalServiceResumeBacktestJobInternalHandler := connect.NewUnaryHandler(
+		BacktestInternalServiceResumeBacktestJobInternalProcedure,
+		svc.ResumeBacktestJobInternal,
+		connect.WithSchema(backtestInternalServiceMethods.ByName("ResumeBacktestJobInternal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	backtestInternalServiceCancelBacktestJobInternalHandler := connect.NewUnaryHandler(
+		BacktestInternalServiceCancelBacktestJobInternalProcedure,
+		svc.CancelBacktestJobInternal,
+		connect.WithSchema(backtestInternalServiceMethods.ByName("CancelBacktestJobInternal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	backtestInternalServiceGetBacktestJobStatusHandler := connect.NewUnaryHandler(
+		BacktestInternalServiceGetBacktestJobStatusProcedure,
+		svc.GetBacktestJobStatus,
+		connect.WithSchema(backtestInternalServiceMethods.ByName("GetBacktestJobStatus")),
+		connect.WithHandlerOptions(opts...),
+	)
+	backtestInternalServiceGetBacktestCheckpointHandler := connect.NewUnaryHandler(
+		BacktestInternalServiceGetBacktestCheckpointProcedure,
+		svc.GetBacktestCheckpoint,
+		connect.WithSchema(backtestInternalServiceMethods.ByName("GetBacktestCheckpoint")),
+		connect.WithHandlerOptions(opts...),
+	)
+	return "/echelon.internal.BacktestInternalService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case BacktestInternalServiceSubmitBacktestJobInternalProcedure:
+			backtestInternalServiceSubmitBacktestJobInternalHandler.ServeHTTP(w, r)
+		case BacktestInternalServicePauseBacktestJobInternalProcedure:
+			backtestInternalServicePauseBacktestJobInternalHandler.ServeHTTP(w, r)
+		case BacktestInternalServiceResumeBacktestJobInternalProcedure:
+			backtestInternalServiceResumeBacktestJobInternalHandler.ServeHTTP(w, r)
+		case BacktestInternalServiceCancelBacktestJobInternalProcedure:
+			backtestInternalServiceCancelBacktestJobInternalHandler.ServeHTTP(w, r)
+		case BacktestInternalServiceGetBacktestJobStatusProcedure:
+			backtestInternalServiceGetBacktestJobStatusHandler.ServeHTTP(w, r)
+		case BacktestInternalServiceGetBacktestCheckpointProcedure:
+			backtestInternalServiceGetBacktestCheckpointHandler.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+// UnimplementedBacktestInternalServiceHandler returns CodeUnimplemented from all methods.
+type UnimplementedBacktestInternalServiceHandler struct{}
+
+func (UnimplementedBacktestInternalServiceHandler) SubmitBacktestJobInternal(context.Context, *connect.Request[internal.SubmitBacktestJobInternalRequest]) (*connect.Response[internal.SubmitBacktestJobInternalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.BacktestInternalService.SubmitBacktestJobInternal is not implemented"))
+}
+
+func (UnimplementedBacktestInternalServiceHandler) PauseBacktestJobInternal(context.Context, *connect.Request[internal.PauseBacktestJobInternalRequest]) (*connect.Response[internal.PauseBacktestJobInternalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.BacktestInternalService.PauseBacktestJobInternal is not implemented"))
+}
+
+func (UnimplementedBacktestInternalServiceHandler) ResumeBacktestJobInternal(context.Context, *connect.Request[internal.ResumeBacktestJobInternalRequest]) (*connect.Response[internal.ResumeBacktestJobInternalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.BacktestInternalService.ResumeBacktestJobInternal is not implemented"))
+}
+
+func (UnimplementedBacktestInternalServiceHandler) CancelBacktestJobInternal(context.Context, *connect.Request[internal.CancelBacktestJobInternalRequest]) (*connect.Response[internal.CancelBacktestJobInternalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.BacktestInternalService.CancelBacktestJobInternal is not implemented"))
+}
+
+func (UnimplementedBacktestInternalServiceHandler) GetBacktestJobStatus(context.Context, *connect.Request[internal.GetBacktestJobStatusRequest]) (*connect.Response[internal.GetBacktestJobStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.BacktestInternalService.GetBacktestJobStatus is not implemented"))
+}
+
+func (UnimplementedBacktestInternalServiceHandler) GetBacktestCheckpoint(context.Context, *connect.Request[internal.GetBacktestCheckpointRequest]) (*connect.Response[internal.GetBacktestCheckpointResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.BacktestInternalService.GetBacktestCheckpoint is not implemented"))
+}
+
+// ResearchInternalServiceClient is a client for the echelon.internal.ResearchInternalService
+// service.
+type ResearchInternalServiceClient interface {
+	// 触发新一轮研究与评审编排。
+	TriggerResearchRoundInternal(context.Context, *connect.Request[internal.TriggerResearchRoundInternalRequest]) (*connect.Response[internal.TriggerResearchRoundInternalResponse], error)
+	// 审批通过并将提案状态 CAS 置为 releasing。
+	ApproveProposalRelease(context.Context, *connect.Request[internal.ApproveProposalReleaseRequest]) (*connect.Response[internal.ApproveProposalReleaseResponse], error)
+	// 驳回提案并写入审计事件。
+	RejectProposalInternal(context.Context, *connect.Request[internal.RejectProposalInternalRequest]) (*connect.Response[internal.RejectProposalInternalResponse], error)
+	// 发起提案对应模型或规则集回滚。
+	RollbackProposal(context.Context, *connect.Request[internal.RollbackProposalRequest]) (*connect.Response[internal.RollbackProposalResponse], error)
+	// 接收部署器 HMAC 回调记录最终部署或回滚结果。
+	NotifyRolloutResult(context.Context, *connect.Request[internal.NotifyRolloutResultRequest]) (*connect.Response[internal.NotifyRolloutResultResponse], error)
+}
+
+// NewResearchInternalServiceClient constructs a client for the
+// echelon.internal.ResearchInternalService service. By default, it uses the Connect protocol with
+// the binary Protobuf Codec, asks for gzipped responses, and sends uncompressed requests. To use
+// the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or connect.WithGRPCWeb() options.
+//
+// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
+// http://api.acme.com or https://acme.com/grpc).
+func NewResearchInternalServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) ResearchInternalServiceClient {
+	baseURL = strings.TrimRight(baseURL, "/")
+	researchInternalServiceMethods := internal.File_echelon_internal_envelope_proto.Services().ByName("ResearchInternalService").Methods()
+	return &researchInternalServiceClient{
+		triggerResearchRoundInternal: connect.NewClient[internal.TriggerResearchRoundInternalRequest, internal.TriggerResearchRoundInternalResponse](
+			httpClient,
+			baseURL+ResearchInternalServiceTriggerResearchRoundInternalProcedure,
+			connect.WithSchema(researchInternalServiceMethods.ByName("TriggerResearchRoundInternal")),
+			connect.WithClientOptions(opts...),
+		),
+		approveProposalRelease: connect.NewClient[internal.ApproveProposalReleaseRequest, internal.ApproveProposalReleaseResponse](
+			httpClient,
+			baseURL+ResearchInternalServiceApproveProposalReleaseProcedure,
+			connect.WithSchema(researchInternalServiceMethods.ByName("ApproveProposalRelease")),
+			connect.WithClientOptions(opts...),
+		),
+		rejectProposalInternal: connect.NewClient[internal.RejectProposalInternalRequest, internal.RejectProposalInternalResponse](
+			httpClient,
+			baseURL+ResearchInternalServiceRejectProposalInternalProcedure,
+			connect.WithSchema(researchInternalServiceMethods.ByName("RejectProposalInternal")),
+			connect.WithClientOptions(opts...),
+		),
+		rollbackProposal: connect.NewClient[internal.RollbackProposalRequest, internal.RollbackProposalResponse](
+			httpClient,
+			baseURL+ResearchInternalServiceRollbackProposalProcedure,
+			connect.WithSchema(researchInternalServiceMethods.ByName("RollbackProposal")),
+			connect.WithClientOptions(opts...),
+		),
+		notifyRolloutResult: connect.NewClient[internal.NotifyRolloutResultRequest, internal.NotifyRolloutResultResponse](
+			httpClient,
+			baseURL+ResearchInternalServiceNotifyRolloutResultProcedure,
+			connect.WithSchema(researchInternalServiceMethods.ByName("NotifyRolloutResult")),
+			connect.WithClientOptions(opts...),
+		),
+	}
+}
+
+// researchInternalServiceClient implements ResearchInternalServiceClient.
+type researchInternalServiceClient struct {
+	triggerResearchRoundInternal *connect.Client[internal.TriggerResearchRoundInternalRequest, internal.TriggerResearchRoundInternalResponse]
+	approveProposalRelease       *connect.Client[internal.ApproveProposalReleaseRequest, internal.ApproveProposalReleaseResponse]
+	rejectProposalInternal       *connect.Client[internal.RejectProposalInternalRequest, internal.RejectProposalInternalResponse]
+	rollbackProposal             *connect.Client[internal.RollbackProposalRequest, internal.RollbackProposalResponse]
+	notifyRolloutResult          *connect.Client[internal.NotifyRolloutResultRequest, internal.NotifyRolloutResultResponse]
+}
+
+// TriggerResearchRoundInternal calls
+// echelon.internal.ResearchInternalService.TriggerResearchRoundInternal.
+func (c *researchInternalServiceClient) TriggerResearchRoundInternal(ctx context.Context, req *connect.Request[internal.TriggerResearchRoundInternalRequest]) (*connect.Response[internal.TriggerResearchRoundInternalResponse], error) {
+	return c.triggerResearchRoundInternal.CallUnary(ctx, req)
+}
+
+// ApproveProposalRelease calls echelon.internal.ResearchInternalService.ApproveProposalRelease.
+func (c *researchInternalServiceClient) ApproveProposalRelease(ctx context.Context, req *connect.Request[internal.ApproveProposalReleaseRequest]) (*connect.Response[internal.ApproveProposalReleaseResponse], error) {
+	return c.approveProposalRelease.CallUnary(ctx, req)
+}
+
+// RejectProposalInternal calls echelon.internal.ResearchInternalService.RejectProposalInternal.
+func (c *researchInternalServiceClient) RejectProposalInternal(ctx context.Context, req *connect.Request[internal.RejectProposalInternalRequest]) (*connect.Response[internal.RejectProposalInternalResponse], error) {
+	return c.rejectProposalInternal.CallUnary(ctx, req)
+}
+
+// RollbackProposal calls echelon.internal.ResearchInternalService.RollbackProposal.
+func (c *researchInternalServiceClient) RollbackProposal(ctx context.Context, req *connect.Request[internal.RollbackProposalRequest]) (*connect.Response[internal.RollbackProposalResponse], error) {
+	return c.rollbackProposal.CallUnary(ctx, req)
+}
+
+// NotifyRolloutResult calls echelon.internal.ResearchInternalService.NotifyRolloutResult.
+func (c *researchInternalServiceClient) NotifyRolloutResult(ctx context.Context, req *connect.Request[internal.NotifyRolloutResultRequest]) (*connect.Response[internal.NotifyRolloutResultResponse], error) {
+	return c.notifyRolloutResult.CallUnary(ctx, req)
+}
+
+// ResearchInternalServiceHandler is an implementation of the
+// echelon.internal.ResearchInternalService service.
+type ResearchInternalServiceHandler interface {
+	// 触发新一轮研究与评审编排。
+	TriggerResearchRoundInternal(context.Context, *connect.Request[internal.TriggerResearchRoundInternalRequest]) (*connect.Response[internal.TriggerResearchRoundInternalResponse], error)
+	// 审批通过并将提案状态 CAS 置为 releasing。
+	ApproveProposalRelease(context.Context, *connect.Request[internal.ApproveProposalReleaseRequest]) (*connect.Response[internal.ApproveProposalReleaseResponse], error)
+	// 驳回提案并写入审计事件。
+	RejectProposalInternal(context.Context, *connect.Request[internal.RejectProposalInternalRequest]) (*connect.Response[internal.RejectProposalInternalResponse], error)
+	// 发起提案对应模型或规则集回滚。
+	RollbackProposal(context.Context, *connect.Request[internal.RollbackProposalRequest]) (*connect.Response[internal.RollbackProposalResponse], error)
+	// 接收部署器 HMAC 回调记录最终部署或回滚结果。
+	NotifyRolloutResult(context.Context, *connect.Request[internal.NotifyRolloutResultRequest]) (*connect.Response[internal.NotifyRolloutResultResponse], error)
+}
+
+// NewResearchInternalServiceHandler builds an HTTP handler from the service implementation. It
+// returns the path on which to mount the handler and the handler itself.
+//
+// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
+// and JSON codecs. They also support gzip compression.
+func NewResearchInternalServiceHandler(svc ResearchInternalServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
+	researchInternalServiceMethods := internal.File_echelon_internal_envelope_proto.Services().ByName("ResearchInternalService").Methods()
+	researchInternalServiceTriggerResearchRoundInternalHandler := connect.NewUnaryHandler(
+		ResearchInternalServiceTriggerResearchRoundInternalProcedure,
+		svc.TriggerResearchRoundInternal,
+		connect.WithSchema(researchInternalServiceMethods.ByName("TriggerResearchRoundInternal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	researchInternalServiceApproveProposalReleaseHandler := connect.NewUnaryHandler(
+		ResearchInternalServiceApproveProposalReleaseProcedure,
+		svc.ApproveProposalRelease,
+		connect.WithSchema(researchInternalServiceMethods.ByName("ApproveProposalRelease")),
+		connect.WithHandlerOptions(opts...),
+	)
+	researchInternalServiceRejectProposalInternalHandler := connect.NewUnaryHandler(
+		ResearchInternalServiceRejectProposalInternalProcedure,
+		svc.RejectProposalInternal,
+		connect.WithSchema(researchInternalServiceMethods.ByName("RejectProposalInternal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	researchInternalServiceRollbackProposalHandler := connect.NewUnaryHandler(
+		ResearchInternalServiceRollbackProposalProcedure,
+		svc.RollbackProposal,
+		connect.WithSchema(researchInternalServiceMethods.ByName("RollbackProposal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	researchInternalServiceNotifyRolloutResultHandler := connect.NewUnaryHandler(
+		ResearchInternalServiceNotifyRolloutResultProcedure,
+		svc.NotifyRolloutResult,
+		connect.WithSchema(researchInternalServiceMethods.ByName("NotifyRolloutResult")),
+		connect.WithHandlerOptions(opts...),
+	)
+	return "/echelon.internal.ResearchInternalService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ResearchInternalServiceTriggerResearchRoundInternalProcedure:
+			researchInternalServiceTriggerResearchRoundInternalHandler.ServeHTTP(w, r)
+		case ResearchInternalServiceApproveProposalReleaseProcedure:
+			researchInternalServiceApproveProposalReleaseHandler.ServeHTTP(w, r)
+		case ResearchInternalServiceRejectProposalInternalProcedure:
+			researchInternalServiceRejectProposalInternalHandler.ServeHTTP(w, r)
+		case ResearchInternalServiceRollbackProposalProcedure:
+			researchInternalServiceRollbackProposalHandler.ServeHTTP(w, r)
+		case ResearchInternalServiceNotifyRolloutResultProcedure:
+			researchInternalServiceNotifyRolloutResultHandler.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+// UnimplementedResearchInternalServiceHandler returns CodeUnimplemented from all methods.
+type UnimplementedResearchInternalServiceHandler struct{}
+
+func (UnimplementedResearchInternalServiceHandler) TriggerResearchRoundInternal(context.Context, *connect.Request[internal.TriggerResearchRoundInternalRequest]) (*connect.Response[internal.TriggerResearchRoundInternalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.ResearchInternalService.TriggerResearchRoundInternal is not implemented"))
+}
+
+func (UnimplementedResearchInternalServiceHandler) ApproveProposalRelease(context.Context, *connect.Request[internal.ApproveProposalReleaseRequest]) (*connect.Response[internal.ApproveProposalReleaseResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.ResearchInternalService.ApproveProposalRelease is not implemented"))
+}
+
+func (UnimplementedResearchInternalServiceHandler) RejectProposalInternal(context.Context, *connect.Request[internal.RejectProposalInternalRequest]) (*connect.Response[internal.RejectProposalInternalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.ResearchInternalService.RejectProposalInternal is not implemented"))
+}
+
+func (UnimplementedResearchInternalServiceHandler) RollbackProposal(context.Context, *connect.Request[internal.RollbackProposalRequest]) (*connect.Response[internal.RollbackProposalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.ResearchInternalService.RollbackProposal is not implemented"))
+}
+
+func (UnimplementedResearchInternalServiceHandler) NotifyRolloutResult(context.Context, *connect.Request[internal.NotifyRolloutResultRequest]) (*connect.Response[internal.NotifyRolloutResultResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.internal.ResearchInternalService.NotifyRolloutResult is not implemented"))
 }

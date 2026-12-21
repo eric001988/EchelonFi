@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package echelon.app;
 
+import "buf/validate/validate.proto";
 import "echelon/common/types.proto";
 
 // 跟单订阅状态枚举。
@@ -12,49 +13,208 @@ enum SubscriptionStatus {
   SUBSCRIPTION_STATUS_PAUSED = 3;
   SUBSCRIPTION_STATUS_STOPPING = 4;
   SUBSCRIPTION_STATUS_STOPPED = 5;
+  SUBSCRIPTION_STATUS_CIRCUIT_BROKEN = 6;
 }
 
-// 跟单订阅详情视图（归属账号一律由网关 JWT 上下文解析，契约不包含调用方主体 ID）。
+// 跟单仓位缩放模式。
+enum CopyMode {
+  COPY_MODE_UNSPECIFIED = 0;
+  COPY_MODE_FIXED_AMOUNT = 1;
+  COPY_MODE_PROPORTIONAL = 2;
+}
+
+// 跟单订单状态机枚举。
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_RECEIVED = 1;
+  ORDER_STATUS_EVALUATING = 2;
+  ORDER_STATUS_READY_TO_SUBMIT = 3;
+  ORDER_STATUS_SUBMITTING = 4;
+  ORDER_STATUS_SUBMITTED_PENDING_VERIFY = 5;
+  ORDER_STATUS_FILLED = 6;
+  ORDER_STATUS_PARTIAL = 7;
+  ORDER_STATUS_CANCELED = 8;
+  ORDER_STATUS_EXPIRED_SAFE = 9;
+  ORDER_STATUS_REJECTED = 10;
+  ORDER_STATUS_ABORTED_SUPERSEDED = 11;
+}
+
+// 跟单订阅详情视图（归属账号一律由网关 JWT 上下文解析）。
 message Subscription {
-  // 订阅唯一标识。
   string subscription_id = 1;
-  // 被跟单目标交易员地址。
-  string target_trader_address = 2;
+  string copy_account_id = 2;
+  string copy_account_address = 3;
+  string target_trader_address = 4;
   // 信号源网络（默认口径为 mainnet）。
-  echelon.common.NetworkMode signal_network = 3;
+  echelon.common.NetworkMode signal_network = 5;
   // 实际下单执行网络（mainnet 或 testnet）。
-  echelon.common.NetworkMode execution_network = 4;
-  // 开仓追价滑点上限（单位 bps；结构化档位示例：30 / 50 / 100 / 150）。
-  uint32 max_open_slippage_bps = 5;
-  // 分配资金额度（十进制字符串，避免浮点精度漂移）。
-  string allocation_usd = 6;
-  // 单笔保证金占比上限（单位 bps）。
-  uint32 max_single_margin_ratio_bps = 7;
-  // 当前订阅状态。
-  SubscriptionStatus status = 8;
-  // 创建时间戳（UTC 毫秒）。
-  int64 created_at_ms = 9;
-  // 最近更新时间戳（UTC 毫秒）。
-  int64 updated_at_ms = 10;
+  echelon.common.NetworkMode execution_network = 6;
+  CopyMode copy_mode = 7;
+  // 分配资金额度（十进制精确字符串）。
+  string allocation_usd = 8;
+  // 固定保证金金额（十进制精确字符串）。
+  string fixed_margin_usdc = 9;
+  // 比例跟单倍数（十进制精确字符串）。
+  string proportional_ratio = 10;
+  uint32 max_leverage = 11;
+  // 单笔保证金占比上限（十进制精确字符串，如 "0.2000"）。
+  string max_single_margin_ratio = 12;
+  // 结构化开仓追价容忍档位。
+  echelon.common.OpenSlippageBand slippage_band = 13;
+  // 开仓追价滑点上限（必填非 optional，单位 bps：30 / 50 / 100 / 150）。
+  uint32 max_open_slippage_bps = 14;
+  // 反向极端插针防飞刀下限（单位 bps）。
+  uint32 anti_knife_floor_bps = 15;
+  // 止损比例（十进制精确字符串）。
+  string stop_loss_pct = 16;
+  // 止盈比例（十进制精确字符串，可选为空字符串）。
+  string take_profit_pct = 17;
+  // 日内最大亏损熔断比例（十进制精确字符串）。
+  string daily_max_loss_pct = 18;
+  bool decision_enabled = 19;
+  SubscriptionStatus status = 20;
+  string config_digest = 21;
+  int64 created_at_ms = 22;
+  int64 updated_at_ms = 23;
 }
 
-// 创建跟单订阅请求。
-// 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
-message CreateSubscriptionRequest {
-  // 被跟单目标交易员地址。
-  string target_trader_address = 1;
-  // 信号源网络，必填（UNSPECIFIED 将被网关拒绝）。
+// 巨鲸原始信号条目。
+message SignalItem {
+  string signal_id = 1;
   echelon.common.NetworkMode signal_network = 2;
-  // 执行目标网络，必填（UNSPECIFIED 将被网关拒绝）。
-  echelon.common.NetworkMode execution_network = 3;
-  // 必填开仓追价滑点上限（非 optional，单位 bps）；为 0 视为未设置并由入口拒绝。
-  uint32 max_open_slippage_bps = 4;
-  // 分配资金额度（十进制字符串，必须大于 0）。
-  string allocation_usd = 5;
-  // 单笔保证金占比上限（单位 bps；0 表示采用全局统一配置默认值）。
-  uint32 max_single_margin_ratio_bps = 6;
-  // 客户端幂等键，防止网络重试产生重复订阅。
-  string idempotency_key = 7;
+  string whale_address = 3;
+  string coin = 4;
+  string signal_kind = 5;
+  echelon.common.OrderSide side = 6;
+  // 巨鲸成交价格（十进制精确字符串）。
+  string whale_px = 7;
+  // 巨鲸成交数量（十进制精确字符串）。
+  string whale_sz = 8;
+  // 巨鲸已实现盈亏（十进制 USDC 字符串）。
+  string closed_pnl_usdc = 9;
+  string dispatch_lane = 10;
+  string dispatch_status = 11;
+  int64 signal_time_ms = 12;
+  int64 ingested_at_ms = 13;
+}
+
+// 跟单订单视图。
+message OrderItem {
+  string order_id = 1;
+  string subscription_id = 2;
+  string signal_id = 3;
+  echelon.common.NetworkMode execution_network = 4;
+  string account_addr = 5;
+  string coin = 6;
+  string leg = 7;
+  echelon.common.OrderSide side = 8;
+  bool reduce_only = 9;
+  string cloid = 10;
+  uint32 effective_slippage_bps = 11;
+  string slippage_source = 12;
+  // 委托限价（十进制精确字符串）。
+  string limit_px = 13;
+  // 请求数量（十进制精确字符串）。
+  string requested_sz = 14;
+  // 已成交数量（十进制精确字符串）。
+  string filled_sz = 15;
+  // 成交均价（十进制精确字符串）。
+  string avg_fill_px = 16;
+  OrderStatus status = 17;
+  string error_code = 18;
+  string error_message = 19;
+  string decision_id = 20;
+  int64 created_at_ms = 21;
+  int64 updated_at_ms = 22;
+}
+
+// 跟单成交流水视图。
+message ExecutionItem {
+  string execution_id = 1;
+  string order_id = 2;
+  string subscription_id = 3;
+  echelon.common.NetworkMode execution_network = 4;
+  string account_addr = 5;
+  string coin = 6;
+  echelon.common.OrderSide side = 7;
+  // 成交价格（十进制精确字符串）。
+  string px = 8;
+  // 成交数量（十进制精确字符串）。
+  string sz = 9;
+  // 交易手续费（十进制 USDC 字符串）。
+  string fee_usdc = 10;
+  // Builder Fee（十进制 USDC 字符串）。
+  string builder_fee_usdc = 11;
+  int64 hl_tid = 12;
+  int64 executed_at_ms = 13;
+}
+
+// 分订阅持仓归属汇总条目。
+message PositionAllocationItem {
+  echelon.common.NetworkMode execution_network = 1;
+  string account_addr = 2;
+  string coin = 3;
+  string subscription_id = 4;
+  string isolated_account_id = 5;
+  // 归属净持仓数量（十进制精确字符串，可带负号表示空头）。
+  string allocated_szi = 6;
+  // 持仓均价（十进制精确字符串）。
+  string avg_entry_px = 7;
+  // 已实现盈亏（十进制 USDC 字符串）。
+  string realized_pnl_usdc = 8;
+  string active_stop_loss_cloid = 9;
+  // 止损触发价（十进制精确字符串）。
+  string stop_loss_trigger_px = 10;
+  int64 last_reconciled_at_ms = 11;
+  int64 updated_at_ms = 12;
+}
+
+// 创建跟单订阅请求（身份一律由网关 JWT 注入）。
+message CreateSubscriptionRequest {
+  string target_trader_address = 1 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  echelon.common.NetworkMode signal_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  echelon.common.NetworkMode execution_network = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 结构化开仓追价容忍档位，必填且不可为 UNSPECIFIED / REJECT。
+  echelon.common.OpenSlippageBand slippage_band = 4 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [
+      0,
+      5
+    ]
+  }];
+  // 必填开仓追价滑点上限（非 optional，单位 bps：1..150）。
+  uint32 max_open_slippage_bps = 5 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 150
+  }];
+  // 分配资金额度（十进制精确字符串，必须 > 0）。
+  string allocation_usd = 6 [(buf.validate.field).string.pattern = "^[0-9]+(\\.[0-9]+)?$"];
+  CopyMode copy_mode = 7 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 固定保证金金额（十进制精确字符串）。
+  string fixed_margin_usdc = 8;
+  // 比例跟单倍数（十进制精确字符串）。
+  string proportional_ratio = 9;
+  uint32 max_leverage = 10 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 50
+  }];
+  // 单笔保证金占比上限（十进制精确字符串，例如 "0.2000"；留空则由服务端填充默认真源）。
+  string max_single_margin_ratio = 11;
+  uint32 anti_knife_floor_bps = 12 [(buf.validate.field).uint32.lte = 1000];
+  string stop_loss_pct = 13;
+  string take_profit_pct = 14;
+  string daily_max_loss_pct = 15;
+  bool decision_enabled = 16;
+  string idempotency_key = 17 [(buf.validate.field).string.min_len = 1];
 }
 
 // 创建跟单订阅响应。
@@ -64,13 +224,10 @@ message CreateSubscriptionResponse {
 }
 
 // 查询跟单订阅列表请求。
-// 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
 message ListSubscriptionsRequest {
   echelon.common.PaginationRequest pagination = 1;
-  // 可选状态筛选；UNSPECIFIED 表示不限状态。
-  SubscriptionStatus status_filter = 2;
-  // 可选执行网络筛选；UNSPECIFIED 表示不限网络。
-  echelon.common.NetworkMode execution_network_filter = 3;
+  SubscriptionStatus status_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  echelon.common.NetworkMode execution_network_filter = 3 [(buf.validate.field).enum.defined_only = true];
 }
 
 // 查询跟单订阅列表响应。
@@ -79,15 +236,54 @@ message ListSubscriptionsResponse {
   echelon.common.PaginationMeta pagination = 2;
 }
 
+// 更新订阅风控参数请求。
+message UpdateSubscriptionRiskRequest {
+  string subscription_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.OpenSlippageBand slippage_band = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [
+      0,
+      5
+    ]
+  }];
+  // 必填开仓追价滑点上限（非 optional，单位 bps：1..150）。
+  uint32 max_open_slippage_bps = 3 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 150
+  }];
+  // 单笔保证金占比上限（十进制精确字符串）。
+  string max_single_margin_ratio = 4;
+  uint32 max_leverage = 5 [(buf.validate.field).uint32.lte = 50];
+  uint32 anti_knife_floor_bps = 6 [(buf.validate.field).uint32.lte = 1000];
+  string stop_loss_pct = 7;
+  string take_profit_pct = 8;
+  string daily_max_loss_pct = 9;
+  bool decision_enabled = 10;
+  string idempotency_key = 11 [(buf.validate.field).string.min_len = 1];
+}
+
+// 更新订阅风控参数响应。
+message UpdateSubscriptionRiskResponse {
+  Subscription subscription = 1;
+}
+
+// 暂停跟单订阅请求（仅暂停开仓，不阻断平/减风险快轨）。
+message PauseSubscriptionRequest {
+  string subscription_id = 1 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 暂停跟单订阅响应。
+message PauseSubscriptionResponse {
+  SubscriptionStatus status = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
 // 停止跟单订阅请求。
-// 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
 message StopSubscriptionRequest {
-  // 待停止的订阅标识。
-  string subscription_id = 1;
-  // 是否同步触发已有跟单仓位平仓任务。
+  string subscription_id = 1 [(buf.validate.field).string.min_len = 1];
   bool close_open_positions = 2;
-  // 客户端幂等键。
-  string idempotency_key = 3;
+  string idempotency_key = 3 [(buf.validate.field).string.min_len = 1];
 }
 
 // 停止跟单订阅响应。
@@ -96,12 +292,84 @@ message StopSubscriptionResponse {
   SubscriptionStatus status = 2;
 }
 
-// 应用端跟单订阅管理服务（需合法用户会话 JWT）。
+// 分页查询巨鲸信号请求。
+message ListSignalsRequest {
+  string subscription_id = 1;
+  echelon.common.NetworkMode signal_network_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  string coin_filter = 3 [(buf.validate.field).string.max_len = 32];
+  echelon.common.TimeRange time_range = 4;
+  echelon.common.PaginationRequest pagination = 5;
+}
+
+// 分页查询巨鲸信号响应。
+message ListSignalsResponse {
+  repeated SignalItem signals = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 分页查询跟单订单请求。
+message ListOrdersRequest {
+  string subscription_id = 1;
+  echelon.common.NetworkMode execution_network_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  OrderStatus status_filter = 3 [(buf.validate.field).enum.defined_only = true];
+  string coin_filter = 4 [(buf.validate.field).string.max_len = 32];
+  echelon.common.TimeRange time_range = 5;
+  echelon.common.PaginationRequest pagination = 6;
+}
+
+// 分页查询跟单订单响应。
+message ListOrdersResponse {
+  repeated OrderItem orders = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 分页查询成交流水请求。
+message ListExecutionsRequest {
+  string subscription_id = 1;
+  echelon.common.NetworkMode execution_network_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  string coin_filter = 3 [(buf.validate.field).string.max_len = 32];
+  echelon.common.TimeRange time_range = 4;
+  echelon.common.PaginationRequest pagination = 5;
+}
+
+// 分页查询成交流水响应。
+message ListExecutionsResponse {
+  repeated ExecutionItem executions = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 查询分订阅持仓归属请求。
+message ListPositionAllocationsRequest {
+  string subscription_id = 1;
+  echelon.common.NetworkMode execution_network_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  bool only_open = 3;
+  echelon.common.PaginationRequest pagination = 4;
+}
+
+// 查询分订阅持仓归属响应。
+message ListPositionAllocationsResponse {
+  repeated PositionAllocationItem allocations = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 应用端跟单订阅与交易查询服务（需合法会话 JWT）。
 service CopyService {
   // 创建新的跟单订阅。
   rpc CreateSubscription(CreateSubscriptionRequest) returns (CreateSubscriptionResponse);
   // 分页查询当前登录用户的跟单订阅列表。
   rpc ListSubscriptions(ListSubscriptionsRequest) returns (ListSubscriptionsResponse);
+  // 更新指定跟单订阅的风控与滑点参数。
+  rpc UpdateSubscriptionRisk(UpdateSubscriptionRiskRequest) returns (UpdateSubscriptionRiskResponse);
+  // 暂停开仓（不中断已有持仓平/减快轨）。
+  rpc PauseSubscription(PauseSubscriptionRequest) returns (PauseSubscriptionResponse);
   // 停止指定跟单订阅，并按需触发平仓异步任务。
   rpc StopSubscription(StopSubscriptionRequest) returns (StopSubscriptionResponse);
+  // 分页查询关联巨鲸信号记录。
+  rpc ListSignals(ListSignalsRequest) returns (ListSignalsResponse);
+  // 分页查询跟单订单状态机记录。
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
+  // 分页查询跟单成交流水。
+  rpc ListExecutions(ListExecutionsRequest) returns (ListExecutionsResponse);
+  // 分页查询分订阅持仓归属。
+  rpc ListPositionAllocations(ListPositionAllocationsRequest) returns (ListPositionAllocationsResponse);
 }

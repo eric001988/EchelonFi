@@ -4,13 +4,14 @@
 
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv1";
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv1";
+import { file_buf_validate_validate } from "../../buf/validate/validate_pb";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file echelon/public/auth.proto.
  */
 export const file_echelon_public_auth: GenFile = /*@__PURE__*/
-  fileDesc("ChllY2hlbG9uL3B1YmxpYy9hdXRoLnByb3RvEg5lY2hlbG9uLnB1YmxpYyJRChVJc3N1ZVNpd2VOb25jZVJlcXVlc3QSFgoOd2FsbGV0X2FkZHJlc3MYASABKAkSDgoGZG9tYWluGAIgASgJEhAKCGNoYWluX2lkGAMgASgEIk8KFklzc3VlU2l3ZU5vbmNlUmVzcG9uc2USDQoFbm9uY2UYASABKAkSDwoHbWVzc2FnZRgCIAEoCRIVCg1leHBpcmVzX2F0X21zGAMgASgDIjcKEVZlcmlmeVNpd2VSZXF1ZXN0Eg8KB21lc3NhZ2UYASABKAkSEQoJc2lnbmF0dXJlGAIgASgJInwKElZlcmlmeVNpd2VSZXNwb25zZRIUCgxhY2Nlc3NfdG9rZW4YASABKAkSFQoNZXhwaXJlc19hdF9tcxgCIAEoAxIWCg53YWxsZXRfYWRkcmVzcxgDIAEoCRINCgVyb2xlcxgEIAMoCRISCgpzdWJqZWN0X2lkGAUgASgJMsMBCgtBdXRoU2VydmljZRJfCg5Jc3N1ZVNpd2VOb25jZRIlLmVjaGVsb24ucHVibGljLklzc3VlU2l3ZU5vbmNlUmVxdWVzdBomLmVjaGVsb24ucHVibGljLklzc3VlU2l3ZU5vbmNlUmVzcG9uc2USUwoKVmVyaWZ5U2l3ZRIhLmVjaGVsb24ucHVibGljLlZlcmlmeVNpd2VSZXF1ZXN0GiIuZWNoZWxvbi5wdWJsaWMuVmVyaWZ5U2l3ZVJlc3BvbnNlQpgBChJjb20uZWNoZWxvbi5wdWJsaWNCCUF1dGhQcm90b1ABWhxlY2hlbG9uZmkvZ2VuL2VjaGVsb24vcHVibGljogIDRVBYqgIORWNoZWxvbi5QdWJsaWPKAg9FY2hlbG9uXFB1YmxpY1/iAhtFY2hlbG9uXFB1YmxpY19cR1BCTWV0YWRhdGHqAg9FY2hlbG9uOjpQdWJsaWNiBnByb3RvMw");
+  fileDesc("ChllY2hlbG9uL3B1YmxpYy9hdXRoLnByb3RvEg5lY2hlbG9uLnB1YmxpYyJ/ChVJc3N1ZVNpd2VOb25jZVJlcXVlc3QSMgoOd2FsbGV0X2FkZHJlc3MYASABKAlCGrpIF3IVMhNeMHhbMC05YS1mQS1GXXs0MH0kEhcKBmRvbWFpbhgCIAEoCUIHukgEcgIQARIZCghjaGFpbl9pZBgDIAEoBEIHukgEMgIgACJPChZJc3N1ZVNpd2VOb25jZVJlc3BvbnNlEg0KBW5vbmNlGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSFQoNZXhwaXJlc19hdF9tcxgDIAEoAyJZChFWZXJpZnlTaXdlUmVxdWVzdBIYCgdtZXNzYWdlGAEgASgJQge6SARyAhABEioKCXNpZ25hdHVyZRgCIAEoCUIXukgUchIyEF4weFswLTlhLWZBLUZdKyQikwEKElZlcmlmeVNpd2VSZXNwb25zZRIUCgxhY2Nlc3NfdG9rZW4YASABKAkSFQoNZXhwaXJlc19hdF9tcxgCIAEoAxIWCg53YWxsZXRfYWRkcmVzcxgDIAEoCRINCgVyb2xlcxgEIAMoCRISCgpzdWJqZWN0X2lkGAUgASgJEhUKDXJlZnJlc2hfdG9rZW4YBiABKAkiLgoVUmVmcmVzaFNlc3Npb25SZXF1ZXN0EhUKDXJlZnJlc2hfdG9rZW4YASABKAkiVAoWUmVmcmVzaFNlc3Npb25SZXNwb25zZRIUCgxhY2Nlc3NfdG9rZW4YASABKAkSFQoNZXhwaXJlc19hdF9tcxgCIAEoAxINCgVyb2xlcxgDIAMoCSIjCg1Mb2dvdXRSZXF1ZXN0EhIKCnJldm9rZV9hbGwYASABKAgiOAoOTG9nb3V0UmVzcG9uc2USDwoHcmV2b2tlZBgBIAEoCBIVCg1yZXZva2VkX2F0X21zGAIgASgDMu0CCgtBdXRoU2VydmljZRJfCg5Jc3N1ZVNpd2VOb25jZRIlLmVjaGVsb24ucHVibGljLklzc3VlU2l3ZU5vbmNlUmVxdWVzdBomLmVjaGVsb24ucHVibGljLklzc3VlU2l3ZU5vbmNlUmVzcG9uc2USUwoKVmVyaWZ5U2l3ZRIhLmVjaGVsb24ucHVibGljLlZlcmlmeVNpd2VSZXF1ZXN0GiIuZWNoZWxvbi5wdWJsaWMuVmVyaWZ5U2l3ZVJlc3BvbnNlEl8KDlJlZnJlc2hTZXNzaW9uEiUuZWNoZWxvbi5wdWJsaWMuUmVmcmVzaFNlc3Npb25SZXF1ZXN0GiYuZWNoZWxvbi5wdWJsaWMuUmVmcmVzaFNlc3Npb25SZXNwb25zZRJHCgZMb2dvdXQSHS5lY2hlbG9uLnB1YmxpYy5Mb2dvdXRSZXF1ZXN0Gh4uZWNoZWxvbi5wdWJsaWMuTG9nb3V0UmVzcG9uc2VCmAEKEmNvbS5lY2hlbG9uLnB1YmxpY0IJQXV0aFByb3RvUAFaHGVjaGVsb25maS9nZW4vZWNoZWxvbi9wdWJsaWOiAgNFUFiqAg5FY2hlbG9uLlB1YmxpY8oCD0VjaGVsb25cUHVibGljX+ICG0VjaGVsb25cUHVibGljX1xHUEJNZXRhZGF0YeoCD0VjaGVsb246OlB1YmxpY2IGcHJvdG8z", [file_buf_validate_validate]);
 
 /**
  * 签发 SIWE 一次性随机数请求。
@@ -54,7 +55,7 @@ export const IssueSiweNonceRequestSchema: GenMessage<IssueSiweNonceRequest> = /*
  */
 export type IssueSiweNonceResponse = Message<"echelon.public.IssueSiweNonceResponse"> & {
   /**
-   * 一次性随机 nonce，短期写入缓存防重放。
+   * 一次性随机 nonce，短期写入缓存与数据库防重放。
    *
    * @generated from field: string nonce = 1;
    */
@@ -150,6 +151,13 @@ export type VerifySiweResponse = Message<"echelon.public.VerifySiweResponse"> & 
    * @generated from field: string subject_id = 5;
    */
   subjectId: string;
+
+  /**
+   * 可选刷新令牌（生产优先经 HttpOnly Cookie 下发）。
+   *
+   * @generated from field: string refresh_token = 6;
+   */
+  refreshToken: string;
 };
 
 /**
@@ -158,6 +166,101 @@ export type VerifySiweResponse = Message<"echelon.public.VerifySiweResponse"> & 
  */
 export const VerifySiweResponseSchema: GenMessage<VerifySiweResponse> = /*@__PURE__*/
   messageDesc(file_echelon_public_auth, 3);
+
+/**
+ * 刷新会话请求。
+ *
+ * @generated from message echelon.public.RefreshSessionRequest
+ */
+export type RefreshSessionRequest = Message<"echelon.public.RefreshSessionRequest"> & {
+  /**
+   * 当前刷新令牌（若未通过 Cookie 传递）。
+   *
+   * @generated from field: string refresh_token = 1;
+   */
+  refreshToken: string;
+};
+
+/**
+ * Describes the message echelon.public.RefreshSessionRequest.
+ * Use `create(RefreshSessionRequestSchema)` to create a new message.
+ */
+export const RefreshSessionRequestSchema: GenMessage<RefreshSessionRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_public_auth, 4);
+
+/**
+ * 刷新会话响应。
+ *
+ * @generated from message echelon.public.RefreshSessionResponse
+ */
+export type RefreshSessionResponse = Message<"echelon.public.RefreshSessionResponse"> & {
+  /**
+   * @generated from field: string access_token = 1;
+   */
+  accessToken: string;
+
+  /**
+   * @generated from field: int64 expires_at_ms = 2;
+   */
+  expiresAtMs: bigint;
+
+  /**
+   * @generated from field: repeated string roles = 3;
+   */
+  roles: string[];
+};
+
+/**
+ * Describes the message echelon.public.RefreshSessionResponse.
+ * Use `create(RefreshSessionResponseSchema)` to create a new message.
+ */
+export const RefreshSessionResponseSchema: GenMessage<RefreshSessionResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_public_auth, 5);
+
+/**
+ * 注销当前会话请求。
+ *
+ * @generated from message echelon.public.LogoutRequest
+ */
+export type LogoutRequest = Message<"echelon.public.LogoutRequest"> & {
+  /**
+   * 是否同时吊销全部历史刷新会话。
+   *
+   * @generated from field: bool revoke_all = 1;
+   */
+  revokeAll: boolean;
+};
+
+/**
+ * Describes the message echelon.public.LogoutRequest.
+ * Use `create(LogoutRequestSchema)` to create a new message.
+ */
+export const LogoutRequestSchema: GenMessage<LogoutRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_public_auth, 6);
+
+/**
+ * 注销当前会话响应。
+ *
+ * @generated from message echelon.public.LogoutResponse
+ */
+export type LogoutResponse = Message<"echelon.public.LogoutResponse"> & {
+  /**
+   * @generated from field: bool revoked = 1;
+   */
+  revoked: boolean;
+
+  /**
+   * @generated from field: int64 revoked_at_ms = 2;
+   */
+  revokedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.public.LogoutResponse.
+ * Use `create(LogoutResponseSchema)` to create a new message.
+ */
+export const LogoutResponseSchema: GenMessage<LogoutResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_public_auth, 7);
 
 /**
  * 公开认证服务（无需预先携带会话 JWT）。
@@ -184,6 +287,26 @@ export const AuthService: GenService<{
     methodKind: "unary";
     input: typeof VerifySiweRequestSchema;
     output: typeof VerifySiweResponseSchema;
+  },
+  /**
+   * 刷新当前访问令牌并执行会话黑名单校验。
+   *
+   * @generated from rpc echelon.public.AuthService.RefreshSession
+   */
+  refreshSession: {
+    methodKind: "unary";
+    input: typeof RefreshSessionRequestSchema;
+    output: typeof RefreshSessionResponseSchema;
+  },
+  /**
+   * 吊销当前会话 jti。
+   *
+   * @generated from rpc echelon.public.AuthService.Logout
+   */
+  logout: {
+    methodKind: "unary";
+    input: typeof LogoutRequestSchema;
+    output: typeof LogoutResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_echelon_public_auth, 0);

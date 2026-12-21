@@ -2,7 +2,9 @@ syntax = "proto3";
 
 package echelon.admin;
 
+import "buf/validate/validate.proto";
 import "echelon/common/types.proto";
+import "echelon/stream/envelope.proto";
 
 // 提案审批裁决枚举。
 enum ProposalDecision {
@@ -30,13 +32,223 @@ message ServiceStatusItem {
   int64 started_at_ms = 6;
 }
 
+// ClickHouse 表存储状态元数据（基于 system.parts，零 FINAL）。
+message TableStorageStatusItem {
+  string database = 1;
+  string table_name = 2;
+  // 近似行数（未合并 part 前基于 system.parts 元数据统计）。
+  uint64 approx_rows = 3;
+  uint64 bytes_on_disk = 4;
+  uint64 bytes_uncompressed = 5;
+  string compress_ratio = 6;
+  uint64 active_parts = 7;
+  int64 min_partition_time_ms = 8;
+  int64 max_partition_time_ms = 9;
+  int64 last_modified_at_ms = 10;
+}
+
+// 双口径磁盘水位信息。
+message DiskWatermarkItem {
+  string disk_name = 1;
+  string mount_path = 2;
+  uint64 total_bytes = 3;
+  uint64 free_bytes = 4;
+  // ClickHouse 视角可用占比（十进制百分比字符串）。
+  string ch_free_pct = 5;
+  // 宿主机 statfs 视角可用占比（十进制百分比字符串）。
+  string host_free_pct = 6;
+  // 取两者最小值的有效水位百分比。
+  string effective_free_pct = 7;
+  string alert_level = 8;
+}
+
+// 采集器同步水位条目（来源于 PG collector.sync_watermarks）。
+message SyncWatermarkItem {
+  string task_type = 1;
+  string shard_id = 2;
+  echelon.common.NetworkMode network = 3;
+  int64 watermark_time_ms = 4;
+  string owner_instance_id = 5;
+  int64 lease_expires_at_ms = 6;
+  int64 updated_at_ms = 7;
+}
+
+// 研究实验轮次摘要。
+message ExperimentRoundItem {
+  string round_id = 1;
+  string round_code = 2;
+  string experiment_type = 3;
+  string dataset_split = 4;
+  bool holdout_consumed = 5;
+  echelon.common.TimeRange time_range = 6;
+  string koi_ruleset_hash = 7;
+  string status = 8;
+  bool leakage_audit_passed = 9;
+  bool overfit_check_passed = 10;
+  string hypothesis = 11;
+  string conclusion = 12;
+  string wiki_page_path = 13;
+  int64 created_at_ms = 14;
+  int64 completed_at_ms = 15;
+}
+
+// 变更提案视图。
+message ProposalItem {
+  string proposal_id = 1;
+  string round_id = 2;
+  string target_service = 3;
+  string proposal_type = 4;
+  string title = 5;
+  string status = 6;
+  string target_artifact_digest = 7;
+  string baseline_artifact_digest = 8;
+  string git_branch = 9;
+  string pr_url = 10;
+  string git_commit_sha = 11;
+  string prev_commit_sha = 12;
+  string deployed_image_tag = 13;
+  string diff_summary_json = 14;
+  string metrics_comparison_json = 15;
+  string reviewed_by = 16;
+  string review_comment = 17;
+  int64 created_at_ms = 18;
+  int64 updated_at_ms = 19;
+}
+
+// 死信事件视图。
+message DeadLetterItem {
+  string id = 1;
+  string event_id = 2;
+  string original_stream = 3;
+  string original_subject = 4;
+  string consumer_name = 5;
+  string contract_digest = 6;
+  string schema_fingerprint = 7;
+  string failure_reason = 8;
+  uint32 deliver_count = 9;
+  string status = 10;
+  string replayed_by = 11;
+  int64 created_at_ms = 12;
+  int64 replayed_at_ms = 13;
+}
+
+// 运维异步任务视图。
+message AdminAsyncTaskItem {
+  string task_id = 1;
+  string scope = 2;
+  string subject_id = 3;
+  echelon.common.AsyncTaskStatus status = 4;
+  uint32 progress_pct = 5;
+  string progress_message = 6;
+  string error_code = 7;
+  string error_message = 8;
+  string config_digest = 9;
+  int64 created_at_ms = 10;
+  int64 updated_at_ms = 11;
+}
+
+// 动态运行时配置条目。
+message RuntimeConfigItem {
+  string config_namespace = 1;
+  string config_digest = 2;
+  // config_hot_reload 或 code_release。
+  string apply_mode = 3;
+  string payload_json = 4;
+  bool is_active = 5;
+  string status = 6;
+  string description = 7;
+  string updated_by = 8;
+  string reason = 9;
+  int64 activated_at_ms = 10;
+  int64 created_at_ms = 11;
+}
+
+// 运维告警事件条目。
+message AlertEventItem {
+  string alert_id = 1;
+  string dedup_key = 2;
+  string severity = 3;
+  string source_service = 4;
+  string category = 5;
+  string title = 6;
+  string summary = 7;
+  string status = 8;
+  uint32 occurrence_count = 9;
+  uint32 suppressed_count = 10;
+  string acknowledged_by = 11;
+  int64 first_seen_at_ms = 12;
+  int64 last_seen_at_ms = 13;
+}
+
+// 查询研究实验列表请求。
+message ListExperimentRoundsRequest {
+  string experiment_type_filter = 1 [(buf.validate.field).string.max_len = 64];
+  string dataset_split_filter = 2 [(buf.validate.field).string.max_len = 32];
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询研究实验列表响应。
+message ListExperimentRoundsResponse {
+  repeated ExperimentRoundItem rounds = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 查询单个研究实验详情请求。
+message GetExperimentRoundRequest {
+  string round_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// 查询单个研究实验详情响应。
+message GetExperimentRoundResponse {
+  ExperimentRoundItem round = 1;
+  string metrics_report_json = 2;
+  string leakage_audit_report_json = 3;
+}
+
+// 手动触发研究轮次请求。
+message TriggerResearchRoundRequest {
+  string experiment_type = 1 [(buf.validate.field).string.min_len = 1];
+  string dataset_split = 2 [(buf.validate.field).string = {
+    in: [
+      "train",
+      "validation",
+      "sealed_holdout"
+    ]
+  }];
+  echelon.common.TimeRange time_range = 3 [(buf.validate.field).required = true];
+  string hypothesis = 4 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 手动触发研究轮次响应。
+message TriggerResearchRoundResponse {
+  string round_id = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
+// 查询提案列表请求。
+message ListProposalsRequest {
+  string status_filter = 1 [(buf.validate.field).string.max_len = 32];
+  string target_service_filter = 2 [(buf.validate.field).string.max_len = 64];
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询提案列表响应。
+message ListProposalsResponse {
+  repeated ProposalItem proposals = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
 // 审批研究或变更提案请求。
 message ApproveProposalRequest {
-  string proposal_id = 1;
-  ProposalDecision decision = 2;
-  string reason = 3;
+  string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
+  ProposalDecision decision = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string reason = 3 [(buf.validate.field).string.min_len = 1];
   // 评审时绑定的提案内容摘要，用于并发防篡改校验。
-  string expected_digest = 4;
+  string expected_digest = 4 [(buf.validate.field).string.min_len = 1];
 }
 
 // 审批研究或变更提案响应。
@@ -46,16 +258,137 @@ message ApproveProposalResponse {
   echelon.common.AsyncTaskReceipt receipt = 3;
 }
 
+// 驳回提案请求。
+message RejectProposalRequest {
+  string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
+  string reason = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 驳回提案响应。
+message RejectProposalResponse {
+  string proposal_id = 1;
+  string status = 2;
+}
+
+// 回滚已发布模型或规则集请求。
+message RollbackModelRequest {
+  string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
+  string reason = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 回滚已发布模型或规则集响应。
+message RollbackModelResponse {
+  string proposal_id = 1;
+  string target_commit_sha = 2;
+  echelon.common.AsyncTaskReceipt receipt = 3;
+}
+
+// 查询死信列表请求。
+message ListDeadLettersRequest {
+  string status_filter = 1 [(buf.validate.field).string.max_len = 32];
+  string stream_filter = 2 [(buf.validate.field).string.max_len = 64];
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询死信列表响应。
+message ListDeadLettersResponse {
+  repeated DeadLetterItem items = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 受控重放死信请求。
+message ReplayDeadLetterRequest {
+  string dead_letter_id = 1 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 2 [(buf.validate.field).string.min_len = 1];
+  string note = 3;
+}
+
+// 受控重放死信响应。
+message ReplayDeadLetterResponse {
+  string dead_letter_id = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
+// 查询数据覆盖统计请求（基于 system.parts 元数据近似统计）。
+message GetDataCoverageRequest {
+  string database_filter = 1 [(buf.validate.field).string.max_len = 64];
+}
+
+// 查询数据覆盖统计响应。
+message GetDataCoverageResponse {
+  repeated TableStorageStatusItem tables = 1;
+  repeated DiskWatermarkItem disks = 2;
+  int64 observed_at_ms = 3;
+}
+
+// 查询采集器同步水位状态请求。
+message GetSyncStatusRequest {
+  string task_type_filter = 1 [(buf.validate.field).string.max_len = 64];
+  echelon.common.NetworkMode network_filter = 2 [(buf.validate.field).enum.defined_only = true];
+}
+
+// 查询采集器同步水位状态响应。
+message GetSyncStatusResponse {
+  repeated SyncWatermarkItem watermarks = 1;
+  int64 observed_at_ms = 2;
+}
+
+// 查询异步任务队列请求。
+message ListAsyncTasksRequest {
+  string scope_filter = 1 [(buf.validate.field).string.max_len = 64];
+  echelon.common.AsyncTaskStatus status_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  string subject_id_filter = 3 [(buf.validate.field).string.max_len = 128];
+  echelon.common.PaginationRequest pagination = 4;
+}
+
+// 查询异步任务队列响应。
+message ListAsyncTasksResponse {
+  repeated AdminAsyncTaskItem tasks = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 管理员强制取消异步任务请求。
+message CancelAsyncTaskRequest {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string reason = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 管理员强制取消异步任务响应。
+message CancelAsyncTaskResponse {
+  string task_id = 1;
+  echelon.common.AsyncTaskStatus status = 2;
+}
+
+// 查询动态运行时配置请求。
+message ListRuntimeConfigsRequest {
+  string config_namespace_filter = 1 [(buf.validate.field).string.max_len = 128];
+  bool active_only = 2;
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询动态运行时配置响应。
+message ListRuntimeConfigsResponse {
+  repeated RuntimeConfigItem configs = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
 // 热更新运行时配置请求。
 message UpdateRuntimeConfigRequest {
   // 不可变配置命名空间。
-  string config_namespace = 1;
+  string config_namespace = 1 [(buf.validate.field).string.min_len = 1];
   // 乐观并发控制所需的当前配置摘要。
   string expected_config_digest = 2;
+  // config_hot_reload 或 code_release。
+  string apply_mode = 3 [(buf.validate.field).string = {
+    in: [
+      "config_hot_reload",
+      "code_release"
+    ]
+  }];
   // 校验后的 JSON 配置载荷。
-  string payload_json = 3;
+  string payload_json = 4 [(buf.validate.field).string.min_len = 2];
   // 变更原因，记入审计日志。
-  string reason = 4;
+  string reason = 5 [(buf.validate.field).string.min_len = 1];
 }
 
 // 热更新运行时配置响应。
@@ -64,6 +397,50 @@ message UpdateRuntimeConfigResponse {
   string config_digest = 2;
   int64 updated_at_ms = 3;
   echelon.common.AsyncTaskReceipt receipt = 4;
+}
+
+// 查询告警事件列表请求。
+message ListAlertEventsRequest {
+  string severity_filter = 1 [(buf.validate.field).string.max_len = 8];
+  string status_filter = 2 [(buf.validate.field).string.max_len = 32];
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询告警事件列表响应。
+message ListAlertEventsResponse {
+  repeated AlertEventItem alerts = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 人工确认告警事件请求。
+message AckAlertEventRequest {
+  string alert_id = 1 [(buf.validate.field).string.min_len = 1];
+  string note = 2 [(buf.validate.field).string.max_len = 256];
+}
+
+// 人工确认告警事件响应。
+message AckAlertEventResponse {
+  string alert_id = 1;
+  string status = 2;
+  int64 acknowledged_at_ms = 3;
+}
+
+// 强制续签指定账户 Agent 请求。
+message ForceRotateAgentRequest {
+  string account_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string reason = 3 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 4 [(buf.validate.field).string.min_len = 1];
+}
+
+// 强制续签指定账户 Agent 响应。
+message ForceRotateAgentResponse {
+  string account_id = 1;
+  string renew_state = 2;
+  echelon.common.AsyncTaskReceipt receipt = 3;
 }
 
 // 获取系统运行状态请求。
@@ -75,15 +452,62 @@ message GetSystemStatusRequest {
 // 获取系统运行状态响应。
 message GetSystemStatusResponse {
   repeated ServiceStatusItem services = 1;
-  int64 observed_at_ms = 2;
+  repeated DiskWatermarkItem disks = 2;
+  int64 observed_at_ms = 3;
+}
+
+// 订阅指定任务或全局运维实时日志流请求。
+message WatchJobLogsRequest {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  // 断线续传游标；首次订阅留空。
+  string last_event_id = 2;
+}
+
+// 订阅指定任务或全局运维实时日志流响应（统一复用 StreamEnvelope）。
+message WatchJobLogsResponse {
+  echelon.stream.StreamEnvelope envelope = 1;
 }
 
 // 管理后台运维服务（仅限管理员 RBAC 角色调用，严禁暴露给普通用户端）。
 service OpsAdminService {
+  // 查询研究实验轮次列表。
+  rpc ListExperimentRounds(ListExperimentRoundsRequest) returns (ListExperimentRoundsResponse);
+  // 查询单个研究实验轮次详情与泄漏审计报告。
+  rpc GetExperimentRound(GetExperimentRoundRequest) returns (GetExperimentRoundResponse);
+  // 触发新一轮研究实验编排。
+  rpc TriggerResearchRound(TriggerResearchRoundRequest) returns (TriggerResearchRoundResponse);
+  // 分页查询变更提案列表。
+  rpc ListProposals(ListProposalsRequest) returns (ListProposalsResponse);
   // 审批模型或策略变更提案。
   rpc ApproveProposal(ApproveProposalRequest) returns (ApproveProposalResponse);
+  // 驳回研究或策略变更提案。
+  rpc RejectProposal(RejectProposalRequest) returns (RejectProposalResponse);
+  // 回滚已发布模型或规则集。
+  rpc RollbackModel(RollbackModelRequest) returns (RollbackModelResponse);
+  // 分页查询死信事件列表。
+  rpc ListDeadLetters(ListDeadLettersRequest) returns (ListDeadLettersResponse);
+  // 受控重放指定死信事件。
+  rpc ReplayDeadLetter(ReplayDeadLetterRequest) returns (ReplayDeadLetterResponse);
+  // 查询 ClickHouse 数据覆盖元数据与双口径磁盘水位（零 FINAL）。
+  rpc GetDataCoverage(GetDataCoverageRequest) returns (GetDataCoverageResponse);
+  // 查询采集器同步水位与分片租约状态。
+  rpc GetSyncStatus(GetSyncStatusRequest) returns (GetSyncStatusResponse);
+  // 分页查询全平台异步任务队列。
+  rpc ListAsyncTasks(ListAsyncTasksRequest) returns (ListAsyncTasksResponse);
+  // 管理员强制取消指定异步任务。
+  rpc CancelAsyncTask(CancelAsyncTaskRequest) returns (CancelAsyncTaskResponse);
+  // 分页查询动态运行时配置。
+  rpc ListRuntimeConfigs(ListRuntimeConfigsRequest) returns (ListRuntimeConfigsResponse);
   // 原子更新运行时配置并触发热重载通知。
   rpc UpdateRuntimeConfig(UpdateRuntimeConfigRequest) returns (UpdateRuntimeConfigResponse);
+  // 分页查询运维告警事件历史。
+  rpc ListAlertEvents(ListAlertEventsRequest) returns (ListAlertEventsResponse);
+  // 人工确认指定告警事件。
+  rpc AckAlertEvent(AckAlertEventRequest) returns (AckAlertEventResponse);
+  // 强制触发指定账户 30d Agent 安全续签。
+  rpc ForceRotateAgent(ForceRotateAgentRequest) returns (ForceRotateAgentResponse);
   // 查询各层级服务实例健康态、构建 SHA 与配置摘要。
   rpc GetSystemStatus(GetSystemStatusRequest) returns (GetSystemStatusResponse);
+  // 订阅异步任务或运维作业实时日志流（支持 last_event_id 无损补帧）。
+  rpc WatchJobLogs(WatchJobLogsRequest) returns (stream WatchJobLogsResponse);
 }

@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package echelon.common;
 
+import "buf/validate/validate.proto";
+
 // 网络环境枚举；信号源与执行目标必须显式拆分，禁止混用单一网络字段。
 enum NetworkMode {
   NETWORK_MODE_UNSPECIFIED = 0;
@@ -9,22 +11,53 @@ enum NetworkMode {
   NETWORK_MODE_TESTNET = 2;
 }
 
+// 决策模型开仓相对追价容忍档位（强类型枚举，消灭自然语言或缺失字段静默退化）。
+enum OpenSlippageBand {
+  OPEN_SLIPPAGE_BAND_UNSPECIFIED = 0;
+  // 30 bps (0.3%)：极窄容忍（高波动/尾部/低确定性）。
+  OPEN_SLIPPAGE_BAND_TIGHT = 1;
+  // 50 bps (0.5%)：标准容忍（常规均衡信号）。
+  OPEN_SLIPPAGE_BAND_NORMAL = 2;
+  // 100 bps (1.0%)：较宽容忍（高确信度动量/趋势起步）。
+  OPEN_SLIPPAGE_BAND_WIDE = 3;
+  // 150 bps (1.5%)：扩展容忍（仅限激进风控偏好且高流动性主流币）。
+  OPEN_SLIPPAGE_BAND_EXTENDED = 4;
+  // 拒绝开仓（禁入下单）。
+  OPEN_SLIPPAGE_BAND_REJECT = 5;
+}
+
 // 异步任务生命周期状态。
 enum AsyncTaskStatus {
   ASYNC_TASK_STATUS_UNSPECIFIED = 0;
   ASYNC_TASK_STATUS_PENDING = 1;
   ASYNC_TASK_STATUS_RUNNING = 2;
-  ASYNC_TASK_STATUS_SUCCEEDED = 3;
-  ASYNC_TASK_STATUS_FAILED = 4;
-  ASYNC_TASK_STATUS_CANCELLED = 5;
+  ASYNC_TASK_STATUS_PAUSED = 3;
+  ASYNC_TASK_STATUS_SUCCEEDED = 4;
+  ASYNC_TASK_STATUS_FAILED = 5;
+  ASYNC_TASK_STATUS_CANCELLED = 6;
+}
+
+// 买卖方向枚举。
+enum OrderSide {
+  ORDER_SIDE_UNSPECIFIED = 0;
+  ORDER_SIDE_BUY = 1;
+  ORDER_SIDE_SELL = 2;
+}
+
+// 统一闭开时间区间（UTC 毫秒时间戳）。
+message TimeRange {
+  // 起始时间戳（UTC 毫秒）。
+  int64 start_ms = 1 [(buf.validate.field).int64.gte = 0];
+  // 结束时间戳（UTC 毫秒）；须大于等于 start_ms，为 0 表示不设上界。
+  int64 end_ms = 2 [(buf.validate.field).int64.gte = 0];
 }
 
 // 统一游标分页请求参数。
 message PaginationRequest {
-  // 单页返回上限；建议区间 1..100，留空或 0 由服务端采用默认值。
-  uint32 page_size = 1;
+  // 单页返回上限；区间 0..100，为 0 由服务端采用默认值。
+  uint32 page_size = 1 [(buf.validate.field).uint32.lte = 100];
   // 不透明分页游标；首页留空。
-  string cursor = 2;
+  string cursor = 2 [(buf.validate.field).string.max_len = 512];
 }
 
 // 统一游标分页响应元数据。
@@ -40,7 +73,7 @@ message PaginationMeta {
 // 统一结构化错误详情，供 RPC 与异步任务失败诊断复用。
 message ErrorDetail {
   // 稳定机器可读错误码（例如 INVALID_SLIPPAGE、STALE_FENCE）。
-  string code = 1;
+  string code = 1 [(buf.validate.field).string.min_len = 1];
   // 可读错误说明，严禁包含私钥、令牌或其他敏感信息。
   string message = 2;
   // 链路追踪标识。
@@ -54,11 +87,34 @@ message ErrorDetail {
 // 写操作与长任务同事务落 Outbox 后立即返回的异步回执。
 message AsyncTaskReceipt {
   // 全局唯一异步任务标识。
-  string task_id = 1;
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  // 异步任务作用域（例如 backtest、radar_rescore、copy_stop）。
+  string scope = 2;
   // 任务受理时的状态，通常为 PENDING。
-  AsyncTaskStatus status = 2;
+  AsyncTaskStatus status = 3 [(buf.validate.field).enum.defined_only = true];
   // 服务端受理时间戳（UTC 毫秒）。
-  int64 accepted_at_ms = 3;
+  int64 accepted_at_ms = 4;
   // 请求关联标识，便于全链路排查。
-  string correlation_id = 4;
+  string correlation_id = 5;
+}
+
+// 开仓决策滑点约束载荷，供决策链路、跟单引擎与回测共用。
+message OpenDecisionPayload {
+  string decision_id = 1 [(buf.validate.field).string.min_len = 1];
+  string action = 2 [(buf.validate.field).string = {
+    in: [
+      "follow",
+      "skip"
+    ]
+  }];
+  OpenSlippageBand slippage_band = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 必填非 optional；当 action == "follow" 时必须与 slippage_band 精确一致且 > 0。
+  uint32 max_open_slippage_bps = 4 [(buf.validate.field).uint32.lte = 150];
+  string questions_hash = 5 [(buf.validate.field).string.len = 16];
+  string config_digest = 6 [(buf.validate.field).string.len = 16];
+  // 模型超时/限流降级到纯规则层时显式置 true，严禁隐式编造 modelCap。
+  bool degraded_to_rule_layer = 7;
 }

@@ -1,0 +1,184 @@
+syntax = "proto3";
+
+package echelon.app;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 资金划转类型枚举。
+enum TransferKind {
+  TRANSFER_KIND_UNSPECIFIED = 0;
+  TRANSFER_KIND_DEPOSIT = 1;
+  TRANSFER_KIND_INTERNAL_TO_COPY = 2;
+  TRANSFER_KIND_INTERNAL_TO_FUNDING = 3;
+  TRANSFER_KIND_RECLAIM_ISOLATED = 4;
+  TRANSFER_KIND_WITHDRAW = 5;
+}
+
+// 托管交易账户视图（归属账号一律由网关 JWT 注入）。
+message TradingAccountSummary {
+  string account_id = 1;
+  // 账户角色（funding / primary_copy / copy_isolated）。
+  string role = 2;
+  string address = 3;
+  echelon.common.NetworkMode execution_network = 4;
+  // 可用 USDC 余额（十进制精确字符串）。
+  string available_usdc = 5;
+  // 占用保证金 USDC（十进制精确字符串）。
+  string margin_used_usdc = 6;
+  string status = 7;
+}
+
+// 划转流水条目。
+message TransferRecord {
+  string transfer_id = 1;
+  TransferKind kind = 2;
+  echelon.common.NetworkMode execution_network = 3;
+  string source_address = 4;
+  string destination_address = 5;
+  // 划转金额（十进制 USDC 字符串）。
+  string amount_usdc = 6;
+  string status = 7;
+  string tx_hash = 8;
+  int64 created_at_ms = 9;
+}
+
+// 获取当前登录账号档案请求。
+message GetMyProfileRequest {}
+
+// 获取当前登录账号档案响应。
+message GetMyProfileResponse {
+  string subject_id = 1;
+  string wallet_address = 2;
+  repeated string roles = 3;
+  string funding_address = 4;
+  repeated TradingAccountSummary accounts = 5;
+  // 全局默认风控基准（来自后端配置真源，禁止前端硬编码）。
+  string default_max_single_margin_ratio = 6;
+  string hard_max_single_margin_ratio = 7;
+  uint32 default_max_open_slippage_bps = 8;
+}
+
+// 按需幂等开通托管交易账户请求。
+message EnsureTradingAccountsRequest {
+  echelon.common.NetworkMode execution_network = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string idempotency_key = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 按需幂等开通托管交易账户响应。
+message EnsureTradingAccountsResponse {
+  TradingAccountSummary funding_account = 1;
+  TradingAccountSummary primary_copy_account = 2;
+  string agent_address = 3;
+  int64 agent_valid_until_ms = 4;
+  bool created = 5;
+}
+
+// 分页查询资金划转流水请求。
+message ListMyTransfersRequest {
+  echelon.common.PaginationRequest pagination = 1;
+  echelon.common.NetworkMode execution_network_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  TransferKind kind_filter = 3 [(buf.validate.field).enum.defined_only = true];
+}
+
+// 分页查询资金划转流水响应。
+message ListMyTransfersResponse {
+  repeated TransferRecord transfers = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 主账户与跟单子账户内部划转请求。
+message RequestInternalTransferRequest {
+  echelon.common.NetworkMode execution_network = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string source_account_id = 2 [(buf.validate.field).string.min_len = 1];
+  string destination_account_id = 3 [(buf.validate.field).string.min_len = 1];
+  // 划转金额（十进制 USDC 字符串，必须 > 0）。
+  string amount_usdc = 4 [(buf.validate.field).string.pattern = "^[0-9]+(\\.[0-9]+)?$"];
+  string idempotency_key = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 主账户与跟单子账户内部划转响应。
+message RequestInternalTransferResponse {
+  TransferRecord transfer = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
+// 显式主钱包签名提现请求。
+message SubmitWithdrawRequest {
+  echelon.common.NetworkMode execution_network = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 提现金额（十进制 USDC 字符串，必须 > 0）。
+  string amount_usdc = 2 [(buf.validate.field).string.pattern = "^[0-9]+(\\.[0-9]+)?$"];
+  string destination_address = 3 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  // 主钱包显式 EIP-712 / personal_sign 签名。
+  string owner_signature = 4 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]+$"];
+  string idempotency_key = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 显式主钱包签名提现响应。
+message SubmitWithdrawResponse {
+  TransferRecord transfer = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
+// 查询当前账户 Agent 健康状态请求。
+message GetAgentHealthRequest {
+  string account_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+}
+
+// 查询当前账户 Agent 健康状态响应（契约不含任何密钥与密文）。
+message GetAgentHealthResponse {
+  string account_id = 1;
+  string agent_address = 2;
+  string status = 3;
+  int64 valid_until_ms = 4;
+  string renew_state = 5;
+  int64 remaining_seconds = 6;
+}
+
+// 主动触发当前账户 Agent 续签请求。
+message RequestAgentRenewalRequest {
+  string account_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string idempotency_key = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// 主动触发当前账户 Agent 续签响应。
+message RequestAgentRenewalResponse {
+  string account_id = 1;
+  string renew_state = 2;
+  echelon.common.AsyncTaskReceipt receipt = 3;
+}
+
+// 应用端账户与资金服务（需合法会话 JWT，所有请求严禁携带调用方主体标识）。
+service AccountService {
+  // 获取当前登录用户的档案、托管钱包与全局风控默认配置。
+  rpc GetMyProfile(GetMyProfileRequest) returns (GetMyProfileResponse);
+  // 按需幂等开通托管交易账户与初始 30d Agent。
+  rpc EnsureTradingAccounts(EnsureTradingAccountsRequest) returns (EnsureTradingAccountsResponse);
+  // 分页查询本人充值、内部划转与提现流水。
+  rpc ListMyTransfers(ListMyTransfersRequest) returns (ListMyTransfersResponse);
+  // 发起主账户与跟单子账户之间的内部划转。
+  rpc RequestInternalTransfer(RequestInternalTransferRequest) returns (RequestInternalTransferResponse);
+  // 提交带主钱包显式签名的提现请求。
+  rpc SubmitWithdraw(SubmitWithdrawRequest) returns (SubmitWithdrawResponse);
+  // 查询指定账户 Agent 到期时间与健康状态。
+  rpc GetAgentHealth(GetAgentHealthRequest) returns (GetAgentHealthResponse);
+  // 主动请求为指定账户续签 30d Agent。
+  rpc RequestAgentRenewal(RequestAgentRenewalRequest) returns (RequestAgentRenewalResponse);
+}

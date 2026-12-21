@@ -38,6 +38,11 @@ const (
 	AuthServiceIssueSiweNonceProcedure = "/echelon.public.AuthService/IssueSiweNonce"
 	// AuthServiceVerifySiweProcedure is the fully-qualified name of the AuthService's VerifySiwe RPC.
 	AuthServiceVerifySiweProcedure = "/echelon.public.AuthService/VerifySiwe"
+	// AuthServiceRefreshSessionProcedure is the fully-qualified name of the AuthService's
+	// RefreshSession RPC.
+	AuthServiceRefreshSessionProcedure = "/echelon.public.AuthService/RefreshSession"
+	// AuthServiceLogoutProcedure is the fully-qualified name of the AuthService's Logout RPC.
+	AuthServiceLogoutProcedure = "/echelon.public.AuthService/Logout"
 )
 
 // AuthServiceClient is a client for the echelon.public.AuthService service.
@@ -46,6 +51,10 @@ type AuthServiceClient interface {
 	IssueSiweNonce(context.Context, *connect.Request[public.IssueSiweNonceRequest]) (*connect.Response[public.IssueSiweNonceResponse], error)
 	// 校验 SIWE 签名并经金库签发会话令牌。
 	VerifySiwe(context.Context, *connect.Request[public.VerifySiweRequest]) (*connect.Response[public.VerifySiweResponse], error)
+	// 刷新当前访问令牌并执行会话黑名单校验。
+	RefreshSession(context.Context, *connect.Request[public.RefreshSessionRequest]) (*connect.Response[public.RefreshSessionResponse], error)
+	// 吊销当前会话 jti。
+	Logout(context.Context, *connect.Request[public.LogoutRequest]) (*connect.Response[public.LogoutResponse], error)
 }
 
 // NewAuthServiceClient constructs a client for the echelon.public.AuthService service. By default,
@@ -71,6 +80,18 @@ func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(authServiceMethods.ByName("VerifySiwe")),
 			connect.WithClientOptions(opts...),
 		),
+		refreshSession: connect.NewClient[public.RefreshSessionRequest, public.RefreshSessionResponse](
+			httpClient,
+			baseURL+AuthServiceRefreshSessionProcedure,
+			connect.WithSchema(authServiceMethods.ByName("RefreshSession")),
+			connect.WithClientOptions(opts...),
+		),
+		logout: connect.NewClient[public.LogoutRequest, public.LogoutResponse](
+			httpClient,
+			baseURL+AuthServiceLogoutProcedure,
+			connect.WithSchema(authServiceMethods.ByName("Logout")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -78,6 +99,8 @@ func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 type authServiceClient struct {
 	issueSiweNonce *connect.Client[public.IssueSiweNonceRequest, public.IssueSiweNonceResponse]
 	verifySiwe     *connect.Client[public.VerifySiweRequest, public.VerifySiweResponse]
+	refreshSession *connect.Client[public.RefreshSessionRequest, public.RefreshSessionResponse]
+	logout         *connect.Client[public.LogoutRequest, public.LogoutResponse]
 }
 
 // IssueSiweNonce calls echelon.public.AuthService.IssueSiweNonce.
@@ -90,12 +113,26 @@ func (c *authServiceClient) VerifySiwe(ctx context.Context, req *connect.Request
 	return c.verifySiwe.CallUnary(ctx, req)
 }
 
+// RefreshSession calls echelon.public.AuthService.RefreshSession.
+func (c *authServiceClient) RefreshSession(ctx context.Context, req *connect.Request[public.RefreshSessionRequest]) (*connect.Response[public.RefreshSessionResponse], error) {
+	return c.refreshSession.CallUnary(ctx, req)
+}
+
+// Logout calls echelon.public.AuthService.Logout.
+func (c *authServiceClient) Logout(ctx context.Context, req *connect.Request[public.LogoutRequest]) (*connect.Response[public.LogoutResponse], error) {
+	return c.logout.CallUnary(ctx, req)
+}
+
 // AuthServiceHandler is an implementation of the echelon.public.AuthService service.
 type AuthServiceHandler interface {
 	// 签发 SIWE 登录一次性随机数与待签消息。
 	IssueSiweNonce(context.Context, *connect.Request[public.IssueSiweNonceRequest]) (*connect.Response[public.IssueSiweNonceResponse], error)
 	// 校验 SIWE 签名并经金库签发会话令牌。
 	VerifySiwe(context.Context, *connect.Request[public.VerifySiweRequest]) (*connect.Response[public.VerifySiweResponse], error)
+	// 刷新当前访问令牌并执行会话黑名单校验。
+	RefreshSession(context.Context, *connect.Request[public.RefreshSessionRequest]) (*connect.Response[public.RefreshSessionResponse], error)
+	// 吊销当前会话 jti。
+	Logout(context.Context, *connect.Request[public.LogoutRequest]) (*connect.Response[public.LogoutResponse], error)
 }
 
 // NewAuthServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -117,12 +154,28 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(authServiceMethods.ByName("VerifySiwe")),
 		connect.WithHandlerOptions(opts...),
 	)
+	authServiceRefreshSessionHandler := connect.NewUnaryHandler(
+		AuthServiceRefreshSessionProcedure,
+		svc.RefreshSession,
+		connect.WithSchema(authServiceMethods.ByName("RefreshSession")),
+		connect.WithHandlerOptions(opts...),
+	)
+	authServiceLogoutHandler := connect.NewUnaryHandler(
+		AuthServiceLogoutProcedure,
+		svc.Logout,
+		connect.WithSchema(authServiceMethods.ByName("Logout")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/echelon.public.AuthService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AuthServiceIssueSiweNonceProcedure:
 			authServiceIssueSiweNonceHandler.ServeHTTP(w, r)
 		case AuthServiceVerifySiweProcedure:
 			authServiceVerifySiweHandler.ServeHTTP(w, r)
+		case AuthServiceRefreshSessionProcedure:
+			authServiceRefreshSessionHandler.ServeHTTP(w, r)
+		case AuthServiceLogoutProcedure:
+			authServiceLogoutHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -138,4 +191,12 @@ func (UnimplementedAuthServiceHandler) IssueSiweNonce(context.Context, *connect.
 
 func (UnimplementedAuthServiceHandler) VerifySiwe(context.Context, *connect.Request[public.VerifySiweRequest]) (*connect.Response[public.VerifySiweResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.public.AuthService.VerifySiwe is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) RefreshSession(context.Context, *connect.Request[public.RefreshSessionRequest]) (*connect.Response[public.RefreshSessionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.public.AuthService.RefreshSession is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) Logout(context.Context, *connect.Request[public.LogoutRequest]) (*connect.Response[public.LogoutResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.public.AuthService.Logout is not implemented"))
 }

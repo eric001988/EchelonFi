@@ -2,19 +2,21 @@ syntax = "proto3";
 
 package echelon.public;
 
+import "buf/validate/validate.proto";
+
 // 签发 SIWE 一次性随机数请求。
 message IssueSiweNonceRequest {
   // 待验证的以太坊钱包地址（EIP-55 或小写 hex）。
-  string wallet_address = 1;
+  string wallet_address = 1 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
   // 登录请求域名，须命中网关白名单。
-  string domain = 2;
+  string domain = 2 [(buf.validate.field).string.min_len = 1];
   // 目标链 ID。
-  uint64 chain_id = 3;
+  uint64 chain_id = 3 [(buf.validate.field).uint64.gt = 0];
 }
 
 // 签发 SIWE 一次性随机数响应。
 message IssueSiweNonceResponse {
-  // 一次性随机 nonce，短期写入缓存防重放。
+  // 一次性随机 nonce，短期写入缓存与数据库防重放。
   string nonce = 1;
   // 规范化的 SIWE 待签原文。
   string message = 2;
@@ -25,9 +27,9 @@ message IssueSiweNonceResponse {
 // 校验 SIWE 签名请求。
 message VerifySiweRequest {
   // 用户签名的 SIWE 原文。
-  string message = 1;
+  string message = 1 [(buf.validate.field).string.min_len = 1];
   // 钱包签名（0x 开头 hex）。
-  string signature = 2;
+  string signature = 2 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]+$"];
 }
 
 // 校验 SIWE 签名响应。
@@ -42,6 +44,33 @@ message VerifySiweResponse {
   repeated string roles = 4;
   // 内部账号主体标识。
   string subject_id = 5;
+  // 可选刷新令牌（生产优先经 HttpOnly Cookie 下发）。
+  string refresh_token = 6;
+}
+
+// 刷新会话请求。
+message RefreshSessionRequest {
+  // 当前刷新令牌（若未通过 Cookie 传递）。
+  string refresh_token = 1;
+}
+
+// 刷新会话响应。
+message RefreshSessionResponse {
+  string access_token = 1;
+  int64 expires_at_ms = 2;
+  repeated string roles = 3;
+}
+
+// 注销当前会话请求。
+message LogoutRequest {
+  // 是否同时吊销全部历史刷新会话。
+  bool revoke_all = 1;
+}
+
+// 注销当前会话响应。
+message LogoutResponse {
+  bool revoked = 1;
+  int64 revoked_at_ms = 2;
 }
 
 // 公开认证服务（无需预先携带会话 JWT）。
@@ -50,4 +79,8 @@ service AuthService {
   rpc IssueSiweNonce(IssueSiweNonceRequest) returns (IssueSiweNonceResponse);
   // 校验 SIWE 签名并经金库签发会话令牌。
   rpc VerifySiwe(VerifySiweRequest) returns (VerifySiweResponse);
+  // 刷新当前访问令牌并执行会话黑名单校验。
+  rpc RefreshSession(RefreshSessionRequest) returns (RefreshSessionResponse);
+  // 吊销当前会话 jti。
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
 }

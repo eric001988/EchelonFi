@@ -17,3 +17,4 @@ plugins:
   - remote: buf.build/bufbuild/es:v2.2.5
     out: frontend/packages/proto-client/gen
     opt: target=ts
+    include_imports: true

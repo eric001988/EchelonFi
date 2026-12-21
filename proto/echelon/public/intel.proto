@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package echelon.public;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// PIT 脱敏宏观指数数据点。
+message MacroIndexPoint {
+  string index_key = 1;
+  string display_name = 2;
+  // 数值（十进制字符串，禁止浮点精度误差）。
+  string value = 3;
+  // 较上期变化（十进制字符串）。
+  string change_value = 4;
+  int64 published_at_ms = 5;
+  int64 effective_available_at_ms = 6;
+}
+
+// 查询宏观指数请求。
+message ListMacroIndicesRequest {
+  repeated string index_keys = 1 [(buf.validate.field).repeated.max_items = 20];
+  echelon.common.TimeRange time_range = 2;
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询宏观指数响应。
+message ListMacroIndicesResponse {
+  repeated MacroIndexPoint points = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 脱敏资产分类风险事件。
+message AssetCategoryEventItem {
+  string event_id = 1;
+  string event_category = 2;
+  string severity = 3;
+  string impact_scope = 4;
+  // 匿名化资产标签（避免直接暴露敏感研究内部映射）。
+  string asset_label = 5;
+  // 风险权重（十进制字符串）。
+  string risk_weight = 6;
+  string summary = 7;
+  int64 published_at_ms = 8;
+  int64 effective_available_at_ms = 9;
+}
+
+// 查询资产分类风险事件请求。
+message ListAssetCategoryEventsRequest {
+  repeated string categories = 1 [(buf.validate.field).repeated.max_items = 16];
+  string severity_filter = 2 [(buf.validate.field).string.max_len = 16];
+  echelon.common.TimeRange time_range = 3;
+  echelon.common.PaginationRequest pagination = 4;
+}
+
+// 查询资产分类风险事件响应。
+message ListAssetCategoryEventsResponse {
+  repeated AssetCategoryEventItem events = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 分类统计摘要项。
+message IntelCategoryCount {
+  string event_category = 1;
+  uint64 count = 2;
+  string max_severity = 3;
+}
+
+// 获取公开情报态势概览请求。
+message GetIntelSummaryRequest {
+  echelon.common.TimeRange time_range = 1;
+}
+
+// 获取公开情报态势概览响应。
+message GetIntelSummaryResponse {
+  uint64 total_events = 1;
+  repeated IntelCategoryCount category_counts = 2;
+  int64 latest_published_at_ms = 3;
+  int64 observed_at_ms = 4;
+}
+
+// 公开情报服务（免登录只读，严格基于 PIT 脱敏视图）。
+service IntelPublicService {
+  // 查询宏观指数 PIT 序列。
+  rpc ListMacroIndices(ListMacroIndicesRequest) returns (ListMacroIndicesResponse);
+  // 查询脱敏资产分类风险事件。
+  rpc ListAssetCategoryEvents(ListAssetCategoryEventsRequest) returns (ListAssetCategoryEventsResponse);
+  // 获取情报态势概览与分类统计。
+  rpc GetIntelSummary(GetIntelSummaryRequest) returns (GetIntelSummaryResponse);
+}

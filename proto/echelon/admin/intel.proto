@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package echelon.admin;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 情报源注册配置项。
+message IntelSourceItem {
+  string source_key = 1;
+  string source_category = 2;
+  string lang = 3;
+  string source_url = 4;
+  uint32 poll_interval_sec = 5;
+  int64 pub_lag_ms = 6;
+  bool enabled = 7;
+  string last_status = 8;
+  int64 last_fetched_at_ms = 9;
+}
+
+// 情报风险分类字典项。
+message IntelTaxonomyItem {
+  string event_category = 1;
+  string default_impact_scope = 2;
+  int64 default_pub_lag_ms = 3;
+  // 风险权重（十进制精确字符串）。
+  string risk_weight = 4;
+  string default_severity = 5;
+  bool is_active = 6;
+}
+
+// 查询情报源列表请求。
+message ListIntelSourcesRequest {
+  bool enabled_only = 1;
+  string category_filter = 2 [(buf.validate.field).string.max_len = 64];
+}
+
+// 查询情报源列表响应。
+message ListIntelSourcesResponse {
+  repeated IntelSourceItem sources = 1;
+}
+
+// 更新情报源热配置请求。
+message UpdateIntelSourceRequest {
+  string source_key = 1 [(buf.validate.field).string.min_len = 1];
+  bool enabled = 2;
+  uint32 poll_interval_sec = 3 [(buf.validate.field).uint32.gte = 10];
+  int64 pub_lag_ms = 4 [(buf.validate.field).int64.gte = 0];
+  string reason = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 更新情报源热配置响应。
+message UpdateIntelSourceResponse {
+  IntelSourceItem source = 1;
+  string config_digest = 2;
+}
+
+// 查询情报风险分类字典请求。
+message ListIntelTaxonomyRequest {
+  bool active_only = 1;
+}
+
+// 查询情报风险分类字典响应。
+message ListIntelTaxonomyResponse {
+  repeated IntelTaxonomyItem items = 1;
+}
+
+// 新增或更新情报风险分类字典请求。
+message UpsertIntelTaxonomyRequest {
+  IntelTaxonomyItem item = 1 [(buf.validate.field).required = true];
+  string reason = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 新增或更新情报风险分类字典响应。
+message UpsertIntelTaxonomyResponse {
+  IntelTaxonomyItem item = 1;
+  string config_digest = 2;
+}
+
+// 触发指定情报源立即重抓请求。
+message TriggerIntelScrapeRequest {
+  repeated string source_keys = 1;
+  string reason = 2;
+  string idempotency_key = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// 触发指定情报源立即重抓响应。
+message TriggerIntelScrapeResponse {
+  echelon.common.AsyncTaskReceipt receipt = 1;
+}
+
+// 管理后台情报源与分类管理服务（仅限管理员 RBAC 角色）。
+service IntelAdminService {
+  // 查询已注册情报源及其健康状态。
+  rpc ListIntelSources(ListIntelSourcesRequest) returns (ListIntelSourcesResponse);
+  // 热更新情报源启停、轮询间隔与发布延迟参数。
+  rpc UpdateIntelSource(UpdateIntelSourceRequest) returns (UpdateIntelSourceResponse);
+  // 查询情报风险分类字典。
+  rpc ListIntelTaxonomy(ListIntelTaxonomyRequest) returns (ListIntelTaxonomyResponse);
+  // 新增或更新情报风险分类字典项。
+  rpc UpsertIntelTaxonomy(UpsertIntelTaxonomyRequest) returns (UpsertIntelTaxonomyResponse);
+  // 投递指定情报源异步重抓任务。
+  rpc TriggerIntelScrape(TriggerIntelScrapeRequest) returns (TriggerIntelScrapeResponse);
+}

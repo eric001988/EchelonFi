@@ -4,7 +4,8 @@
 
 import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv1";
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv1";
-import type { AsyncTaskReceipt, NetworkMode, PaginationMeta, PaginationRequest } from "../common/types_pb";
+import { file_buf_validate_validate } from "../../buf/validate/validate_pb";
+import type { AsyncTaskReceipt, NetworkMode, OpenSlippageBand, OrderSide, PaginationMeta, PaginationRequest, TimeRange } from "../common/types_pb";
 import { file_echelon_common_types } from "../common/types_pb";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -12,81 +13,150 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file echelon/app/copy.proto.
  */
 export const file_echelon_app_copy: GenFile = /*@__PURE__*/
-  fileDesc("ChZlY2hlbG9uL2FwcC9jb3B5LnByb3RvEgtlY2hlbG9uLmFwcCLuAgoMU3Vic2NyaXB0aW9uEhcKD3N1YnNjcmlwdGlvbl9pZBgBIAEoCRIdChV0YXJnZXRfdHJhZGVyX2FkZHJlc3MYAiABKAkSMwoOc2lnbmFsX25ldHdvcmsYAyABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZRI2ChFleGVjdXRpb25fbmV0d29yaxgEIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlEh0KFW1heF9vcGVuX3NsaXBwYWdlX2JwcxgFIAEoDRIWCg5hbGxvY2F0aW9uX3VzZBgGIAEoCRIjChttYXhfc2luZ2xlX21hcmdpbl9yYXRpb19icHMYByABKA0SLwoGc3RhdHVzGAggASgOMh8uZWNoZWxvbi5hcHAuU3Vic2NyaXB0aW9uU3RhdHVzEhUKDWNyZWF0ZWRfYXRfbXMYCSABKAMSFQoNdXBkYXRlZF9hdF9tcxgKIAEoAyKcAgoZQ3JlYXRlU3Vic2NyaXB0aW9uUmVxdWVzdBIdChV0YXJnZXRfdHJhZGVyX2FkZHJlc3MYASABKAkSMwoOc2lnbmFsX25ldHdvcmsYAiABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZRI2ChFleGVjdXRpb25fbmV0d29yaxgDIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlEh0KFW1heF9vcGVuX3NsaXBwYWdlX2JwcxgEIAEoDRIWCg5hbGxvY2F0aW9uX3VzZBgFIAEoCRIjChttYXhfc2luZ2xlX21hcmdpbl9yYXRpb19icHMYBiABKA0SFwoPaWRlbXBvdGVuY3lfa2V5GAcgASgJIoABChpDcmVhdGVTdWJzY3JpcHRpb25SZXNwb25zZRIvCgxzdWJzY3JpcHRpb24YASABKAsyGS5lY2hlbG9uLmFwcC5TdWJzY3JpcHRpb24SMQoHcmVjZWlwdBgCIAEoCzIgLmVjaGVsb24uY29tbW9uLkFzeW5jVGFza1JlY2VpcHQiyAEKGExpc3RTdWJzY3JpcHRpb25zUmVxdWVzdBI1CgpwYWdpbmF0aW9uGAEgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QSNgoNc3RhdHVzX2ZpbHRlchgCIAEoDjIfLmVjaGVsb24uYXBwLlN1YnNjcmlwdGlvblN0YXR1cxI9ChhleGVjdXRpb25fbmV0d29ya19maWx0ZXIYAyABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZSKBAQoZTGlzdFN1YnNjcmlwdGlvbnNSZXNwb25zZRIwCg1zdWJzY3JpcHRpb25zGAEgAygLMhkuZWNoZWxvbi5hcHAuU3Vic2NyaXB0aW9uEjIKCnBhZ2luYXRpb24YAiABKAsyHi5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uTWV0YSJpChdTdG9wU3Vic2NyaXB0aW9uUmVxdWVzdBIXCg9zdWJzY3JpcHRpb25faWQYASABKAkSHAoUY2xvc2Vfb3Blbl9wb3NpdGlvbnMYAiABKAgSFwoPaWRlbXBvdGVuY3lfa2V5GAMgASgJIn4KGFN0b3BTdWJzY3JpcHRpb25SZXNwb25zZRIxCgdyZWNlaXB0GAEgASgLMiAuZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrUmVjZWlwdBIvCgZzdGF0dXMYAiABKA4yHy5lY2hlbG9uLmFwcC5TdWJzY3JpcHRpb25TdGF0dXMq3QEKElN1YnNjcmlwdGlvblN0YXR1cxIjCh9TVUJTQ1JJUFRJT05fU1RBVFVTX1VOU1BFQ0lGSUVEEAASHgoaU1VCU0NSSVBUSU9OX1NUQVRVU19BQ1RJVkUQARIfChtTVUJTQ1JJUFRJT05fU1RBVFVTX1BBVVNJTkcQAhIeChpTVUJTQ1JJUFRJT05fU1RBVFVTX1BBVVNFRBADEiAKHFNVQlNDUklQVElPTl9TVEFUVVNfU1RPUFBJTkcQBBIfChtTVUJTQ1JJUFRJT05fU1RBVFVTX1NUT1BQRUQQBTK5AgoLQ29weVNlcnZpY2USZQoSQ3JlYXRlU3Vic2NyaXB0aW9uEiYuZWNoZWxvbi5hcHAuQ3JlYXRlU3Vic2NyaXB0aW9uUmVxdWVzdBonLmVjaGVsb24uYXBwLkNyZWF0ZVN1YnNjcmlwdGlvblJlc3BvbnNlEmIKEUxpc3RTdWJzY3JpcHRpb25zEiUuZWNoZWxvbi5hcHAuTGlzdFN1YnNjcmlwdGlvbnNSZXF1ZXN0GiYuZWNoZWxvbi5hcHAuTGlzdFN1YnNjcmlwdGlvbnNSZXNwb25zZRJfChBTdG9wU3Vic2NyaXB0aW9uEiQuZWNoZWxvbi5hcHAuU3RvcFN1YnNjcmlwdGlvblJlcXVlc3QaJS5lY2hlbG9uLmFwcC5TdG9wU3Vic2NyaXB0aW9uUmVzcG9uc2VChAEKD2NvbS5lY2hlbG9uLmFwcEIJQ29weVByb3RvUAFaGWVjaGVsb25maS9nZW4vZWNoZWxvbi9hcHCiAgNFQViqAgtFY2hlbG9uLkFwcMoCC0VjaGVsb25cQXBw4gIXRWNoZWxvblxBcHBcR1BCTWV0YWRhdGHqAgxFY2hlbG9uOjpBcHBiBnByb3RvMw", [file_echelon_common_types]);
+  fileDesc("ChZlY2hlbG9uL2FwcC9jb3B5LnByb3RvEgtlY2hlbG9uLmFwcCLsBQoMU3Vic2NyaXB0aW9uEhcKD3N1YnNjcmlwdGlvbl9pZBgBIAEoCRIXCg9jb3B5X2FjY291bnRfaWQYAiABKAkSHAoUY29weV9hY2NvdW50X2FkZHJlc3MYAyABKAkSHQoVdGFyZ2V0X3RyYWRlcl9hZGRyZXNzGAQgASgJEjMKDnNpZ25hbF9uZXR3b3JrGAUgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGUSNgoRZXhlY3V0aW9uX25ldHdvcmsYBiABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZRIoCgljb3B5X21vZGUYByABKA4yFS5lY2hlbG9uLmFwcC5Db3B5TW9kZRIWCg5hbGxvY2F0aW9uX3VzZBgIIAEoCRIZChFmaXhlZF9tYXJnaW5fdXNkYxgJIAEoCRIaChJwcm9wb3J0aW9uYWxfcmF0aW8YCiABKAkSFAoMbWF4X2xldmVyYWdlGAsgASgNEh8KF21heF9zaW5nbGVfbWFyZ2luX3JhdGlvGAwgASgJEjcKDXNsaXBwYWdlX2JhbmQYDSABKA4yIC5lY2hlbG9uLmNvbW1vbi5PcGVuU2xpcHBhZ2VCYW5kEh0KFW1heF9vcGVuX3NsaXBwYWdlX2JwcxgOIAEoDRIcChRhbnRpX2tuaWZlX2Zsb29yX2JwcxgPIAEoDRIVCg1zdG9wX2xvc3NfcGN0GBAgASgJEhcKD3Rha2VfcHJvZml0X3BjdBgRIAEoCRIaChJkYWlseV9tYXhfbG9zc19wY3QYEiABKAkSGAoQZGVjaXNpb25fZW5hYmxlZBgTIAEoCBIvCgZzdGF0dXMYFCABKA4yHy5lY2hlbG9uLmFwcC5TdWJzY3JpcHRpb25TdGF0dXMSFQoNY29uZmlnX2RpZ2VzdBgVIAEoCRIVCg1jcmVhdGVkX2F0X21zGBYgASgDEhUKDXVwZGF0ZWRfYXRfbXMYFyABKAMi1AIKClNpZ25hbEl0ZW0SEQoJc2lnbmFsX2lkGAEgASgJEjMKDnNpZ25hbF9uZXR3b3JrGAIgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGUSFQoNd2hhbGVfYWRkcmVzcxgDIAEoCRIMCgRjb2luGAQgASgJEhMKC3NpZ25hbF9raW5kGAUgASgJEicKBHNpZGUYBiABKA4yGS5lY2hlbG9uLmNvbW1vbi5PcmRlclNpZGUSEAoId2hhbGVfcHgYByABKAkSEAoId2hhbGVfc3oYCCABKAkSFwoPY2xvc2VkX3BubF91c2RjGAkgASgJEhUKDWRpc3BhdGNoX2xhbmUYCiABKAkSFwoPZGlzcGF0Y2hfc3RhdHVzGAsgASgJEhYKDnNpZ25hbF90aW1lX21zGAwgASgDEhYKDmluZ2VzdGVkX2F0X21zGA0gASgDIqAECglPcmRlckl0ZW0SEAoIb3JkZXJfaWQYASABKAkSFwoPc3Vic2NyaXB0aW9uX2lkGAIgASgJEhEKCXNpZ25hbF9pZBgDIAEoCRI2ChFleGVjdXRpb25fbmV0d29yaxgEIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlEhQKDGFjY291bnRfYWRkchgFIAEoCRIMCgRjb2luGAYgASgJEgsKA2xlZxgHIAEoCRInCgRzaWRlGAggASgOMhkuZWNoZWxvbi5jb21tb24uT3JkZXJTaWRlEhMKC3JlZHVjZV9vbmx5GAkgASgIEg0KBWNsb2lkGAogASgJEh4KFmVmZmVjdGl2ZV9zbGlwcGFnZV9icHMYCyABKA0SFwoPc2xpcHBhZ2Vfc291cmNlGAwgASgJEhAKCGxpbWl0X3B4GA0gASgJEhQKDHJlcXVlc3RlZF9zehgOIAEoCRIRCglmaWxsZWRfc3oYDyABKAkSEwoLYXZnX2ZpbGxfcHgYECABKAkSKAoGc3RhdHVzGBEgASgOMhguZWNoZWxvbi5hcHAuT3JkZXJTdGF0dXMSEgoKZXJyb3JfY29kZRgSIAEoCRIVCg1lcnJvcl9tZXNzYWdlGBMgASgJEhMKC2RlY2lzaW9uX2lkGBQgASgJEhUKDWNyZWF0ZWRfYXRfbXMYFSABKAMSFQoNdXBkYXRlZF9hdF9tcxgWIAEoAyLBAgoNRXhlY3V0aW9uSXRlbRIUCgxleGVjdXRpb25faWQYASABKAkSEAoIb3JkZXJfaWQYAiABKAkSFwoPc3Vic2NyaXB0aW9uX2lkGAMgASgJEjYKEWV4ZWN1dGlvbl9uZXR3b3JrGAQgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGUSFAoMYWNjb3VudF9hZGRyGAUgASgJEgwKBGNvaW4YBiABKAkSJwoEc2lkZRgHIAEoDjIZLmVjaGVsb24uY29tbW9uLk9yZGVyU2lkZRIKCgJweBgIIAEoCRIKCgJzehgJIAEoCRIQCghmZWVfdXNkYxgKIAEoCRIYChBidWlsZGVyX2ZlZV91c2RjGAsgASgJEg4KBmhsX3RpZBgMIAEoAxIWCg5leGVjdXRlZF9hdF9tcxgNIAEoAyLmAgoWUG9zaXRpb25BbGxvY2F0aW9uSXRlbRI2ChFleGVjdXRpb25fbmV0d29yaxgBIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlEhQKDGFjY291bnRfYWRkchgCIAEoCRIMCgRjb2luGAMgASgJEhcKD3N1YnNjcmlwdGlvbl9pZBgEIAEoCRIbChNpc29sYXRlZF9hY2NvdW50X2lkGAUgASgJEhUKDWFsbG9jYXRlZF9zemkYBiABKAkSFAoMYXZnX2VudHJ5X3B4GAcgASgJEhkKEXJlYWxpemVkX3BubF91c2RjGAggASgJEh4KFmFjdGl2ZV9zdG9wX2xvc3NfY2xvaWQYCSABKAkSHAoUc3RvcF9sb3NzX3RyaWdnZXJfcHgYCiABKAkSHQoVbGFzdF9yZWNvbmNpbGVkX2F0X21zGAsgASgDEhUKDXVwZGF0ZWRfYXRfbXMYDCABKAMi4AUKGUNyZWF0ZVN1YnNjcmlwdGlvblJlcXVlc3QSOQoVdGFyZ2V0X3RyYWRlcl9hZGRyZXNzGAEgASgJQhq6SBdyFTITXjB4WzAtOWEtZkEtRl17NDB9JBI/Cg5zaWduYWxfbmV0d29yaxgCIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlQgq6SAeCAQQQASAAEkIKEWV4ZWN1dGlvbl9uZXR3b3JrGAMgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCrpIB4IBBBABIAASRQoNc2xpcHBhZ2VfYmFuZBgEIAEoDjIgLmVjaGVsb24uY29tbW9uLk9wZW5TbGlwcGFnZUJhbmRCDLpICYIBBhABIAAgBRIpChVtYXhfb3Blbl9zbGlwcGFnZV9icHMYBSABKA1CCrpIByoFGJYBKAESMgoOYWxsb2NhdGlvbl91c2QYBiABKAlCGrpIF3IVMhNeWzAtOV0rKFwuWzAtOV0rKT8kEjQKCWNvcHlfbW9kZRgHIAEoDjIVLmVjaGVsb24uYXBwLkNvcHlNb2RlQgq6SAeCAQQQASAAEhkKEWZpeGVkX21hcmdpbl91c2RjGAggASgJEhoKEnByb3BvcnRpb25hbF9yYXRpbxgJIAEoCRIfCgxtYXhfbGV2ZXJhZ2UYCiABKA1CCbpIBioEGDIoARIfChdtYXhfc2luZ2xlX21hcmdpbl9yYXRpbxgLIAEoCRImChRhbnRpX2tuaWZlX2Zsb29yX2JwcxgMIAEoDUIIukgFKgMY6AcSFQoNc3RvcF9sb3NzX3BjdBgNIAEoCRIXCg90YWtlX3Byb2ZpdF9wY3QYDiABKAkSGgoSZGFpbHlfbWF4X2xvc3NfcGN0GA8gASgJEhgKEGRlY2lzaW9uX2VuYWJsZWQYECABKAgSIAoPaWRlbXBvdGVuY3lfa2V5GBEgASgJQge6SARyAhABIoABChpDcmVhdGVTdWJzY3JpcHRpb25SZXNwb25zZRIvCgxzdWJzY3JpcHRpb24YASABKAsyGS5lY2hlbG9uLmFwcC5TdWJzY3JpcHRpb24SMQoHcmVjZWlwdBgCIAEoCzIgLmVjaGVsb24uY29tbW9uLkFzeW5jVGFza1JlY2VpcHQi3AEKGExpc3RTdWJzY3JpcHRpb25zUmVxdWVzdBI1CgpwYWdpbmF0aW9uGAEgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QSQAoNc3RhdHVzX2ZpbHRlchgCIAEoDjIfLmVjaGVsb24uYXBwLlN1YnNjcmlwdGlvblN0YXR1c0IIukgFggECEAESRwoYZXhlY3V0aW9uX25ldHdvcmtfZmlsdGVyGAMgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCLpIBYIBAhABIoEBChlMaXN0U3Vic2NyaXB0aW9uc1Jlc3BvbnNlEjAKDXN1YnNjcmlwdGlvbnMYASADKAsyGS5lY2hlbG9uLmFwcC5TdWJzY3JpcHRpb24SMgoKcGFnaW5hdGlvbhgCIAEoCzIeLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25NZXRhIqMDCh1VcGRhdGVTdWJzY3JpcHRpb25SaXNrUmVxdWVzdBIgCg9zdWJzY3JpcHRpb25faWQYASABKAlCB7pIBHICEAESRQoNc2xpcHBhZ2VfYmFuZBgCIAEoDjIgLmVjaGVsb24uY29tbW9uLk9wZW5TbGlwcGFnZUJhbmRCDLpICYIBBhABIAAgBRIpChVtYXhfb3Blbl9zbGlwcGFnZV9icHMYAyABKA1CCrpIByoFGJYBKAESHwoXbWF4X3NpbmdsZV9tYXJnaW5fcmF0aW8YBCABKAkSHQoMbWF4X2xldmVyYWdlGAUgASgNQge6SAQqAhgyEiYKFGFudGlfa25pZmVfZmxvb3JfYnBzGAYgASgNQgi6SAUqAxjoBxIVCg1zdG9wX2xvc3NfcGN0GAcgASgJEhcKD3Rha2VfcHJvZml0X3BjdBgIIAEoCRIaChJkYWlseV9tYXhfbG9zc19wY3QYCSABKAkSGAoQZGVjaXNpb25fZW5hYmxlZBgKIAEoCBIgCg9pZGVtcG90ZW5jeV9rZXkYCyABKAlCB7pIBHICEAEiUQoeVXBkYXRlU3Vic2NyaXB0aW9uUmlza1Jlc3BvbnNlEi8KDHN1YnNjcmlwdGlvbhgBIAEoCzIZLmVjaGVsb24uYXBwLlN1YnNjcmlwdGlvbiJeChhQYXVzZVN1YnNjcmlwdGlvblJlcXVlc3QSIAoPc3Vic2NyaXB0aW9uX2lkGAEgASgJQge6SARyAhABEiAKD2lkZW1wb3RlbmN5X2tleRgCIAEoCUIHukgEcgIQASJ/ChlQYXVzZVN1YnNjcmlwdGlvblJlc3BvbnNlEi8KBnN0YXR1cxgBIAEoDjIfLmVjaGVsb24uYXBwLlN1YnNjcmlwdGlvblN0YXR1cxIxCgdyZWNlaXB0GAIgASgLMiAuZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrUmVjZWlwdCJ7ChdTdG9wU3Vic2NyaXB0aW9uUmVxdWVzdBIgCg9zdWJzY3JpcHRpb25faWQYASABKAlCB7pIBHICEAESHAoUY2xvc2Vfb3Blbl9wb3NpdGlvbnMYAiABKAgSIAoPaWRlbXBvdGVuY3lfa2V5GAMgASgJQge6SARyAhABIn4KGFN0b3BTdWJzY3JpcHRpb25SZXNwb25zZRIxCgdyZWNlaXB0GAEgASgLMiAuZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrUmVjZWlwdBIvCgZzdGF0dXMYAiABKA4yHy5lY2hlbG9uLmFwcC5TdWJzY3JpcHRpb25TdGF0dXMi9wEKEkxpc3RTaWduYWxzUmVxdWVzdBIXCg9zdWJzY3JpcHRpb25faWQYASABKAkSRAoVc2lnbmFsX25ldHdvcmtfZmlsdGVyGAIgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCLpIBYIBAhABEhwKC2NvaW5fZmlsdGVyGAMgASgJQge6SARyAhggEi0KCnRpbWVfcmFuZ2UYBCABKAsyGS5lY2hlbG9uLmNvbW1vbi5UaW1lUmFuZ2USNQoKcGFnaW5hdGlvbhgFIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0InMKE0xpc3RTaWduYWxzUmVzcG9uc2USKAoHc2lnbmFscxgBIAMoCzIXLmVjaGVsb24uYXBwLlNpZ25hbEl0ZW0SMgoKcGFnaW5hdGlvbhgCIAEoCzIeLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25NZXRhIrQCChFMaXN0T3JkZXJzUmVxdWVzdBIXCg9zdWJzY3JpcHRpb25faWQYASABKAkSRwoYZXhlY3V0aW9uX25ldHdvcmtfZmlsdGVyGAIgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCLpIBYIBAhABEjkKDXN0YXR1c19maWx0ZXIYAyABKA4yGC5lY2hlbG9uLmFwcC5PcmRlclN0YXR1c0IIukgFggECEAESHAoLY29pbl9maWx0ZXIYBCABKAlCB7pIBHICGCASLQoKdGltZV9yYW5nZRgFIAEoCzIZLmVjaGVsb24uY29tbW9uLlRpbWVSYW5nZRI1CgpwYWdpbmF0aW9uGAYgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QicAoSTGlzdE9yZGVyc1Jlc3BvbnNlEiYKBm9yZGVycxgBIAMoCzIWLmVjaGVsb24uYXBwLk9yZGVySXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEi/QEKFUxpc3RFeGVjdXRpb25zUmVxdWVzdBIXCg9zdWJzY3JpcHRpb25faWQYASABKAkSRwoYZXhlY3V0aW9uX25ldHdvcmtfZmlsdGVyGAIgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCLpIBYIBAhABEhwKC2NvaW5fZmlsdGVyGAMgASgJQge6SARyAhggEi0KCnRpbWVfcmFuZ2UYBCABKAsyGS5lY2hlbG9uLmNvbW1vbi5UaW1lUmFuZ2USNQoKcGFnaW5hdGlvbhgFIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0InwKFkxpc3RFeGVjdXRpb25zUmVzcG9uc2USLgoKZXhlY3V0aW9ucxgBIAMoCzIaLmVjaGVsb24uYXBwLkV4ZWN1dGlvbkl0ZW0SMgoKcGFnaW5hdGlvbhgCIAEoCzIeLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25NZXRhIswBCh5MaXN0UG9zaXRpb25BbGxvY2F0aW9uc1JlcXVlc3QSFwoPc3Vic2NyaXB0aW9uX2lkGAEgASgJEkcKGGV4ZWN1dGlvbl9uZXR3b3JrX2ZpbHRlchgCIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlQgi6SAWCAQIQARIRCglvbmx5X29wZW4YAyABKAgSNQoKcGFnaW5hdGlvbhgEIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0Io8BCh9MaXN0UG9zaXRpb25BbGxvY2F0aW9uc1Jlc3BvbnNlEjgKC2FsbG9jYXRpb25zGAEgAygLMiMuZWNoZWxvbi5hcHAuUG9zaXRpb25BbGxvY2F0aW9uSXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEqhQIKElN1YnNjcmlwdGlvblN0YXR1cxIjCh9TVUJTQ1JJUFRJT05fU1RBVFVTX1VOU1BFQ0lGSUVEEAASHgoaU1VCU0NSSVBUSU9OX1NUQVRVU19BQ1RJVkUQARIfChtTVUJTQ1JJUFRJT05fU1RBVFVTX1BBVVNJTkcQAhIeChpTVUJTQ1JJUFRJT05fU1RBVFVTX1BBVVNFRBADEiAKHFNVQlNDUklQVElPTl9TVEFUVVNfU1RPUFBJTkcQBBIfChtTVUJTQ1JJUFRJT05fU1RBVFVTX1NUT1BQRUQQBRImCiJTVUJTQ1JJUFRJT05fU1RBVFVTX0NJUkNVSVRfQlJPS0VOEAYqXQoIQ29weU1vZGUSGQoVQ09QWV9NT0RFX1VOU1BFQ0lGSUVEEAASGgoWQ09QWV9NT0RFX0ZJWEVEX0FNT1VOVBABEhoKFkNPUFlfTU9ERV9QUk9QT1JUSU9OQUwQAir6AgoLT3JkZXJTdGF0dXMSHAoYT1JERVJfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGQoVT1JERVJfU1RBVFVTX1JFQ0VJVkVEEAESGwoXT1JERVJfU1RBVFVTX0VWQUxVQVRJTkcQAhIgChxPUkRFUl9TVEFUVVNfUkVBRFlfVE9fU1VCTUlUEAMSGwoXT1JERVJfU1RBVFVTX1NVQk1JVFRJTkcQBBIpCiVPUkRFUl9TVEFUVVNfU1VCTUlUVEVEX1BFTkRJTkdfVkVSSUZZEAUSFwoTT1JERVJfU1RBVFVTX0ZJTExFRBAGEhgKFE9SREVSX1NUQVRVU19QQVJUSUFMEAcSGQoVT1JERVJfU1RBVFVTX0NBTkNFTEVEEAgSHQoZT1JERVJfU1RBVFVTX0VYUElSRURfU0FGRRAJEhkKFU9SREVSX1NUQVRVU19SRUpFQ1RFRBAKEiMKH09SREVSX1NUQVRVU19BQk9SVEVEX1NVUEVSU0VERUQQCzKCBwoLQ29weVNlcnZpY2USZQoSQ3JlYXRlU3Vic2NyaXB0aW9uEiYuZWNoZWxvbi5hcHAuQ3JlYXRlU3Vic2NyaXB0aW9uUmVxdWVzdBonLmVjaGVsb24uYXBwLkNyZWF0ZVN1YnNjcmlwdGlvblJlc3BvbnNlEmIKEUxpc3RTdWJzY3JpcHRpb25zEiUuZWNoZWxvbi5hcHAuTGlzdFN1YnNjcmlwdGlvbnNSZXF1ZXN0GiYuZWNoZWxvbi5hcHAuTGlzdFN1YnNjcmlwdGlvbnNSZXNwb25zZRJxChZVcGRhdGVTdWJzY3JpcHRpb25SaXNrEiouZWNoZWxvbi5hcHAuVXBkYXRlU3Vic2NyaXB0aW9uUmlza1JlcXVlc3QaKy5lY2hlbG9uLmFwcC5VcGRhdGVTdWJzY3JpcHRpb25SaXNrUmVzcG9uc2USYgoRUGF1c2VTdWJzY3JpcHRpb24SJS5lY2hlbG9uLmFwcC5QYXVzZVN1YnNjcmlwdGlvblJlcXVlc3QaJi5lY2hlbG9uLmFwcC5QYXVzZVN1YnNjcmlwdGlvblJlc3BvbnNlEl8KEFN0b3BTdWJzY3JpcHRpb24SJC5lY2hlbG9uLmFwcC5TdG9wU3Vic2NyaXB0aW9uUmVxdWVzdBolLmVjaGVsb24uYXBwLlN0b3BTdWJzY3JpcHRpb25SZXNwb25zZRJQCgtMaXN0U2lnbmFscxIfLmVjaGVsb24uYXBwLkxpc3RTaWduYWxzUmVxdWVzdBogLmVjaGVsb24uYXBwLkxpc3RTaWduYWxzUmVzcG9uc2USTQoKTGlzdE9yZGVycxIeLmVjaGVsb24uYXBwLkxpc3RPcmRlcnNSZXF1ZXN0Gh8uZWNoZWxvbi5hcHAuTGlzdE9yZGVyc1Jlc3BvbnNlElkKDkxpc3RFeGVjdXRpb25zEiIuZWNoZWxvbi5hcHAuTGlzdEV4ZWN1dGlvbnNSZXF1ZXN0GiMuZWNoZWxvbi5hcHAuTGlzdEV4ZWN1dGlvbnNSZXNwb25zZRJ0ChdMaXN0UG9zaXRpb25BbGxvY2F0aW9ucxIrLmVjaGVsb24uYXBwLkxpc3RQb3NpdGlvbkFsbG9jYXRpb25zUmVxdWVzdBosLmVjaGVsb24uYXBwLkxpc3RQb3NpdGlvbkFsbG9jYXRpb25zUmVzcG9uc2VChAEKD2NvbS5lY2hlbG9uLmFwcEIJQ29weVByb3RvUAFaGWVjaGVsb25maS9nZW4vZWNoZWxvbi9hcHCiAgNFQViqAgtFY2hlbG9uLkFwcMoCC0VjaGVsb25cQXBw4gIXRWNoZWxvblxBcHBcR1BCTWV0YWRhdGHqAgxFY2hlbG9uOjpBcHBiBnByb3RvMw", [file_buf_validate_validate, file_echelon_common_types]);
 
 /**
- * 跟单订阅详情视图（归属账号一律由网关 JWT 上下文解析，契约不包含调用方主体 ID）。
+ * 跟单订阅详情视图（归属账号一律由网关 JWT 上下文解析）。
  *
  * @generated from message echelon.app.Subscription
  */
 export type Subscription = Message<"echelon.app.Subscription"> & {
   /**
-   * 订阅唯一标识。
-   *
    * @generated from field: string subscription_id = 1;
    */
   subscriptionId: string;
 
   /**
-   * 被跟单目标交易员地址。
-   *
-   * @generated from field: string target_trader_address = 2;
+   * @generated from field: string copy_account_id = 2;
+   */
+  copyAccountId: string;
+
+  /**
+   * @generated from field: string copy_account_address = 3;
+   */
+  copyAccountAddress: string;
+
+  /**
+   * @generated from field: string target_trader_address = 4;
    */
   targetTraderAddress: string;
 
   /**
    * 信号源网络（默认口径为 mainnet）。
    *
-   * @generated from field: echelon.common.NetworkMode signal_network = 3;
+   * @generated from field: echelon.common.NetworkMode signal_network = 5;
    */
   signalNetwork: NetworkMode;
 
   /**
    * 实际下单执行网络（mainnet 或 testnet）。
    *
-   * @generated from field: echelon.common.NetworkMode execution_network = 4;
+   * @generated from field: echelon.common.NetworkMode execution_network = 6;
    */
   executionNetwork: NetworkMode;
 
   /**
-   * 开仓追价滑点上限（单位 bps；结构化档位示例：30 / 50 / 100 / 150）。
-   *
-   * @generated from field: uint32 max_open_slippage_bps = 5;
+   * @generated from field: echelon.app.CopyMode copy_mode = 7;
    */
-  maxOpenSlippageBps: number;
+  copyMode: CopyMode;
 
   /**
-   * 分配资金额度（十进制字符串，避免浮点精度漂移）。
+   * 分配资金额度（十进制精确字符串）。
    *
-   * @generated from field: string allocation_usd = 6;
+   * @generated from field: string allocation_usd = 8;
    */
   allocationUsd: string;
 
   /**
-   * 单笔保证金占比上限（单位 bps）。
+   * 固定保证金金额（十进制精确字符串）。
    *
-   * @generated from field: uint32 max_single_margin_ratio_bps = 7;
+   * @generated from field: string fixed_margin_usdc = 9;
    */
-  maxSingleMarginRatioBps: number;
+  fixedMarginUsdc: string;
 
   /**
-   * 当前订阅状态。
+   * 比例跟单倍数（十进制精确字符串）。
    *
-   * @generated from field: echelon.app.SubscriptionStatus status = 8;
+   * @generated from field: string proportional_ratio = 10;
+   */
+  proportionalRatio: string;
+
+  /**
+   * @generated from field: uint32 max_leverage = 11;
+   */
+  maxLeverage: number;
+
+  /**
+   * 单笔保证金占比上限（十进制精确字符串，如 "0.2000"）。
+   *
+   * @generated from field: string max_single_margin_ratio = 12;
+   */
+  maxSingleMarginRatio: string;
+
+  /**
+   * 结构化开仓追价容忍档位。
+   *
+   * @generated from field: echelon.common.OpenSlippageBand slippage_band = 13;
+   */
+  slippageBand: OpenSlippageBand;
+
+  /**
+   * 开仓追价滑点上限（必填非 optional，单位 bps：30 / 50 / 100 / 150）。
+   *
+   * @generated from field: uint32 max_open_slippage_bps = 14;
+   */
+  maxOpenSlippageBps: number;
+
+  /**
+   * 反向极端插针防飞刀下限（单位 bps）。
+   *
+   * @generated from field: uint32 anti_knife_floor_bps = 15;
+   */
+  antiKnifeFloorBps: number;
+
+  /**
+   * 止损比例（十进制精确字符串）。
+   *
+   * @generated from field: string stop_loss_pct = 16;
+   */
+  stopLossPct: string;
+
+  /**
+   * 止盈比例（十进制精确字符串，可选为空字符串）。
+   *
+   * @generated from field: string take_profit_pct = 17;
+   */
+  takeProfitPct: string;
+
+  /**
+   * 日内最大亏损熔断比例（十进制精确字符串）。
+   *
+   * @generated from field: string daily_max_loss_pct = 18;
+   */
+  dailyMaxLossPct: string;
+
+  /**
+   * @generated from field: bool decision_enabled = 19;
+   */
+  decisionEnabled: boolean;
+
+  /**
+   * @generated from field: echelon.app.SubscriptionStatus status = 20;
    */
   status: SubscriptionStatus;
 
   /**
-   * 创建时间戳（UTC 毫秒）。
-   *
-   * @generated from field: int64 created_at_ms = 9;
+   * @generated from field: string config_digest = 21;
+   */
+  configDigest: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 22;
    */
   createdAtMs: bigint;
 
   /**
-   * 最近更新时间戳（UTC 毫秒）。
-   *
-   * @generated from field: int64 updated_at_ms = 10;
+   * @generated from field: int64 updated_at_ms = 23;
    */
   updatedAtMs: bigint;
 };
@@ -99,58 +169,491 @@ export const SubscriptionSchema: GenMessage<Subscription> = /*@__PURE__*/
   messageDesc(file_echelon_app_copy, 0);
 
 /**
- * 创建跟单订阅请求。
- * 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
+ * 巨鲸原始信号条目。
  *
- * @generated from message echelon.app.CreateSubscriptionRequest
+ * @generated from message echelon.app.SignalItem
  */
-export type CreateSubscriptionRequest = Message<"echelon.app.CreateSubscriptionRequest"> & {
+export type SignalItem = Message<"echelon.app.SignalItem"> & {
   /**
-   * 被跟单目标交易员地址。
-   *
-   * @generated from field: string target_trader_address = 1;
+   * @generated from field: string signal_id = 1;
    */
-  targetTraderAddress: string;
+  signalId: string;
 
   /**
-   * 信号源网络，必填（UNSPECIFIED 将被网关拒绝）。
-   *
    * @generated from field: echelon.common.NetworkMode signal_network = 2;
    */
   signalNetwork: NetworkMode;
 
   /**
-   * 执行目标网络，必填（UNSPECIFIED 将被网关拒绝）。
+   * @generated from field: string whale_address = 3;
+   */
+  whaleAddress: string;
+
+  /**
+   * @generated from field: string coin = 4;
+   */
+  coin: string;
+
+  /**
+   * @generated from field: string signal_kind = 5;
+   */
+  signalKind: string;
+
+  /**
+   * @generated from field: echelon.common.OrderSide side = 6;
+   */
+  side: OrderSide;
+
+  /**
+   * 巨鲸成交价格（十进制精确字符串）。
    *
+   * @generated from field: string whale_px = 7;
+   */
+  whalePx: string;
+
+  /**
+   * 巨鲸成交数量（十进制精确字符串）。
+   *
+   * @generated from field: string whale_sz = 8;
+   */
+  whaleSz: string;
+
+  /**
+   * 巨鲸已实现盈亏（十进制 USDC 字符串）。
+   *
+   * @generated from field: string closed_pnl_usdc = 9;
+   */
+  closedPnlUsdc: string;
+
+  /**
+   * @generated from field: string dispatch_lane = 10;
+   */
+  dispatchLane: string;
+
+  /**
+   * @generated from field: string dispatch_status = 11;
+   */
+  dispatchStatus: string;
+
+  /**
+   * @generated from field: int64 signal_time_ms = 12;
+   */
+  signalTimeMs: bigint;
+
+  /**
+   * @generated from field: int64 ingested_at_ms = 13;
+   */
+  ingestedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.app.SignalItem.
+ * Use `create(SignalItemSchema)` to create a new message.
+ */
+export const SignalItemSchema: GenMessage<SignalItem> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 1);
+
+/**
+ * 跟单订单视图。
+ *
+ * @generated from message echelon.app.OrderItem
+ */
+export type OrderItem = Message<"echelon.app.OrderItem"> & {
+  /**
+   * @generated from field: string order_id = 1;
+   */
+  orderId: string;
+
+  /**
+   * @generated from field: string subscription_id = 2;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: string signal_id = 3;
+   */
+  signalId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode execution_network = 4;
+   */
+  executionNetwork: NetworkMode;
+
+  /**
+   * @generated from field: string account_addr = 5;
+   */
+  accountAddr: string;
+
+  /**
+   * @generated from field: string coin = 6;
+   */
+  coin: string;
+
+  /**
+   * @generated from field: string leg = 7;
+   */
+  leg: string;
+
+  /**
+   * @generated from field: echelon.common.OrderSide side = 8;
+   */
+  side: OrderSide;
+
+  /**
+   * @generated from field: bool reduce_only = 9;
+   */
+  reduceOnly: boolean;
+
+  /**
+   * @generated from field: string cloid = 10;
+   */
+  cloid: string;
+
+  /**
+   * @generated from field: uint32 effective_slippage_bps = 11;
+   */
+  effectiveSlippageBps: number;
+
+  /**
+   * @generated from field: string slippage_source = 12;
+   */
+  slippageSource: string;
+
+  /**
+   * 委托限价（十进制精确字符串）。
+   *
+   * @generated from field: string limit_px = 13;
+   */
+  limitPx: string;
+
+  /**
+   * 请求数量（十进制精确字符串）。
+   *
+   * @generated from field: string requested_sz = 14;
+   */
+  requestedSz: string;
+
+  /**
+   * 已成交数量（十进制精确字符串）。
+   *
+   * @generated from field: string filled_sz = 15;
+   */
+  filledSz: string;
+
+  /**
+   * 成交均价（十进制精确字符串）。
+   *
+   * @generated from field: string avg_fill_px = 16;
+   */
+  avgFillPx: string;
+
+  /**
+   * @generated from field: echelon.app.OrderStatus status = 17;
+   */
+  status: OrderStatus;
+
+  /**
+   * @generated from field: string error_code = 18;
+   */
+  errorCode: string;
+
+  /**
+   * @generated from field: string error_message = 19;
+   */
+  errorMessage: string;
+
+  /**
+   * @generated from field: string decision_id = 20;
+   */
+  decisionId: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 21;
+   */
+  createdAtMs: bigint;
+
+  /**
+   * @generated from field: int64 updated_at_ms = 22;
+   */
+  updatedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.app.OrderItem.
+ * Use `create(OrderItemSchema)` to create a new message.
+ */
+export const OrderItemSchema: GenMessage<OrderItem> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 2);
+
+/**
+ * 跟单成交流水视图。
+ *
+ * @generated from message echelon.app.ExecutionItem
+ */
+export type ExecutionItem = Message<"echelon.app.ExecutionItem"> & {
+  /**
+   * @generated from field: string execution_id = 1;
+   */
+  executionId: string;
+
+  /**
+   * @generated from field: string order_id = 2;
+   */
+  orderId: string;
+
+  /**
+   * @generated from field: string subscription_id = 3;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode execution_network = 4;
+   */
+  executionNetwork: NetworkMode;
+
+  /**
+   * @generated from field: string account_addr = 5;
+   */
+  accountAddr: string;
+
+  /**
+   * @generated from field: string coin = 6;
+   */
+  coin: string;
+
+  /**
+   * @generated from field: echelon.common.OrderSide side = 7;
+   */
+  side: OrderSide;
+
+  /**
+   * 成交价格（十进制精确字符串）。
+   *
+   * @generated from field: string px = 8;
+   */
+  px: string;
+
+  /**
+   * 成交数量（十进制精确字符串）。
+   *
+   * @generated from field: string sz = 9;
+   */
+  sz: string;
+
+  /**
+   * 交易手续费（十进制 USDC 字符串）。
+   *
+   * @generated from field: string fee_usdc = 10;
+   */
+  feeUsdc: string;
+
+  /**
+   * Builder Fee（十进制 USDC 字符串）。
+   *
+   * @generated from field: string builder_fee_usdc = 11;
+   */
+  builderFeeUsdc: string;
+
+  /**
+   * @generated from field: int64 hl_tid = 12;
+   */
+  hlTid: bigint;
+
+  /**
+   * @generated from field: int64 executed_at_ms = 13;
+   */
+  executedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.app.ExecutionItem.
+ * Use `create(ExecutionItemSchema)` to create a new message.
+ */
+export const ExecutionItemSchema: GenMessage<ExecutionItem> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 3);
+
+/**
+ * 分订阅持仓归属汇总条目。
+ *
+ * @generated from message echelon.app.PositionAllocationItem
+ */
+export type PositionAllocationItem = Message<"echelon.app.PositionAllocationItem"> & {
+  /**
+   * @generated from field: echelon.common.NetworkMode execution_network = 1;
+   */
+  executionNetwork: NetworkMode;
+
+  /**
+   * @generated from field: string account_addr = 2;
+   */
+  accountAddr: string;
+
+  /**
+   * @generated from field: string coin = 3;
+   */
+  coin: string;
+
+  /**
+   * @generated from field: string subscription_id = 4;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: string isolated_account_id = 5;
+   */
+  isolatedAccountId: string;
+
+  /**
+   * 归属净持仓数量（十进制精确字符串，可带负号表示空头）。
+   *
+   * @generated from field: string allocated_szi = 6;
+   */
+  allocatedSzi: string;
+
+  /**
+   * 持仓均价（十进制精确字符串）。
+   *
+   * @generated from field: string avg_entry_px = 7;
+   */
+  avgEntryPx: string;
+
+  /**
+   * 已实现盈亏（十进制 USDC 字符串）。
+   *
+   * @generated from field: string realized_pnl_usdc = 8;
+   */
+  realizedPnlUsdc: string;
+
+  /**
+   * @generated from field: string active_stop_loss_cloid = 9;
+   */
+  activeStopLossCloid: string;
+
+  /**
+   * 止损触发价（十进制精确字符串）。
+   *
+   * @generated from field: string stop_loss_trigger_px = 10;
+   */
+  stopLossTriggerPx: string;
+
+  /**
+   * @generated from field: int64 last_reconciled_at_ms = 11;
+   */
+  lastReconciledAtMs: bigint;
+
+  /**
+   * @generated from field: int64 updated_at_ms = 12;
+   */
+  updatedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.app.PositionAllocationItem.
+ * Use `create(PositionAllocationItemSchema)` to create a new message.
+ */
+export const PositionAllocationItemSchema: GenMessage<PositionAllocationItem> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 4);
+
+/**
+ * 创建跟单订阅请求（身份一律由网关 JWT 注入）。
+ *
+ * @generated from message echelon.app.CreateSubscriptionRequest
+ */
+export type CreateSubscriptionRequest = Message<"echelon.app.CreateSubscriptionRequest"> & {
+  /**
+   * @generated from field: string target_trader_address = 1;
+   */
+  targetTraderAddress: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode signal_network = 2;
+   */
+  signalNetwork: NetworkMode;
+
+  /**
    * @generated from field: echelon.common.NetworkMode execution_network = 3;
    */
   executionNetwork: NetworkMode;
 
   /**
-   * 必填开仓追价滑点上限（非 optional，单位 bps）；为 0 视为未设置并由入口拒绝。
+   * 结构化开仓追价容忍档位，必填且不可为 UNSPECIFIED / REJECT。
    *
-   * @generated from field: uint32 max_open_slippage_bps = 4;
+   * @generated from field: echelon.common.OpenSlippageBand slippage_band = 4;
+   */
+  slippageBand: OpenSlippageBand;
+
+  /**
+   * 必填开仓追价滑点上限（非 optional，单位 bps：1..150）。
+   *
+   * @generated from field: uint32 max_open_slippage_bps = 5;
    */
   maxOpenSlippageBps: number;
 
   /**
-   * 分配资金额度（十进制字符串，必须大于 0）。
+   * 分配资金额度（十进制精确字符串，必须 > 0）。
    *
-   * @generated from field: string allocation_usd = 5;
+   * @generated from field: string allocation_usd = 6;
    */
   allocationUsd: string;
 
   /**
-   * 单笔保证金占比上限（单位 bps；0 表示采用全局统一配置默认值）。
-   *
-   * @generated from field: uint32 max_single_margin_ratio_bps = 6;
+   * @generated from field: echelon.app.CopyMode copy_mode = 7;
    */
-  maxSingleMarginRatioBps: number;
+  copyMode: CopyMode;
 
   /**
-   * 客户端幂等键，防止网络重试产生重复订阅。
+   * 固定保证金金额（十进制精确字符串）。
    *
-   * @generated from field: string idempotency_key = 7;
+   * @generated from field: string fixed_margin_usdc = 8;
+   */
+  fixedMarginUsdc: string;
+
+  /**
+   * 比例跟单倍数（十进制精确字符串）。
+   *
+   * @generated from field: string proportional_ratio = 9;
+   */
+  proportionalRatio: string;
+
+  /**
+   * @generated from field: uint32 max_leverage = 10;
+   */
+  maxLeverage: number;
+
+  /**
+   * 单笔保证金占比上限（十进制精确字符串，例如 "0.2000"；留空则由服务端填充默认真源）。
+   *
+   * @generated from field: string max_single_margin_ratio = 11;
+   */
+  maxSingleMarginRatio: string;
+
+  /**
+   * @generated from field: uint32 anti_knife_floor_bps = 12;
+   */
+  antiKnifeFloorBps: number;
+
+  /**
+   * @generated from field: string stop_loss_pct = 13;
+   */
+  stopLossPct: string;
+
+  /**
+   * @generated from field: string take_profit_pct = 14;
+   */
+  takeProfitPct: string;
+
+  /**
+   * @generated from field: string daily_max_loss_pct = 15;
+   */
+  dailyMaxLossPct: string;
+
+  /**
+   * @generated from field: bool decision_enabled = 16;
+   */
+  decisionEnabled: boolean;
+
+  /**
+   * @generated from field: string idempotency_key = 17;
    */
   idempotencyKey: string;
 };
@@ -160,7 +663,7 @@ export type CreateSubscriptionRequest = Message<"echelon.app.CreateSubscriptionR
  * Use `create(CreateSubscriptionRequestSchema)` to create a new message.
  */
 export const CreateSubscriptionRequestSchema: GenMessage<CreateSubscriptionRequest> = /*@__PURE__*/
-  messageDesc(file_echelon_app_copy, 1);
+  messageDesc(file_echelon_app_copy, 5);
 
 /**
  * 创建跟单订阅响应。
@@ -184,11 +687,10 @@ export type CreateSubscriptionResponse = Message<"echelon.app.CreateSubscription
  * Use `create(CreateSubscriptionResponseSchema)` to create a new message.
  */
 export const CreateSubscriptionResponseSchema: GenMessage<CreateSubscriptionResponse> = /*@__PURE__*/
-  messageDesc(file_echelon_app_copy, 2);
+  messageDesc(file_echelon_app_copy, 6);
 
 /**
  * 查询跟单订阅列表请求。
- * 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
  *
  * @generated from message echelon.app.ListSubscriptionsRequest
  */
@@ -199,15 +701,11 @@ export type ListSubscriptionsRequest = Message<"echelon.app.ListSubscriptionsReq
   pagination?: PaginationRequest;
 
   /**
-   * 可选状态筛选；UNSPECIFIED 表示不限状态。
-   *
    * @generated from field: echelon.app.SubscriptionStatus status_filter = 2;
    */
   statusFilter: SubscriptionStatus;
 
   /**
-   * 可选执行网络筛选；UNSPECIFIED 表示不限网络。
-   *
    * @generated from field: echelon.common.NetworkMode execution_network_filter = 3;
    */
   executionNetworkFilter: NetworkMode;
@@ -218,7 +716,7 @@ export type ListSubscriptionsRequest = Message<"echelon.app.ListSubscriptionsReq
  * Use `create(ListSubscriptionsRequestSchema)` to create a new message.
  */
 export const ListSubscriptionsRequestSchema: GenMessage<ListSubscriptionsRequest> = /*@__PURE__*/
-  messageDesc(file_echelon_app_copy, 3);
+  messageDesc(file_echelon_app_copy, 7);
 
 /**
  * 查询跟单订阅列表响应。
@@ -242,32 +740,165 @@ export type ListSubscriptionsResponse = Message<"echelon.app.ListSubscriptionsRe
  * Use `create(ListSubscriptionsResponseSchema)` to create a new message.
  */
 export const ListSubscriptionsResponseSchema: GenMessage<ListSubscriptionsResponse> = /*@__PURE__*/
-  messageDesc(file_echelon_app_copy, 4);
+  messageDesc(file_echelon_app_copy, 8);
 
 /**
- * 停止跟单订阅请求。
- * 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
+ * 更新订阅风控参数请求。
  *
- * @generated from message echelon.app.StopSubscriptionRequest
+ * @generated from message echelon.app.UpdateSubscriptionRiskRequest
  */
-export type StopSubscriptionRequest = Message<"echelon.app.StopSubscriptionRequest"> & {
+export type UpdateSubscriptionRiskRequest = Message<"echelon.app.UpdateSubscriptionRiskRequest"> & {
   /**
-   * 待停止的订阅标识。
-   *
    * @generated from field: string subscription_id = 1;
    */
   subscriptionId: string;
 
   /**
-   * 是否同步触发已有跟单仓位平仓任务。
+   * @generated from field: echelon.common.OpenSlippageBand slippage_band = 2;
+   */
+  slippageBand: OpenSlippageBand;
+
+  /**
+   * 必填开仓追价滑点上限（非 optional，单位 bps：1..150）。
    *
+   * @generated from field: uint32 max_open_slippage_bps = 3;
+   */
+  maxOpenSlippageBps: number;
+
+  /**
+   * 单笔保证金占比上限（十进制精确字符串）。
+   *
+   * @generated from field: string max_single_margin_ratio = 4;
+   */
+  maxSingleMarginRatio: string;
+
+  /**
+   * @generated from field: uint32 max_leverage = 5;
+   */
+  maxLeverage: number;
+
+  /**
+   * @generated from field: uint32 anti_knife_floor_bps = 6;
+   */
+  antiKnifeFloorBps: number;
+
+  /**
+   * @generated from field: string stop_loss_pct = 7;
+   */
+  stopLossPct: string;
+
+  /**
+   * @generated from field: string take_profit_pct = 8;
+   */
+  takeProfitPct: string;
+
+  /**
+   * @generated from field: string daily_max_loss_pct = 9;
+   */
+  dailyMaxLossPct: string;
+
+  /**
+   * @generated from field: bool decision_enabled = 10;
+   */
+  decisionEnabled: boolean;
+
+  /**
+   * @generated from field: string idempotency_key = 11;
+   */
+  idempotencyKey: string;
+};
+
+/**
+ * Describes the message echelon.app.UpdateSubscriptionRiskRequest.
+ * Use `create(UpdateSubscriptionRiskRequestSchema)` to create a new message.
+ */
+export const UpdateSubscriptionRiskRequestSchema: GenMessage<UpdateSubscriptionRiskRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 9);
+
+/**
+ * 更新订阅风控参数响应。
+ *
+ * @generated from message echelon.app.UpdateSubscriptionRiskResponse
+ */
+export type UpdateSubscriptionRiskResponse = Message<"echelon.app.UpdateSubscriptionRiskResponse"> & {
+  /**
+   * @generated from field: echelon.app.Subscription subscription = 1;
+   */
+  subscription?: Subscription;
+};
+
+/**
+ * Describes the message echelon.app.UpdateSubscriptionRiskResponse.
+ * Use `create(UpdateSubscriptionRiskResponseSchema)` to create a new message.
+ */
+export const UpdateSubscriptionRiskResponseSchema: GenMessage<UpdateSubscriptionRiskResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 10);
+
+/**
+ * 暂停跟单订阅请求（仅暂停开仓，不阻断平/减风险快轨）。
+ *
+ * @generated from message echelon.app.PauseSubscriptionRequest
+ */
+export type PauseSubscriptionRequest = Message<"echelon.app.PauseSubscriptionRequest"> & {
+  /**
+   * @generated from field: string subscription_id = 1;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: string idempotency_key = 2;
+   */
+  idempotencyKey: string;
+};
+
+/**
+ * Describes the message echelon.app.PauseSubscriptionRequest.
+ * Use `create(PauseSubscriptionRequestSchema)` to create a new message.
+ */
+export const PauseSubscriptionRequestSchema: GenMessage<PauseSubscriptionRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 11);
+
+/**
+ * 暂停跟单订阅响应。
+ *
+ * @generated from message echelon.app.PauseSubscriptionResponse
+ */
+export type PauseSubscriptionResponse = Message<"echelon.app.PauseSubscriptionResponse"> & {
+  /**
+   * @generated from field: echelon.app.SubscriptionStatus status = 1;
+   */
+  status: SubscriptionStatus;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskReceipt receipt = 2;
+   */
+  receipt?: AsyncTaskReceipt;
+};
+
+/**
+ * Describes the message echelon.app.PauseSubscriptionResponse.
+ * Use `create(PauseSubscriptionResponseSchema)` to create a new message.
+ */
+export const PauseSubscriptionResponseSchema: GenMessage<PauseSubscriptionResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 12);
+
+/**
+ * 停止跟单订阅请求。
+ *
+ * @generated from message echelon.app.StopSubscriptionRequest
+ */
+export type StopSubscriptionRequest = Message<"echelon.app.StopSubscriptionRequest"> & {
+  /**
+   * @generated from field: string subscription_id = 1;
+   */
+  subscriptionId: string;
+
+  /**
    * @generated from field: bool close_open_positions = 2;
    */
   closeOpenPositions: boolean;
 
   /**
-   * 客户端幂等键。
-   *
    * @generated from field: string idempotency_key = 3;
    */
   idempotencyKey: string;
@@ -278,7 +909,7 @@ export type StopSubscriptionRequest = Message<"echelon.app.StopSubscriptionReque
  * Use `create(StopSubscriptionRequestSchema)` to create a new message.
  */
 export const StopSubscriptionRequestSchema: GenMessage<StopSubscriptionRequest> = /*@__PURE__*/
-  messageDesc(file_echelon_app_copy, 5);
+  messageDesc(file_echelon_app_copy, 13);
 
 /**
  * 停止跟单订阅响应。
@@ -302,7 +933,259 @@ export type StopSubscriptionResponse = Message<"echelon.app.StopSubscriptionResp
  * Use `create(StopSubscriptionResponseSchema)` to create a new message.
  */
 export const StopSubscriptionResponseSchema: GenMessage<StopSubscriptionResponse> = /*@__PURE__*/
-  messageDesc(file_echelon_app_copy, 6);
+  messageDesc(file_echelon_app_copy, 14);
+
+/**
+ * 分页查询巨鲸信号请求。
+ *
+ * @generated from message echelon.app.ListSignalsRequest
+ */
+export type ListSignalsRequest = Message<"echelon.app.ListSignalsRequest"> & {
+  /**
+   * @generated from field: string subscription_id = 1;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode signal_network_filter = 2;
+   */
+  signalNetworkFilter: NetworkMode;
+
+  /**
+   * @generated from field: string coin_filter = 3;
+   */
+  coinFilter: string;
+
+  /**
+   * @generated from field: echelon.common.TimeRange time_range = 4;
+   */
+  timeRange?: TimeRange;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 5;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.app.ListSignalsRequest.
+ * Use `create(ListSignalsRequestSchema)` to create a new message.
+ */
+export const ListSignalsRequestSchema: GenMessage<ListSignalsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 15);
+
+/**
+ * 分页查询巨鲸信号响应。
+ *
+ * @generated from message echelon.app.ListSignalsResponse
+ */
+export type ListSignalsResponse = Message<"echelon.app.ListSignalsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.app.SignalItem signals = 1;
+   */
+  signals: SignalItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.app.ListSignalsResponse.
+ * Use `create(ListSignalsResponseSchema)` to create a new message.
+ */
+export const ListSignalsResponseSchema: GenMessage<ListSignalsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 16);
+
+/**
+ * 分页查询跟单订单请求。
+ *
+ * @generated from message echelon.app.ListOrdersRequest
+ */
+export type ListOrdersRequest = Message<"echelon.app.ListOrdersRequest"> & {
+  /**
+   * @generated from field: string subscription_id = 1;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode execution_network_filter = 2;
+   */
+  executionNetworkFilter: NetworkMode;
+
+  /**
+   * @generated from field: echelon.app.OrderStatus status_filter = 3;
+   */
+  statusFilter: OrderStatus;
+
+  /**
+   * @generated from field: string coin_filter = 4;
+   */
+  coinFilter: string;
+
+  /**
+   * @generated from field: echelon.common.TimeRange time_range = 5;
+   */
+  timeRange?: TimeRange;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 6;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.app.ListOrdersRequest.
+ * Use `create(ListOrdersRequestSchema)` to create a new message.
+ */
+export const ListOrdersRequestSchema: GenMessage<ListOrdersRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 17);
+
+/**
+ * 分页查询跟单订单响应。
+ *
+ * @generated from message echelon.app.ListOrdersResponse
+ */
+export type ListOrdersResponse = Message<"echelon.app.ListOrdersResponse"> & {
+  /**
+   * @generated from field: repeated echelon.app.OrderItem orders = 1;
+   */
+  orders: OrderItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.app.ListOrdersResponse.
+ * Use `create(ListOrdersResponseSchema)` to create a new message.
+ */
+export const ListOrdersResponseSchema: GenMessage<ListOrdersResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 18);
+
+/**
+ * 分页查询成交流水请求。
+ *
+ * @generated from message echelon.app.ListExecutionsRequest
+ */
+export type ListExecutionsRequest = Message<"echelon.app.ListExecutionsRequest"> & {
+  /**
+   * @generated from field: string subscription_id = 1;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode execution_network_filter = 2;
+   */
+  executionNetworkFilter: NetworkMode;
+
+  /**
+   * @generated from field: string coin_filter = 3;
+   */
+  coinFilter: string;
+
+  /**
+   * @generated from field: echelon.common.TimeRange time_range = 4;
+   */
+  timeRange?: TimeRange;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 5;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.app.ListExecutionsRequest.
+ * Use `create(ListExecutionsRequestSchema)` to create a new message.
+ */
+export const ListExecutionsRequestSchema: GenMessage<ListExecutionsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 19);
+
+/**
+ * 分页查询成交流水响应。
+ *
+ * @generated from message echelon.app.ListExecutionsResponse
+ */
+export type ListExecutionsResponse = Message<"echelon.app.ListExecutionsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.app.ExecutionItem executions = 1;
+   */
+  executions: ExecutionItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.app.ListExecutionsResponse.
+ * Use `create(ListExecutionsResponseSchema)` to create a new message.
+ */
+export const ListExecutionsResponseSchema: GenMessage<ListExecutionsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 20);
+
+/**
+ * 查询分订阅持仓归属请求。
+ *
+ * @generated from message echelon.app.ListPositionAllocationsRequest
+ */
+export type ListPositionAllocationsRequest = Message<"echelon.app.ListPositionAllocationsRequest"> & {
+  /**
+   * @generated from field: string subscription_id = 1;
+   */
+  subscriptionId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode execution_network_filter = 2;
+   */
+  executionNetworkFilter: NetworkMode;
+
+  /**
+   * @generated from field: bool only_open = 3;
+   */
+  onlyOpen: boolean;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 4;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.app.ListPositionAllocationsRequest.
+ * Use `create(ListPositionAllocationsRequestSchema)` to create a new message.
+ */
+export const ListPositionAllocationsRequestSchema: GenMessage<ListPositionAllocationsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 21);
+
+/**
+ * 查询分订阅持仓归属响应。
+ *
+ * @generated from message echelon.app.ListPositionAllocationsResponse
+ */
+export type ListPositionAllocationsResponse = Message<"echelon.app.ListPositionAllocationsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.app.PositionAllocationItem allocations = 1;
+   */
+  allocations: PositionAllocationItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.app.ListPositionAllocationsResponse.
+ * Use `create(ListPositionAllocationsResponseSchema)` to create a new message.
+ */
+export const ListPositionAllocationsResponseSchema: GenMessage<ListPositionAllocationsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_app_copy, 22);
 
 /**
  * 跟单订阅状态枚举。
@@ -339,6 +1222,11 @@ export enum SubscriptionStatus {
    * @generated from enum value: SUBSCRIPTION_STATUS_STOPPED = 5;
    */
   STOPPED = 5,
+
+  /**
+   * @generated from enum value: SUBSCRIPTION_STATUS_CIRCUIT_BROKEN = 6;
+   */
+  CIRCUIT_BROKEN = 6,
 }
 
 /**
@@ -348,7 +1236,108 @@ export const SubscriptionStatusSchema: GenEnum<SubscriptionStatus> = /*@__PURE__
   enumDesc(file_echelon_app_copy, 0);
 
 /**
- * 应用端跟单订阅管理服务（需合法用户会话 JWT）。
+ * 跟单仓位缩放模式。
+ *
+ * @generated from enum echelon.app.CopyMode
+ */
+export enum CopyMode {
+  /**
+   * @generated from enum value: COPY_MODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: COPY_MODE_FIXED_AMOUNT = 1;
+   */
+  FIXED_AMOUNT = 1,
+
+  /**
+   * @generated from enum value: COPY_MODE_PROPORTIONAL = 2;
+   */
+  PROPORTIONAL = 2,
+}
+
+/**
+ * Describes the enum echelon.app.CopyMode.
+ */
+export const CopyModeSchema: GenEnum<CopyMode> = /*@__PURE__*/
+  enumDesc(file_echelon_app_copy, 1);
+
+/**
+ * 跟单订单状态机枚举。
+ *
+ * @generated from enum echelon.app.OrderStatus
+ */
+export enum OrderStatus {
+  /**
+   * @generated from enum value: ORDER_STATUS_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_RECEIVED = 1;
+   */
+  RECEIVED = 1,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_EVALUATING = 2;
+   */
+  EVALUATING = 2,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_READY_TO_SUBMIT = 3;
+   */
+  READY_TO_SUBMIT = 3,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_SUBMITTING = 4;
+   */
+  SUBMITTING = 4,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_SUBMITTED_PENDING_VERIFY = 5;
+   */
+  SUBMITTED_PENDING_VERIFY = 5,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_FILLED = 6;
+   */
+  FILLED = 6,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_PARTIAL = 7;
+   */
+  PARTIAL = 7,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_CANCELED = 8;
+   */
+  CANCELED = 8,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_EXPIRED_SAFE = 9;
+   */
+  EXPIRED_SAFE = 9,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_REJECTED = 10;
+   */
+  REJECTED = 10,
+
+  /**
+   * @generated from enum value: ORDER_STATUS_ABORTED_SUPERSEDED = 11;
+   */
+  ABORTED_SUPERSEDED = 11,
+}
+
+/**
+ * Describes the enum echelon.app.OrderStatus.
+ */
+export const OrderStatusSchema: GenEnum<OrderStatus> = /*@__PURE__*/
+  enumDesc(file_echelon_app_copy, 2);
+
+/**
+ * 应用端跟单订阅与交易查询服务（需合法会话 JWT）。
  *
  * @generated from service echelon.app.CopyService
  */
@@ -374,6 +1363,26 @@ export const CopyService: GenService<{
     output: typeof ListSubscriptionsResponseSchema;
   },
   /**
+   * 更新指定跟单订阅的风控与滑点参数。
+   *
+   * @generated from rpc echelon.app.CopyService.UpdateSubscriptionRisk
+   */
+  updateSubscriptionRisk: {
+    methodKind: "unary";
+    input: typeof UpdateSubscriptionRiskRequestSchema;
+    output: typeof UpdateSubscriptionRiskResponseSchema;
+  },
+  /**
+   * 暂停开仓（不中断已有持仓平/减快轨）。
+   *
+   * @generated from rpc echelon.app.CopyService.PauseSubscription
+   */
+  pauseSubscription: {
+    methodKind: "unary";
+    input: typeof PauseSubscriptionRequestSchema;
+    output: typeof PauseSubscriptionResponseSchema;
+  },
+  /**
    * 停止指定跟单订阅，并按需触发平仓异步任务。
    *
    * @generated from rpc echelon.app.CopyService.StopSubscription
@@ -382,6 +1391,46 @@ export const CopyService: GenService<{
     methodKind: "unary";
     input: typeof StopSubscriptionRequestSchema;
     output: typeof StopSubscriptionResponseSchema;
+  },
+  /**
+   * 分页查询关联巨鲸信号记录。
+   *
+   * @generated from rpc echelon.app.CopyService.ListSignals
+   */
+  listSignals: {
+    methodKind: "unary";
+    input: typeof ListSignalsRequestSchema;
+    output: typeof ListSignalsResponseSchema;
+  },
+  /**
+   * 分页查询跟单订单状态机记录。
+   *
+   * @generated from rpc echelon.app.CopyService.ListOrders
+   */
+  listOrders: {
+    methodKind: "unary";
+    input: typeof ListOrdersRequestSchema;
+    output: typeof ListOrdersResponseSchema;
+  },
+  /**
+   * 分页查询跟单成交流水。
+   *
+   * @generated from rpc echelon.app.CopyService.ListExecutions
+   */
+  listExecutions: {
+    methodKind: "unary";
+    input: typeof ListExecutionsRequestSchema;
+    output: typeof ListExecutionsResponseSchema;
+  },
+  /**
+   * 分页查询分订阅持仓归属。
+   *
+   * @generated from rpc echelon.app.CopyService.ListPositionAllocations
+   */
+  listPositionAllocations: {
+    methodKind: "unary";
+    input: typeof ListPositionAllocationsRequestSchema;
+    output: typeof ListPositionAllocationsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_echelon_app_copy, 0);

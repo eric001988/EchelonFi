@@ -1,0 +1,100 @@
+syntax = "proto3";
+
+package echelon.public;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 公开脱敏锦鲤榜单摘要条目。
+message PublicLeaderboardEntry {
+  // 脱敏地址别名（非完整私钥或未脱敏敏感信息）。
+  string masked_address = 1;
+  // 公开评级档位（例如 S / A / B）。
+  string tier = 2;
+  // 综合可跟单评分（十进制字符串，0..100）。
+  string copyability_score = 3;
+  // 统计区间收益率（十进制字符串，例如 "0.2450" 表示 24.5%）。
+  string return_ratio = 4;
+  // 最大回撤比例（十进制字符串）。
+  string max_drawdown_ratio = 5;
+  // 风格标签列表。
+  repeated string style_tags = 6;
+  // 关联规则集内容摘要（64 位 hex）。
+  string ruleset_hash = 7;
+  // 样本成交笔数。
+  uint64 sample_trades = 8;
+}
+
+// 查询公开榜单请求。
+message ListLeaderboardRequest {
+  echelon.common.PaginationRequest pagination = 1;
+  echelon.common.NetworkMode signal_network = 2 [(buf.validate.field).enum.defined_only = true];
+  // 可选评级筛选。
+  string tier_filter = 3 [(buf.validate.field).string.max_len = 16];
+  // 排序口径（copyability_score / return_ratio / max_drawdown_ratio）。
+  string sort_by = 4 [(buf.validate.field).string.max_len = 32];
+}
+
+// 查询公开榜单响应。
+message ListLeaderboardResponse {
+  repeated PublicLeaderboardEntry entries = 1;
+  echelon.common.PaginationMeta pagination = 2;
+  string active_ruleset_hash = 3;
+  int64 observed_at_ms = 4;
+}
+
+// 查询公开脱敏交易员画像请求。
+message GetTraderPublicProfileRequest {
+  string masked_address = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode signal_network = 2 [(buf.validate.field).enum.defined_only = true];
+}
+
+// 查询公开脱敏交易员画像响应。
+message GetTraderPublicProfileResponse {
+  PublicLeaderboardEntry summary = 1;
+  // 胜率（十进制字符串）。
+  string win_rate = 2;
+  // 平均持仓时长（秒）。
+  uint64 avg_holding_seconds = 3;
+  // 盈亏比（十进制字符串）。
+  string profit_factor = 4;
+  // 活跃币种数量。
+  uint32 active_coin_count = 5;
+  int64 updated_at_ms = 6;
+}
+
+// 获取当前生效雷达筛选规则摘要请求。
+message GetActiveRulesetSummaryRequest {}
+
+// 获取当前生效雷达筛选规则摘要响应。
+message GetActiveRulesetSummaryResponse {
+  string ruleset_hash = 1;
+  string name = 2;
+  string description = 3;
+  int64 activated_at_ms = 4;
+}
+
+// 获取公开平台状态横幅请求。
+message GetSystemBannerRequest {}
+
+// 获取公开平台状态横幅响应。
+message GetSystemBannerResponse {
+  // 状态级别（normal / degraded / maintenance）。
+  string status_level = 1;
+  string message = 2;
+  echelon.common.NetworkMode default_signal_network = 3;
+  echelon.common.NetworkMode default_execution_network = 4;
+  int64 updated_at_ms = 5;
+}
+
+// 公开雷达服务（免登录只读，仅返回脱敏摘要）。
+service RadarPublicService {
+  // 分页查询公开脱敏锦鲤榜单。
+  rpc ListLeaderboard(ListLeaderboardRequest) returns (ListLeaderboardResponse);
+  // 查询指定脱敏交易员公开画像。
+  rpc GetTraderPublicProfile(GetTraderPublicProfileRequest) returns (GetTraderPublicProfileResponse);
+  // 查询当前生效筛选规则摘要与内容哈希。
+  rpc GetActiveRulesetSummary(GetActiveRulesetSummaryRequest) returns (GetActiveRulesetSummaryResponse);
+  // 查询平台公开运行状态公告。
+  rpc GetSystemBanner(GetSystemBannerRequest) returns (GetSystemBannerResponse);
+}

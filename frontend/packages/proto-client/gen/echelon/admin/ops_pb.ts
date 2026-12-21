@@ -4,15 +4,18 @@
 
 import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv1";
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv1";
-import type { AsyncTaskReceipt } from "../common/types_pb";
+import { file_buf_validate_validate } from "../../buf/validate/validate_pb";
+import type { AsyncTaskReceipt, AsyncTaskStatus, NetworkMode, PaginationMeta, PaginationRequest, TimeRange } from "../common/types_pb";
 import { file_echelon_common_types } from "../common/types_pb";
+import type { StreamEnvelope } from "../stream/envelope_pb";
+import { file_echelon_stream_envelope } from "../stream/envelope_pb";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file echelon/admin/ops.proto.
  */
 export const file_echelon_admin_ops: GenFile = /*@__PURE__*/
-  fileDesc("ChdlY2hlbG9uL2FkbWluL29wcy5wcm90bxINZWNoZWxvbi5hZG1pbiKzAQoRU2VydmljZVN0YXR1c0l0ZW0SFAoMc2VydmljZV9uYW1lGAEgASgJEhMKC2luc3RhbmNlX2lkGAIgASgJEjIKBnN0YXR1cxgDIAEoDjIiLmVjaGVsb24uYWRtaW4uU2VydmljZUhlYWx0aFN0YXR1cxIRCglidWlsZF9zaGEYBCABKAkSFQoNY29uZmlnX2RpZ2VzdBgFIAEoCRIVCg1zdGFydGVkX2F0X21zGAYgASgDIokBChZBcHByb3ZlUHJvcG9zYWxSZXF1ZXN0EhMKC3Byb3Bvc2FsX2lkGAEgASgJEjEKCGRlY2lzaW9uGAIgASgOMh8uZWNoZWxvbi5hZG1pbi5Qcm9wb3NhbERlY2lzaW9uEg4KBnJlYXNvbhgDIAEoCRIXCg9leHBlY3RlZF9kaWdlc3QYBCABKAkilAEKF0FwcHJvdmVQcm9wb3NhbFJlc3BvbnNlEhMKC3Byb3Bvc2FsX2lkGAEgASgJEjEKCGRlY2lzaW9uGAIgASgOMh8uZWNoZWxvbi5hZG1pbi5Qcm9wb3NhbERlY2lzaW9uEjEKB3JlY2VpcHQYAyABKAsyIC5lY2hlbG9uLmNvbW1vbi5Bc3luY1Rhc2tSZWNlaXB0InwKGlVwZGF0ZVJ1bnRpbWVDb25maWdSZXF1ZXN0EhgKEGNvbmZpZ19uYW1lc3BhY2UYASABKAkSHgoWZXhwZWN0ZWRfY29uZmlnX2RpZ2VzdBgCIAEoCRIUCgxwYXlsb2FkX2pzb24YAyABKAkSDgoGcmVhc29uGAQgASgJIpgBChtVcGRhdGVSdW50aW1lQ29uZmlnUmVzcG9uc2USGAoQY29uZmlnX25hbWVzcGFjZRgBIAEoCRIVCg1jb25maWdfZGlnZXN0GAIgASgJEhUKDXVwZGF0ZWRfYXRfbXMYAyABKAMSMQoHcmVjZWlwdBgEIAEoCzIgLmVjaGVsb24uY29tbW9uLkFzeW5jVGFza1JlY2VpcHQiLwoWR2V0U3lzdGVtU3RhdHVzUmVxdWVzdBIVCg1zZXJ2aWNlX25hbWVzGAEgAygJImUKF0dldFN5c3RlbVN0YXR1c1Jlc3BvbnNlEjIKCHNlcnZpY2VzGAEgAygLMiAuZWNoZWxvbi5hZG1pbi5TZXJ2aWNlU3RhdHVzSXRlbRIWCg5vYnNlcnZlZF9hdF9tcxgCIAEoAypyChBQcm9wb3NhbERlY2lzaW9uEiEKHVBST1BPU0FMX0RFQ0lTSU9OX1VOU1BFQ0lGSUVEEAASHQoZUFJPUE9TQUxfREVDSVNJT05fQVBQUk9WRRABEhwKGFBST1BPU0FMX0RFQ0lTSU9OX1JFSkVDVBACKs4BChNTZXJ2aWNlSGVhbHRoU3RhdHVzEiUKIVNFUlZJQ0VfSEVBTFRIX1NUQVRVU19VTlNQRUNJRklFRBAAEiEKHVNFUlZJQ0VfSEVBTFRIX1NUQVRVU19IRUFMVEhZEAESIgoeU0VSVklDRV9IRUFMVEhfU1RBVFVTX0RFR1JBREVEEAISIgoeU0VSVklDRV9IRUFMVEhfU1RBVFVTX0RSQUlOSU5HEAMSJQohU0VSVklDRV9IRUFMVEhfU1RBVFVTX1VOQVZBSUxBQkxFEAQywwIKD09wc0FkbWluU2VydmljZRJgCg9BcHByb3ZlUHJvcG9zYWwSJS5lY2hlbG9uLmFkbWluLkFwcHJvdmVQcm9wb3NhbFJlcXVlc3QaJi5lY2hlbG9uLmFkbWluLkFwcHJvdmVQcm9wb3NhbFJlc3BvbnNlEmwKE1VwZGF0ZVJ1bnRpbWVDb25maWcSKS5lY2hlbG9uLmFkbWluLlVwZGF0ZVJ1bnRpbWVDb25maWdSZXF1ZXN0GiouZWNoZWxvbi5hZG1pbi5VcGRhdGVSdW50aW1lQ29uZmlnUmVzcG9uc2USYAoPR2V0U3lzdGVtU3RhdHVzEiUuZWNoZWxvbi5hZG1pbi5HZXRTeXN0ZW1TdGF0dXNSZXF1ZXN0GiYuZWNoZWxvbi5hZG1pbi5HZXRTeXN0ZW1TdGF0dXNSZXNwb25zZUKPAQoRY29tLmVjaGVsb24uYWRtaW5CCE9wc1Byb3RvUAFaG2VjaGVsb25maS9nZW4vZWNoZWxvbi9hZG1pbqICA0VBWKoCDUVjaGVsb24uQWRtaW7KAg1FY2hlbG9uXEFkbWlu4gIZRWNoZWxvblxBZG1pblxHUEJNZXRhZGF0YeoCDkVjaGVsb246OkFkbWluYgZwcm90bzM", [file_echelon_common_types]);
+  fileDesc("ChdlY2hlbG9uL2FkbWluL29wcy5wcm90bxINZWNoZWxvbi5hZG1pbiKzAQoRU2VydmljZVN0YXR1c0l0ZW0SFAoMc2VydmljZV9uYW1lGAEgASgJEhMKC2luc3RhbmNlX2lkGAIgASgJEjIKBnN0YXR1cxgDIAEoDjIiLmVjaGVsb24uYWRtaW4uU2VydmljZUhlYWx0aFN0YXR1cxIRCglidWlsZF9zaGEYBCABKAkSFQoNY29uZmlnX2RpZ2VzdBgFIAEoCRIVCg1zdGFydGVkX2F0X21zGAYgASgDIo8CChZUYWJsZVN0b3JhZ2VTdGF0dXNJdGVtEhAKCGRhdGFiYXNlGAEgASgJEhIKCnRhYmxlX25hbWUYAiABKAkSEwoLYXBwcm94X3Jvd3MYAyABKAQSFQoNYnl0ZXNfb25fZGlzaxgEIAEoBBIaChJieXRlc191bmNvbXByZXNzZWQYBSABKAQSFgoOY29tcHJlc3NfcmF0aW8YBiABKAkSFAoMYWN0aXZlX3BhcnRzGAcgASgEEh0KFW1pbl9wYXJ0aXRpb25fdGltZV9tcxgIIAEoAxIdChVtYXhfcGFydGl0aW9uX3RpbWVfbXMYCSABKAMSGwoTbGFzdF9tb2RpZmllZF9hdF9tcxgKIAEoAyLAAQoRRGlza1dhdGVybWFya0l0ZW0SEQoJZGlza19uYW1lGAEgASgJEhIKCm1vdW50X3BhdGgYAiABKAkSEwoLdG90YWxfYnl0ZXMYAyABKAQSEgoKZnJlZV9ieXRlcxgEIAEoBBITCgtjaF9mcmVlX3BjdBgFIAEoCRIVCg1ob3N0X2ZyZWVfcGN0GAYgASgJEhoKEmVmZmVjdGl2ZV9mcmVlX3BjdBgHIAEoCRITCgthbGVydF9sZXZlbBgIIAEoCSLQAQoRU3luY1dhdGVybWFya0l0ZW0SEQoJdGFza190eXBlGAEgASgJEhAKCHNoYXJkX2lkGAIgASgJEiwKB25ldHdvcmsYAyABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZRIZChF3YXRlcm1hcmtfdGltZV9tcxgEIAEoAxIZChFvd25lcl9pbnN0YW5jZV9pZBgFIAEoCRIbChNsZWFzZV9leHBpcmVzX2F0X21zGAYgASgDEhUKDXVwZGF0ZWRfYXRfbXMYByABKAMiigMKE0V4cGVyaW1lbnRSb3VuZEl0ZW0SEAoIcm91bmRfaWQYASABKAkSEgoKcm91bmRfY29kZRgCIAEoCRIXCg9leHBlcmltZW50X3R5cGUYAyABKAkSFQoNZGF0YXNldF9zcGxpdBgEIAEoCRIYChBob2xkb3V0X2NvbnN1bWVkGAUgASgIEi0KCnRpbWVfcmFuZ2UYBiABKAsyGS5lY2hlbG9uLmNvbW1vbi5UaW1lUmFuZ2USGAoQa29pX3J1bGVzZXRfaGFzaBgHIAEoCRIOCgZzdGF0dXMYCCABKAkSHAoUbGVha2FnZV9hdWRpdF9wYXNzZWQYCSABKAgSHAoUb3ZlcmZpdF9jaGVja19wYXNzZWQYCiABKAgSEgoKaHlwb3RoZXNpcxgLIAEoCRISCgpjb25jbHVzaW9uGAwgASgJEhYKDndpa2lfcGFnZV9wYXRoGA0gASgJEhUKDWNyZWF0ZWRfYXRfbXMYDiABKAMSFwoPY29tcGxldGVkX2F0X21zGA8gASgDIs0DCgxQcm9wb3NhbEl0ZW0SEwoLcHJvcG9zYWxfaWQYASABKAkSEAoIcm91bmRfaWQYAiABKAkSFgoOdGFyZ2V0X3NlcnZpY2UYAyABKAkSFQoNcHJvcG9zYWxfdHlwZRgEIAEoCRINCgV0aXRsZRgFIAEoCRIOCgZzdGF0dXMYBiABKAkSHgoWdGFyZ2V0X2FydGlmYWN0X2RpZ2VzdBgHIAEoCRIgChhiYXNlbGluZV9hcnRpZmFjdF9kaWdlc3QYCCABKAkSEgoKZ2l0X2JyYW5jaBgJIAEoCRIOCgZwcl91cmwYCiABKAkSFgoOZ2l0X2NvbW1pdF9zaGEYCyABKAkSFwoPcHJldl9jb21taXRfc2hhGAwgASgJEhoKEmRlcGxveWVkX2ltYWdlX3RhZxgNIAEoCRIZChFkaWZmX3N1bW1hcnlfanNvbhgOIAEoCRIfChdtZXRyaWNzX2NvbXBhcmlzb25fanNvbhgPIAEoCRITCgtyZXZpZXdlZF9ieRgQIAEoCRIWCg5yZXZpZXdfY29tbWVudBgRIAEoCRIVCg1jcmVhdGVkX2F0X21zGBIgASgDEhUKDXVwZGF0ZWRfYXRfbXMYEyABKAMisAIKDkRlYWRMZXR0ZXJJdGVtEgoKAmlkGAEgASgJEhAKCGV2ZW50X2lkGAIgASgJEhcKD29yaWdpbmFsX3N0cmVhbRgDIAEoCRIYChBvcmlnaW5hbF9zdWJqZWN0GAQgASgJEhUKDWNvbnN1bWVyX25hbWUYBSABKAkSFwoPY29udHJhY3RfZGlnZXN0GAYgASgJEhoKEnNjaGVtYV9maW5nZXJwcmludBgHIAEoCRIWCg5mYWlsdXJlX3JlYXNvbhgIIAEoCRIVCg1kZWxpdmVyX2NvdW50GAkgASgNEg4KBnN0YXR1cxgKIAEoCRITCgtyZXBsYXllZF9ieRgLIAEoCRIVCg1jcmVhdGVkX2F0X21zGAwgASgDEhYKDnJlcGxheWVkX2F0X21zGA0gASgDIpkCChJBZG1pbkFzeW5jVGFza0l0ZW0SDwoHdGFza19pZBgBIAEoCRINCgVzY29wZRgCIAEoCRISCgpzdWJqZWN0X2lkGAMgASgJEi8KBnN0YXR1cxgEIAEoDjIfLmVjaGVsb24uY29tbW9uLkFzeW5jVGFza1N0YXR1cxIUCgxwcm9ncmVzc19wY3QYBSABKA0SGAoQcHJvZ3Jlc3NfbWVzc2FnZRgGIAEoCRISCgplcnJvcl9jb2RlGAcgASgJEhUKDWVycm9yX21lc3NhZ2UYCCABKAkSFQoNY29uZmlnX2RpZ2VzdBgJIAEoCRIVCg1jcmVhdGVkX2F0X21zGAogASgDEhUKDXVwZGF0ZWRfYXRfbXMYCyABKAMi+gEKEVJ1bnRpbWVDb25maWdJdGVtEhgKEGNvbmZpZ19uYW1lc3BhY2UYASABKAkSFQoNY29uZmlnX2RpZ2VzdBgCIAEoCRISCgphcHBseV9tb2RlGAMgASgJEhQKDHBheWxvYWRfanNvbhgEIAEoCRIRCglpc19hY3RpdmUYBSABKAgSDgoGc3RhdHVzGAYgASgJEhMKC2Rlc2NyaXB0aW9uGAcgASgJEhIKCnVwZGF0ZWRfYnkYCCABKAkSDgoGcmVhc29uGAkgASgJEhcKD2FjdGl2YXRlZF9hdF9tcxgKIAEoAxIVCg1jcmVhdGVkX2F0X21zGAsgASgDIqECCg5BbGVydEV2ZW50SXRlbRIQCghhbGVydF9pZBgBIAEoCRIRCglkZWR1cF9rZXkYAiABKAkSEAoIc2V2ZXJpdHkYAyABKAkSFgoOc291cmNlX3NlcnZpY2UYBCABKAkSEAoIY2F0ZWdvcnkYBSABKAkSDQoFdGl0bGUYBiABKAkSDwoHc3VtbWFyeRgHIAEoCRIOCgZzdGF0dXMYCCABKAkSGAoQb2NjdXJyZW5jZV9jb3VudBgJIAEoDRIYChBzdXBwcmVzc2VkX2NvdW50GAogASgNEhcKD2Fja25vd2xlZGdlZF9ieRgLIAEoCRIYChBmaXJzdF9zZWVuX2F0X21zGAwgASgDEhcKD2xhc3Rfc2Vlbl9hdF9tcxgNIAEoAyKkAQobTGlzdEV4cGVyaW1lbnRSb3VuZHNSZXF1ZXN0EicKFmV4cGVyaW1lbnRfdHlwZV9maWx0ZXIYASABKAlCB7pIBHICGEASJQoUZGF0YXNldF9zcGxpdF9maWx0ZXIYAiABKAlCB7pIBHICGCASNQoKcGFnaW5hdGlvbhgDIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0IoYBChxMaXN0RXhwZXJpbWVudFJvdW5kc1Jlc3BvbnNlEjIKBnJvdW5kcxgBIAMoCzIiLmVjaGVsb24uYWRtaW4uRXhwZXJpbWVudFJvdW5kSXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEiNgoZR2V0RXhwZXJpbWVudFJvdW5kUmVxdWVzdBIZCghyb3VuZF9pZBgBIAEoCUIHukgEcgIQASKPAQoaR2V0RXhwZXJpbWVudFJvdW5kUmVzcG9uc2USMQoFcm91bmQYASABKAsyIi5lY2hlbG9uLmFkbWluLkV4cGVyaW1lbnRSb3VuZEl0ZW0SGwoTbWV0cmljc19yZXBvcnRfanNvbhgCIAEoCRIhChlsZWFrYWdlX2F1ZGl0X3JlcG9ydF9qc29uGAMgASgJIvYBChtUcmlnZ2VyUmVzZWFyY2hSb3VuZFJlcXVlc3QSIAoPZXhwZXJpbWVudF90eXBlGAEgASgJQge6SARyAhABEj8KDWRhdGFzZXRfc3BsaXQYAiABKAlCKLpIJXIjUgV0cmFpblIKdmFsaWRhdGlvblIOc2VhbGVkX2hvbGRvdXQSNQoKdGltZV9yYW5nZRgDIAEoCzIZLmVjaGVsb24uY29tbW9uLlRpbWVSYW5nZUIGukgDyAEBEhsKCmh5cG90aGVzaXMYBCABKAlCB7pIBHICEAESIAoPaWRlbXBvdGVuY3lfa2V5GAUgASgJQge6SARyAhABImMKHFRyaWdnZXJSZXNlYXJjaFJvdW5kUmVzcG9uc2USEAoIcm91bmRfaWQYASABKAkSMQoHcmVjZWlwdBgCIAEoCzIgLmVjaGVsb24uY29tbW9uLkFzeW5jVGFza1JlY2VpcHQilQEKFExpc3RQcm9wb3NhbHNSZXF1ZXN0Eh4KDXN0YXR1c19maWx0ZXIYASABKAlCB7pIBHICGCASJgoVdGFyZ2V0X3NlcnZpY2VfZmlsdGVyGAIgASgJQge6SARyAhhAEjUKCnBhZ2luYXRpb24YAyABKAsyIS5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uUmVxdWVzdCJ7ChVMaXN0UHJvcG9zYWxzUmVzcG9uc2USLgoJcHJvcG9zYWxzGAEgAygLMhsuZWNoZWxvbi5hZG1pbi5Qcm9wb3NhbEl0ZW0SMgoKcGFnaW5hdGlvbhgCIAEoCzIeLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25NZXRhIrABChZBcHByb3ZlUHJvcG9zYWxSZXF1ZXN0EhwKC3Byb3Bvc2FsX2lkGAEgASgJQge6SARyAhABEj0KCGRlY2lzaW9uGAIgASgOMh8uZWNoZWxvbi5hZG1pbi5Qcm9wb3NhbERlY2lzaW9uQgq6SAeCAQQQASAAEhcKBnJlYXNvbhgDIAEoCUIHukgEcgIQARIgCg9leHBlY3RlZF9kaWdlc3QYBCABKAlCB7pIBHICEAEilAEKF0FwcHJvdmVQcm9wb3NhbFJlc3BvbnNlEhMKC3Byb3Bvc2FsX2lkGAEgASgJEjEKCGRlY2lzaW9uGAIgASgOMh8uZWNoZWxvbi5hZG1pbi5Qcm9wb3NhbERlY2lzaW9uEjEKB3JlY2VpcHQYAyABKAsyIC5lY2hlbG9uLmNvbW1vbi5Bc3luY1Rhc2tSZWNlaXB0Ik4KFVJlamVjdFByb3Bvc2FsUmVxdWVzdBIcCgtwcm9wb3NhbF9pZBgBIAEoCUIHukgEcgIQARIXCgZyZWFzb24YAiABKAlCB7pIBHICEAEiPQoWUmVqZWN0UHJvcG9zYWxSZXNwb25zZRITCgtwcm9wb3NhbF9pZBgBIAEoCRIOCgZzdGF0dXMYAiABKAkiTQoUUm9sbGJhY2tNb2RlbFJlcXVlc3QSHAoLcHJvcG9zYWxfaWQYASABKAlCB7pIBHICEAESFwoGcmVhc29uGAIgASgJQge6SARyAhABInoKFVJvbGxiYWNrTW9kZWxSZXNwb25zZRITCgtwcm9wb3NhbF9pZBgBIAEoCRIZChF0YXJnZXRfY29tbWl0X3NoYRgCIAEoCRIxCgdyZWNlaXB0GAMgASgLMiAuZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrUmVjZWlwdCKPAQoWTGlzdERlYWRMZXR0ZXJzUmVxdWVzdBIeCg1zdGF0dXNfZmlsdGVyGAEgASgJQge6SARyAhggEh4KDXN0cmVhbV9maWx0ZXIYAiABKAlCB7pIBHICGEASNQoKcGFnaW5hdGlvbhgDIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0InsKF0xpc3REZWFkTGV0dGVyc1Jlc3BvbnNlEiwKBWl0ZW1zGAEgAygLMh0uZWNoZWxvbi5hZG1pbi5EZWFkTGV0dGVySXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEiagoXUmVwbGF5RGVhZExldHRlclJlcXVlc3QSHwoOZGVhZF9sZXR0ZXJfaWQYASABKAlCB7pIBHICEAESIAoPaWRlbXBvdGVuY3lfa2V5GAIgASgJQge6SARyAhABEgwKBG5vdGUYAyABKAkiZQoYUmVwbGF5RGVhZExldHRlclJlc3BvbnNlEhYKDmRlYWRfbGV0dGVyX2lkGAEgASgJEjEKB3JlY2VpcHQYAiABKAsyIC5lY2hlbG9uLmNvbW1vbi5Bc3luY1Rhc2tSZWNlaXB0IjoKFkdldERhdGFDb3ZlcmFnZVJlcXVlc3QSIAoPZGF0YWJhc2VfZmlsdGVyGAEgASgJQge6SARyAhhAIpkBChdHZXREYXRhQ292ZXJhZ2VSZXNwb25zZRI1CgZ0YWJsZXMYASADKAsyJS5lY2hlbG9uLmFkbWluLlRhYmxlU3RvcmFnZVN0YXR1c0l0ZW0SLwoFZGlza3MYAiADKAsyIC5lY2hlbG9uLmFkbWluLkRpc2tXYXRlcm1hcmtJdGVtEhYKDm9ic2VydmVkX2F0X21zGAMgASgDIngKFEdldFN5bmNTdGF0dXNSZXF1ZXN0EiEKEHRhc2tfdHlwZV9maWx0ZXIYASABKAlCB7pIBHICGEASPQoObmV0d29ya19maWx0ZXIYAiABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIIukgFggECEAEiZQoVR2V0U3luY1N0YXR1c1Jlc3BvbnNlEjQKCndhdGVybWFya3MYASADKAsyIC5lY2hlbG9uLmFkbWluLlN5bmNXYXRlcm1hcmtJdGVtEhYKDm9ic2VydmVkX2F0X21zGAIgASgDItQBChVMaXN0QXN5bmNUYXNrc1JlcXVlc3QSHQoMc2NvcGVfZmlsdGVyGAEgASgJQge6SARyAhhAEkAKDXN0YXR1c19maWx0ZXIYAiABKA4yHy5lY2hlbG9uLmNvbW1vbi5Bc3luY1Rhc2tTdGF0dXNCCLpIBYIBAhABEiMKEXN1YmplY3RfaWRfZmlsdGVyGAMgASgJQgi6SAVyAxiAARI1CgpwYWdpbmF0aW9uGAQgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QifgoWTGlzdEFzeW5jVGFza3NSZXNwb25zZRIwCgV0YXNrcxgBIAMoCzIhLmVjaGVsb24uYWRtaW4uQWRtaW5Bc3luY1Rhc2tJdGVtEjIKCnBhZ2luYXRpb24YAiABKAsyHi5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uTWV0YSJLChZDYW5jZWxBc3luY1Rhc2tSZXF1ZXN0EhgKB3Rhc2tfaWQYASABKAlCB7pIBHICEAESFwoGcmVhc29uGAIgASgJQge6SARyAhABIlsKF0NhbmNlbEFzeW5jVGFza1Jlc3BvbnNlEg8KB3Rhc2tfaWQYASABKAkSLwoGc3RhdHVzGAIgASgOMh8uZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrU3RhdHVzIpIBChlMaXN0UnVudGltZUNvbmZpZ3NSZXF1ZXN0EikKF2NvbmZpZ19uYW1lc3BhY2VfZmlsdGVyGAEgASgJQgi6SAVyAxiAARITCgthY3RpdmVfb25seRgCIAEoCBI1CgpwYWdpbmF0aW9uGAMgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QigwEKGkxpc3RSdW50aW1lQ29uZmlnc1Jlc3BvbnNlEjEKB2NvbmZpZ3MYASADKAsyIC5lY2hlbG9uLmFkbWluLlJ1bnRpbWVDb25maWdJdGVtEjIKCnBhZ2luYXRpb24YAiABKAsyHi5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uTWV0YSLTAQoaVXBkYXRlUnVudGltZUNvbmZpZ1JlcXVlc3QSIQoQY29uZmlnX25hbWVzcGFjZRgBIAEoCUIHukgEcgIQARIeChZleHBlY3RlZF9jb25maWdfZGlnZXN0GAIgASgJEjoKCmFwcGx5X21vZGUYAyABKAlCJrpII3IhUhFjb25maWdfaG90X3JlbG9hZFIMY29kZV9yZWxlYXNlEh0KDHBheWxvYWRfanNvbhgEIAEoCUIHukgEcgIQAhIXCgZyZWFzb24YBSABKAlCB7pIBHICEAEimAEKG1VwZGF0ZVJ1bnRpbWVDb25maWdSZXNwb25zZRIYChBjb25maWdfbmFtZXNwYWNlGAEgASgJEhUKDWNvbmZpZ19kaWdlc3QYAiABKAkSFQoNdXBkYXRlZF9hdF9tcxgDIAEoAxIxCgdyZWNlaXB0GAQgASgLMiAuZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrUmVjZWlwdCKRAQoWTGlzdEFsZXJ0RXZlbnRzUmVxdWVzdBIgCg9zZXZlcml0eV9maWx0ZXIYASABKAlCB7pIBHICGAgSHgoNc3RhdHVzX2ZpbHRlchgCIAEoCUIHukgEcgIYIBI1CgpwYWdpbmF0aW9uGAMgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QifAoXTGlzdEFsZXJ0RXZlbnRzUmVzcG9uc2USLQoGYWxlcnRzGAEgAygLMh0uZWNoZWxvbi5hZG1pbi5BbGVydEV2ZW50SXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEiSQoUQWNrQWxlcnRFdmVudFJlcXVlc3QSGQoIYWxlcnRfaWQYASABKAlCB7pIBHICEAESFgoEbm90ZRgCIAEoCUIIukgFcgMYgAIiVQoVQWNrQWxlcnRFdmVudFJlc3BvbnNlEhAKCGFsZXJ0X2lkGAEgASgJEg4KBnN0YXR1cxgCIAEoCRIaChJhY2tub3dsZWRnZWRfYXRfbXMYAyABKAMitQEKF0ZvcmNlUm90YXRlQWdlbnRSZXF1ZXN0EhsKCmFjY291bnRfaWQYASABKAlCB7pIBHICEAESQgoRZXhlY3V0aW9uX25ldHdvcmsYAiABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIKukgHggEEEAEgABIXCgZyZWFzb24YAyABKAlCB7pIBHICEAESIAoPaWRlbXBvdGVuY3lfa2V5GAQgASgJQge6SARyAhABInYKGEZvcmNlUm90YXRlQWdlbnRSZXNwb25zZRISCgphY2NvdW50X2lkGAEgASgJEhMKC3JlbmV3X3N0YXRlGAIgASgJEjEKB3JlY2VpcHQYAyABKAsyIC5lY2hlbG9uLmNvbW1vbi5Bc3luY1Rhc2tSZWNlaXB0Ii8KFkdldFN5c3RlbVN0YXR1c1JlcXVlc3QSFQoNc2VydmljZV9uYW1lcxgBIAMoCSKWAQoXR2V0U3lzdGVtU3RhdHVzUmVzcG9uc2USMgoIc2VydmljZXMYASADKAsyIC5lY2hlbG9uLmFkbWluLlNlcnZpY2VTdGF0dXNJdGVtEi8KBWRpc2tzGAIgAygLMiAuZWNoZWxvbi5hZG1pbi5EaXNrV2F0ZXJtYXJrSXRlbRIWCg5vYnNlcnZlZF9hdF9tcxgDIAEoAyJGChNXYXRjaEpvYkxvZ3NSZXF1ZXN0EhgKB3Rhc2tfaWQYASABKAlCB7pIBHICEAESFQoNbGFzdF9ldmVudF9pZBgCIAEoCSJIChRXYXRjaEpvYkxvZ3NSZXNwb25zZRIwCghlbnZlbG9wZRgBIAEoCzIeLmVjaGVsb24uc3RyZWFtLlN0cmVhbUVudmVsb3BlKnIKEFByb3Bvc2FsRGVjaXNpb24SIQodUFJPUE9TQUxfREVDSVNJT05fVU5TUEVDSUZJRUQQABIdChlQUk9QT1NBTF9ERUNJU0lPTl9BUFBST1ZFEAESHAoYUFJPUE9TQUxfREVDSVNJT05fUkVKRUNUEAIqzgEKE1NlcnZpY2VIZWFsdGhTdGF0dXMSJQohU0VSVklDRV9IRUFMVEhfU1RBVFVTX1VOU1BFQ0lGSUVEEAASIQodU0VSVklDRV9IRUFMVEhfU1RBVFVTX0hFQUxUSFkQARIiCh5TRVJWSUNFX0hFQUxUSF9TVEFUVVNfREVHUkFERUQQAhIiCh5TRVJWSUNFX0hFQUxUSF9TVEFUVVNfRFJBSU5JTkcQAxIlCiFTRVJWSUNFX0hFQUxUSF9TVEFUVVNfVU5BVkFJTEFCTEUQBDLWDwoPT3BzQWRtaW5TZXJ2aWNlEm8KFExpc3RFeHBlcmltZW50Um91bmRzEiouZWNoZWxvbi5hZG1pbi5MaXN0RXhwZXJpbWVudFJvdW5kc1JlcXVlc3QaKy5lY2hlbG9uLmFkbWluLkxpc3RFeHBlcmltZW50Um91bmRzUmVzcG9uc2USaQoSR2V0RXhwZXJpbWVudFJvdW5kEiguZWNoZWxvbi5hZG1pbi5HZXRFeHBlcmltZW50Um91bmRSZXF1ZXN0GikuZWNoZWxvbi5hZG1pbi5HZXRFeHBlcmltZW50Um91bmRSZXNwb25zZRJvChRUcmlnZ2VyUmVzZWFyY2hSb3VuZBIqLmVjaGVsb24uYWRtaW4uVHJpZ2dlclJlc2VhcmNoUm91bmRSZXF1ZXN0GisuZWNoZWxvbi5hZG1pbi5UcmlnZ2VyUmVzZWFyY2hSb3VuZFJlc3BvbnNlEloKDUxpc3RQcm9wb3NhbHMSIy5lY2hlbG9uLmFkbWluLkxpc3RQcm9wb3NhbHNSZXF1ZXN0GiQuZWNoZWxvbi5hZG1pbi5MaXN0UHJvcG9zYWxzUmVzcG9uc2USYAoPQXBwcm92ZVByb3Bvc2FsEiUuZWNoZWxvbi5hZG1pbi5BcHByb3ZlUHJvcG9zYWxSZXF1ZXN0GiYuZWNoZWxvbi5hZG1pbi5BcHByb3ZlUHJvcG9zYWxSZXNwb25zZRJdCg5SZWplY3RQcm9wb3NhbBIkLmVjaGVsb24uYWRtaW4uUmVqZWN0UHJvcG9zYWxSZXF1ZXN0GiUuZWNoZWxvbi5hZG1pbi5SZWplY3RQcm9wb3NhbFJlc3BvbnNlEloKDVJvbGxiYWNrTW9kZWwSIy5lY2hlbG9uLmFkbWluLlJvbGxiYWNrTW9kZWxSZXF1ZXN0GiQuZWNoZWxvbi5hZG1pbi5Sb2xsYmFja01vZGVsUmVzcG9uc2USYAoPTGlzdERlYWRMZXR0ZXJzEiUuZWNoZWxvbi5hZG1pbi5MaXN0RGVhZExldHRlcnNSZXF1ZXN0GiYuZWNoZWxvbi5hZG1pbi5MaXN0RGVhZExldHRlcnNSZXNwb25zZRJjChBSZXBsYXlEZWFkTGV0dGVyEiYuZWNoZWxvbi5hZG1pbi5SZXBsYXlEZWFkTGV0dGVyUmVxdWVzdBonLmVjaGVsb24uYWRtaW4uUmVwbGF5RGVhZExldHRlclJlc3BvbnNlEmAKD0dldERhdGFDb3ZlcmFnZRIlLmVjaGVsb24uYWRtaW4uR2V0RGF0YUNvdmVyYWdlUmVxdWVzdBomLmVjaGVsb24uYWRtaW4uR2V0RGF0YUNvdmVyYWdlUmVzcG9uc2USWgoNR2V0U3luY1N0YXR1cxIjLmVjaGVsb24uYWRtaW4uR2V0U3luY1N0YXR1c1JlcXVlc3QaJC5lY2hlbG9uLmFkbWluLkdldFN5bmNTdGF0dXNSZXNwb25zZRJdCg5MaXN0QXN5bmNUYXNrcxIkLmVjaGVsb24uYWRtaW4uTGlzdEFzeW5jVGFza3NSZXF1ZXN0GiUuZWNoZWxvbi5hZG1pbi5MaXN0QXN5bmNUYXNrc1Jlc3BvbnNlEmAKD0NhbmNlbEFzeW5jVGFzaxIlLmVjaGVsb24uYWRtaW4uQ2FuY2VsQXN5bmNUYXNrUmVxdWVzdBomLmVjaGVsb24uYWRtaW4uQ2FuY2VsQXN5bmNUYXNrUmVzcG9uc2USaQoSTGlzdFJ1bnRpbWVDb25maWdzEiguZWNoZWxvbi5hZG1pbi5MaXN0UnVudGltZUNvbmZpZ3NSZXF1ZXN0GikuZWNoZWxvbi5hZG1pbi5MaXN0UnVudGltZUNvbmZpZ3NSZXNwb25zZRJsChNVcGRhdGVSdW50aW1lQ29uZmlnEikuZWNoZWxvbi5hZG1pbi5VcGRhdGVSdW50aW1lQ29uZmlnUmVxdWVzdBoqLmVjaGVsb24uYWRtaW4uVXBkYXRlUnVudGltZUNvbmZpZ1Jlc3BvbnNlEmAKD0xpc3RBbGVydEV2ZW50cxIlLmVjaGVsb24uYWRtaW4uTGlzdEFsZXJ0RXZlbnRzUmVxdWVzdBomLmVjaGVsb24uYWRtaW4uTGlzdEFsZXJ0RXZlbnRzUmVzcG9uc2USWgoNQWNrQWxlcnRFdmVudBIjLmVjaGVsb24uYWRtaW4uQWNrQWxlcnRFdmVudFJlcXVlc3QaJC5lY2hlbG9uLmFkbWluLkFja0FsZXJ0RXZlbnRSZXNwb25zZRJjChBGb3JjZVJvdGF0ZUFnZW50EiYuZWNoZWxvbi5hZG1pbi5Gb3JjZVJvdGF0ZUFnZW50UmVxdWVzdBonLmVjaGVsb24uYWRtaW4uRm9yY2VSb3RhdGVBZ2VudFJlc3BvbnNlEmAKD0dldFN5c3RlbVN0YXR1cxIlLmVjaGVsb24uYWRtaW4uR2V0U3lzdGVtU3RhdHVzUmVxdWVzdBomLmVjaGVsb24uYWRtaW4uR2V0U3lzdGVtU3RhdHVzUmVzcG9uc2USWQoMV2F0Y2hKb2JMb2dzEiIuZWNoZWxvbi5hZG1pbi5XYXRjaEpvYkxvZ3NSZXF1ZXN0GiMuZWNoZWxvbi5hZG1pbi5XYXRjaEpvYkxvZ3NSZXNwb25zZTABQo8BChFjb20uZWNoZWxvbi5hZG1pbkIIT3BzUHJvdG9QAVobZWNoZWxvbmZpL2dlbi9lY2hlbG9uL2FkbWluogIDRUFYqgINRWNoZWxvbi5BZG1pbsoCDUVjaGVsb25cQWRtaW7iAhlFY2hlbG9uXEFkbWluXEdQQk1ldGFkYXRh6gIORWNoZWxvbjo6QWRtaW5iBnByb3RvMw", [file_buf_validate_validate, file_echelon_common_types, file_echelon_stream_envelope]);
 
 /**
  * 单个服务实例运行状态条目。
@@ -59,6 +62,894 @@ export const ServiceStatusItemSchema: GenMessage<ServiceStatusItem> = /*@__PURE_
   messageDesc(file_echelon_admin_ops, 0);
 
 /**
+ * ClickHouse 表存储状态元数据（基于 system.parts，零 FINAL）。
+ *
+ * @generated from message echelon.admin.TableStorageStatusItem
+ */
+export type TableStorageStatusItem = Message<"echelon.admin.TableStorageStatusItem"> & {
+  /**
+   * @generated from field: string database = 1;
+   */
+  database: string;
+
+  /**
+   * @generated from field: string table_name = 2;
+   */
+  tableName: string;
+
+  /**
+   * 近似行数（未合并 part 前基于 system.parts 元数据统计）。
+   *
+   * @generated from field: uint64 approx_rows = 3;
+   */
+  approxRows: bigint;
+
+  /**
+   * @generated from field: uint64 bytes_on_disk = 4;
+   */
+  bytesOnDisk: bigint;
+
+  /**
+   * @generated from field: uint64 bytes_uncompressed = 5;
+   */
+  bytesUncompressed: bigint;
+
+  /**
+   * @generated from field: string compress_ratio = 6;
+   */
+  compressRatio: string;
+
+  /**
+   * @generated from field: uint64 active_parts = 7;
+   */
+  activeParts: bigint;
+
+  /**
+   * @generated from field: int64 min_partition_time_ms = 8;
+   */
+  minPartitionTimeMs: bigint;
+
+  /**
+   * @generated from field: int64 max_partition_time_ms = 9;
+   */
+  maxPartitionTimeMs: bigint;
+
+  /**
+   * @generated from field: int64 last_modified_at_ms = 10;
+   */
+  lastModifiedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.TableStorageStatusItem.
+ * Use `create(TableStorageStatusItemSchema)` to create a new message.
+ */
+export const TableStorageStatusItemSchema: GenMessage<TableStorageStatusItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 1);
+
+/**
+ * 双口径磁盘水位信息。
+ *
+ * @generated from message echelon.admin.DiskWatermarkItem
+ */
+export type DiskWatermarkItem = Message<"echelon.admin.DiskWatermarkItem"> & {
+  /**
+   * @generated from field: string disk_name = 1;
+   */
+  diskName: string;
+
+  /**
+   * @generated from field: string mount_path = 2;
+   */
+  mountPath: string;
+
+  /**
+   * @generated from field: uint64 total_bytes = 3;
+   */
+  totalBytes: bigint;
+
+  /**
+   * @generated from field: uint64 free_bytes = 4;
+   */
+  freeBytes: bigint;
+
+  /**
+   * ClickHouse 视角可用占比（十进制百分比字符串）。
+   *
+   * @generated from field: string ch_free_pct = 5;
+   */
+  chFreePct: string;
+
+  /**
+   * 宿主机 statfs 视角可用占比（十进制百分比字符串）。
+   *
+   * @generated from field: string host_free_pct = 6;
+   */
+  hostFreePct: string;
+
+  /**
+   * 取两者最小值的有效水位百分比。
+   *
+   * @generated from field: string effective_free_pct = 7;
+   */
+  effectiveFreePct: string;
+
+  /**
+   * @generated from field: string alert_level = 8;
+   */
+  alertLevel: string;
+};
+
+/**
+ * Describes the message echelon.admin.DiskWatermarkItem.
+ * Use `create(DiskWatermarkItemSchema)` to create a new message.
+ */
+export const DiskWatermarkItemSchema: GenMessage<DiskWatermarkItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 2);
+
+/**
+ * 采集器同步水位条目（来源于 PG collector.sync_watermarks）。
+ *
+ * @generated from message echelon.admin.SyncWatermarkItem
+ */
+export type SyncWatermarkItem = Message<"echelon.admin.SyncWatermarkItem"> & {
+  /**
+   * @generated from field: string task_type = 1;
+   */
+  taskType: string;
+
+  /**
+   * @generated from field: string shard_id = 2;
+   */
+  shardId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode network = 3;
+   */
+  network: NetworkMode;
+
+  /**
+   * @generated from field: int64 watermark_time_ms = 4;
+   */
+  watermarkTimeMs: bigint;
+
+  /**
+   * @generated from field: string owner_instance_id = 5;
+   */
+  ownerInstanceId: string;
+
+  /**
+   * @generated from field: int64 lease_expires_at_ms = 6;
+   */
+  leaseExpiresAtMs: bigint;
+
+  /**
+   * @generated from field: int64 updated_at_ms = 7;
+   */
+  updatedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.SyncWatermarkItem.
+ * Use `create(SyncWatermarkItemSchema)` to create a new message.
+ */
+export const SyncWatermarkItemSchema: GenMessage<SyncWatermarkItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 3);
+
+/**
+ * 研究实验轮次摘要。
+ *
+ * @generated from message echelon.admin.ExperimentRoundItem
+ */
+export type ExperimentRoundItem = Message<"echelon.admin.ExperimentRoundItem"> & {
+  /**
+   * @generated from field: string round_id = 1;
+   */
+  roundId: string;
+
+  /**
+   * @generated from field: string round_code = 2;
+   */
+  roundCode: string;
+
+  /**
+   * @generated from field: string experiment_type = 3;
+   */
+  experimentType: string;
+
+  /**
+   * @generated from field: string dataset_split = 4;
+   */
+  datasetSplit: string;
+
+  /**
+   * @generated from field: bool holdout_consumed = 5;
+   */
+  holdoutConsumed: boolean;
+
+  /**
+   * @generated from field: echelon.common.TimeRange time_range = 6;
+   */
+  timeRange?: TimeRange;
+
+  /**
+   * @generated from field: string koi_ruleset_hash = 7;
+   */
+  koiRulesetHash: string;
+
+  /**
+   * @generated from field: string status = 8;
+   */
+  status: string;
+
+  /**
+   * @generated from field: bool leakage_audit_passed = 9;
+   */
+  leakageAuditPassed: boolean;
+
+  /**
+   * @generated from field: bool overfit_check_passed = 10;
+   */
+  overfitCheckPassed: boolean;
+
+  /**
+   * @generated from field: string hypothesis = 11;
+   */
+  hypothesis: string;
+
+  /**
+   * @generated from field: string conclusion = 12;
+   */
+  conclusion: string;
+
+  /**
+   * @generated from field: string wiki_page_path = 13;
+   */
+  wikiPagePath: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 14;
+   */
+  createdAtMs: bigint;
+
+  /**
+   * @generated from field: int64 completed_at_ms = 15;
+   */
+  completedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.ExperimentRoundItem.
+ * Use `create(ExperimentRoundItemSchema)` to create a new message.
+ */
+export const ExperimentRoundItemSchema: GenMessage<ExperimentRoundItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 4);
+
+/**
+ * 变更提案视图。
+ *
+ * @generated from message echelon.admin.ProposalItem
+ */
+export type ProposalItem = Message<"echelon.admin.ProposalItem"> & {
+  /**
+   * @generated from field: string proposal_id = 1;
+   */
+  proposalId: string;
+
+  /**
+   * @generated from field: string round_id = 2;
+   */
+  roundId: string;
+
+  /**
+   * @generated from field: string target_service = 3;
+   */
+  targetService: string;
+
+  /**
+   * @generated from field: string proposal_type = 4;
+   */
+  proposalType: string;
+
+  /**
+   * @generated from field: string title = 5;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string status = 6;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string target_artifact_digest = 7;
+   */
+  targetArtifactDigest: string;
+
+  /**
+   * @generated from field: string baseline_artifact_digest = 8;
+   */
+  baselineArtifactDigest: string;
+
+  /**
+   * @generated from field: string git_branch = 9;
+   */
+  gitBranch: string;
+
+  /**
+   * @generated from field: string pr_url = 10;
+   */
+  prUrl: string;
+
+  /**
+   * @generated from field: string git_commit_sha = 11;
+   */
+  gitCommitSha: string;
+
+  /**
+   * @generated from field: string prev_commit_sha = 12;
+   */
+  prevCommitSha: string;
+
+  /**
+   * @generated from field: string deployed_image_tag = 13;
+   */
+  deployedImageTag: string;
+
+  /**
+   * @generated from field: string diff_summary_json = 14;
+   */
+  diffSummaryJson: string;
+
+  /**
+   * @generated from field: string metrics_comparison_json = 15;
+   */
+  metricsComparisonJson: string;
+
+  /**
+   * @generated from field: string reviewed_by = 16;
+   */
+  reviewedBy: string;
+
+  /**
+   * @generated from field: string review_comment = 17;
+   */
+  reviewComment: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 18;
+   */
+  createdAtMs: bigint;
+
+  /**
+   * @generated from field: int64 updated_at_ms = 19;
+   */
+  updatedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.ProposalItem.
+ * Use `create(ProposalItemSchema)` to create a new message.
+ */
+export const ProposalItemSchema: GenMessage<ProposalItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 5);
+
+/**
+ * 死信事件视图。
+ *
+ * @generated from message echelon.admin.DeadLetterItem
+ */
+export type DeadLetterItem = Message<"echelon.admin.DeadLetterItem"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string event_id = 2;
+   */
+  eventId: string;
+
+  /**
+   * @generated from field: string original_stream = 3;
+   */
+  originalStream: string;
+
+  /**
+   * @generated from field: string original_subject = 4;
+   */
+  originalSubject: string;
+
+  /**
+   * @generated from field: string consumer_name = 5;
+   */
+  consumerName: string;
+
+  /**
+   * @generated from field: string contract_digest = 6;
+   */
+  contractDigest: string;
+
+  /**
+   * @generated from field: string schema_fingerprint = 7;
+   */
+  schemaFingerprint: string;
+
+  /**
+   * @generated from field: string failure_reason = 8;
+   */
+  failureReason: string;
+
+  /**
+   * @generated from field: uint32 deliver_count = 9;
+   */
+  deliverCount: number;
+
+  /**
+   * @generated from field: string status = 10;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string replayed_by = 11;
+   */
+  replayedBy: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 12;
+   */
+  createdAtMs: bigint;
+
+  /**
+   * @generated from field: int64 replayed_at_ms = 13;
+   */
+  replayedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.DeadLetterItem.
+ * Use `create(DeadLetterItemSchema)` to create a new message.
+ */
+export const DeadLetterItemSchema: GenMessage<DeadLetterItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 6);
+
+/**
+ * 运维异步任务视图。
+ *
+ * @generated from message echelon.admin.AdminAsyncTaskItem
+ */
+export type AdminAsyncTaskItem = Message<"echelon.admin.AdminAsyncTaskItem"> & {
+  /**
+   * @generated from field: string task_id = 1;
+   */
+  taskId: string;
+
+  /**
+   * @generated from field: string scope = 2;
+   */
+  scope: string;
+
+  /**
+   * @generated from field: string subject_id = 3;
+   */
+  subjectId: string;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskStatus status = 4;
+   */
+  status: AsyncTaskStatus;
+
+  /**
+   * @generated from field: uint32 progress_pct = 5;
+   */
+  progressPct: number;
+
+  /**
+   * @generated from field: string progress_message = 6;
+   */
+  progressMessage: string;
+
+  /**
+   * @generated from field: string error_code = 7;
+   */
+  errorCode: string;
+
+  /**
+   * @generated from field: string error_message = 8;
+   */
+  errorMessage: string;
+
+  /**
+   * @generated from field: string config_digest = 9;
+   */
+  configDigest: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 10;
+   */
+  createdAtMs: bigint;
+
+  /**
+   * @generated from field: int64 updated_at_ms = 11;
+   */
+  updatedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.AdminAsyncTaskItem.
+ * Use `create(AdminAsyncTaskItemSchema)` to create a new message.
+ */
+export const AdminAsyncTaskItemSchema: GenMessage<AdminAsyncTaskItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 7);
+
+/**
+ * 动态运行时配置条目。
+ *
+ * @generated from message echelon.admin.RuntimeConfigItem
+ */
+export type RuntimeConfigItem = Message<"echelon.admin.RuntimeConfigItem"> & {
+  /**
+   * @generated from field: string config_namespace = 1;
+   */
+  configNamespace: string;
+
+  /**
+   * @generated from field: string config_digest = 2;
+   */
+  configDigest: string;
+
+  /**
+   * config_hot_reload 或 code_release。
+   *
+   * @generated from field: string apply_mode = 3;
+   */
+  applyMode: string;
+
+  /**
+   * @generated from field: string payload_json = 4;
+   */
+  payloadJson: string;
+
+  /**
+   * @generated from field: bool is_active = 5;
+   */
+  isActive: boolean;
+
+  /**
+   * @generated from field: string status = 6;
+   */
+  status: string;
+
+  /**
+   * @generated from field: string description = 7;
+   */
+  description: string;
+
+  /**
+   * @generated from field: string updated_by = 8;
+   */
+  updatedBy: string;
+
+  /**
+   * @generated from field: string reason = 9;
+   */
+  reason: string;
+
+  /**
+   * @generated from field: int64 activated_at_ms = 10;
+   */
+  activatedAtMs: bigint;
+
+  /**
+   * @generated from field: int64 created_at_ms = 11;
+   */
+  createdAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.RuntimeConfigItem.
+ * Use `create(RuntimeConfigItemSchema)` to create a new message.
+ */
+export const RuntimeConfigItemSchema: GenMessage<RuntimeConfigItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 8);
+
+/**
+ * 运维告警事件条目。
+ *
+ * @generated from message echelon.admin.AlertEventItem
+ */
+export type AlertEventItem = Message<"echelon.admin.AlertEventItem"> & {
+  /**
+   * @generated from field: string alert_id = 1;
+   */
+  alertId: string;
+
+  /**
+   * @generated from field: string dedup_key = 2;
+   */
+  dedupKey: string;
+
+  /**
+   * @generated from field: string severity = 3;
+   */
+  severity: string;
+
+  /**
+   * @generated from field: string source_service = 4;
+   */
+  sourceService: string;
+
+  /**
+   * @generated from field: string category = 5;
+   */
+  category: string;
+
+  /**
+   * @generated from field: string title = 6;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string summary = 7;
+   */
+  summary: string;
+
+  /**
+   * @generated from field: string status = 8;
+   */
+  status: string;
+
+  /**
+   * @generated from field: uint32 occurrence_count = 9;
+   */
+  occurrenceCount: number;
+
+  /**
+   * @generated from field: uint32 suppressed_count = 10;
+   */
+  suppressedCount: number;
+
+  /**
+   * @generated from field: string acknowledged_by = 11;
+   */
+  acknowledgedBy: string;
+
+  /**
+   * @generated from field: int64 first_seen_at_ms = 12;
+   */
+  firstSeenAtMs: bigint;
+
+  /**
+   * @generated from field: int64 last_seen_at_ms = 13;
+   */
+  lastSeenAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.AlertEventItem.
+ * Use `create(AlertEventItemSchema)` to create a new message.
+ */
+export const AlertEventItemSchema: GenMessage<AlertEventItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 9);
+
+/**
+ * 查询研究实验列表请求。
+ *
+ * @generated from message echelon.admin.ListExperimentRoundsRequest
+ */
+export type ListExperimentRoundsRequest = Message<"echelon.admin.ListExperimentRoundsRequest"> & {
+  /**
+   * @generated from field: string experiment_type_filter = 1;
+   */
+  experimentTypeFilter: string;
+
+  /**
+   * @generated from field: string dataset_split_filter = 2;
+   */
+  datasetSplitFilter: string;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 3;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListExperimentRoundsRequest.
+ * Use `create(ListExperimentRoundsRequestSchema)` to create a new message.
+ */
+export const ListExperimentRoundsRequestSchema: GenMessage<ListExperimentRoundsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 10);
+
+/**
+ * 查询研究实验列表响应。
+ *
+ * @generated from message echelon.admin.ListExperimentRoundsResponse
+ */
+export type ListExperimentRoundsResponse = Message<"echelon.admin.ListExperimentRoundsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.ExperimentRoundItem rounds = 1;
+   */
+  rounds: ExperimentRoundItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListExperimentRoundsResponse.
+ * Use `create(ListExperimentRoundsResponseSchema)` to create a new message.
+ */
+export const ListExperimentRoundsResponseSchema: GenMessage<ListExperimentRoundsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 11);
+
+/**
+ * 查询单个研究实验详情请求。
+ *
+ * @generated from message echelon.admin.GetExperimentRoundRequest
+ */
+export type GetExperimentRoundRequest = Message<"echelon.admin.GetExperimentRoundRequest"> & {
+  /**
+   * @generated from field: string round_id = 1;
+   */
+  roundId: string;
+};
+
+/**
+ * Describes the message echelon.admin.GetExperimentRoundRequest.
+ * Use `create(GetExperimentRoundRequestSchema)` to create a new message.
+ */
+export const GetExperimentRoundRequestSchema: GenMessage<GetExperimentRoundRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 12);
+
+/**
+ * 查询单个研究实验详情响应。
+ *
+ * @generated from message echelon.admin.GetExperimentRoundResponse
+ */
+export type GetExperimentRoundResponse = Message<"echelon.admin.GetExperimentRoundResponse"> & {
+  /**
+   * @generated from field: echelon.admin.ExperimentRoundItem round = 1;
+   */
+  round?: ExperimentRoundItem;
+
+  /**
+   * @generated from field: string metrics_report_json = 2;
+   */
+  metricsReportJson: string;
+
+  /**
+   * @generated from field: string leakage_audit_report_json = 3;
+   */
+  leakageAuditReportJson: string;
+};
+
+/**
+ * Describes the message echelon.admin.GetExperimentRoundResponse.
+ * Use `create(GetExperimentRoundResponseSchema)` to create a new message.
+ */
+export const GetExperimentRoundResponseSchema: GenMessage<GetExperimentRoundResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 13);
+
+/**
+ * 手动触发研究轮次请求。
+ *
+ * @generated from message echelon.admin.TriggerResearchRoundRequest
+ */
+export type TriggerResearchRoundRequest = Message<"echelon.admin.TriggerResearchRoundRequest"> & {
+  /**
+   * @generated from field: string experiment_type = 1;
+   */
+  experimentType: string;
+
+  /**
+   * @generated from field: string dataset_split = 2;
+   */
+  datasetSplit: string;
+
+  /**
+   * @generated from field: echelon.common.TimeRange time_range = 3;
+   */
+  timeRange?: TimeRange;
+
+  /**
+   * @generated from field: string hypothesis = 4;
+   */
+  hypothesis: string;
+
+  /**
+   * @generated from field: string idempotency_key = 5;
+   */
+  idempotencyKey: string;
+};
+
+/**
+ * Describes the message echelon.admin.TriggerResearchRoundRequest.
+ * Use `create(TriggerResearchRoundRequestSchema)` to create a new message.
+ */
+export const TriggerResearchRoundRequestSchema: GenMessage<TriggerResearchRoundRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 14);
+
+/**
+ * 手动触发研究轮次响应。
+ *
+ * @generated from message echelon.admin.TriggerResearchRoundResponse
+ */
+export type TriggerResearchRoundResponse = Message<"echelon.admin.TriggerResearchRoundResponse"> & {
+  /**
+   * @generated from field: string round_id = 1;
+   */
+  roundId: string;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskReceipt receipt = 2;
+   */
+  receipt?: AsyncTaskReceipt;
+};
+
+/**
+ * Describes the message echelon.admin.TriggerResearchRoundResponse.
+ * Use `create(TriggerResearchRoundResponseSchema)` to create a new message.
+ */
+export const TriggerResearchRoundResponseSchema: GenMessage<TriggerResearchRoundResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 15);
+
+/**
+ * 查询提案列表请求。
+ *
+ * @generated from message echelon.admin.ListProposalsRequest
+ */
+export type ListProposalsRequest = Message<"echelon.admin.ListProposalsRequest"> & {
+  /**
+   * @generated from field: string status_filter = 1;
+   */
+  statusFilter: string;
+
+  /**
+   * @generated from field: string target_service_filter = 2;
+   */
+  targetServiceFilter: string;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 3;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListProposalsRequest.
+ * Use `create(ListProposalsRequestSchema)` to create a new message.
+ */
+export const ListProposalsRequestSchema: GenMessage<ListProposalsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 16);
+
+/**
+ * 查询提案列表响应。
+ *
+ * @generated from message echelon.admin.ListProposalsResponse
+ */
+export type ListProposalsResponse = Message<"echelon.admin.ListProposalsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.ProposalItem proposals = 1;
+   */
+  proposals: ProposalItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListProposalsResponse.
+ * Use `create(ListProposalsResponseSchema)` to create a new message.
+ */
+export const ListProposalsResponseSchema: GenMessage<ListProposalsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 17);
+
+/**
  * 审批研究或变更提案请求。
  *
  * @generated from message echelon.admin.ApproveProposalRequest
@@ -92,7 +983,7 @@ export type ApproveProposalRequest = Message<"echelon.admin.ApproveProposalReque
  * Use `create(ApproveProposalRequestSchema)` to create a new message.
  */
 export const ApproveProposalRequestSchema: GenMessage<ApproveProposalRequest> = /*@__PURE__*/
-  messageDesc(file_echelon_admin_ops, 1);
+  messageDesc(file_echelon_admin_ops, 18);
 
 /**
  * 审批研究或变更提案响应。
@@ -121,7 +1012,469 @@ export type ApproveProposalResponse = Message<"echelon.admin.ApproveProposalResp
  * Use `create(ApproveProposalResponseSchema)` to create a new message.
  */
 export const ApproveProposalResponseSchema: GenMessage<ApproveProposalResponse> = /*@__PURE__*/
-  messageDesc(file_echelon_admin_ops, 2);
+  messageDesc(file_echelon_admin_ops, 19);
+
+/**
+ * 驳回提案请求。
+ *
+ * @generated from message echelon.admin.RejectProposalRequest
+ */
+export type RejectProposalRequest = Message<"echelon.admin.RejectProposalRequest"> & {
+  /**
+   * @generated from field: string proposal_id = 1;
+   */
+  proposalId: string;
+
+  /**
+   * @generated from field: string reason = 2;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message echelon.admin.RejectProposalRequest.
+ * Use `create(RejectProposalRequestSchema)` to create a new message.
+ */
+export const RejectProposalRequestSchema: GenMessage<RejectProposalRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 20);
+
+/**
+ * 驳回提案响应。
+ *
+ * @generated from message echelon.admin.RejectProposalResponse
+ */
+export type RejectProposalResponse = Message<"echelon.admin.RejectProposalResponse"> & {
+  /**
+   * @generated from field: string proposal_id = 1;
+   */
+  proposalId: string;
+
+  /**
+   * @generated from field: string status = 2;
+   */
+  status: string;
+};
+
+/**
+ * Describes the message echelon.admin.RejectProposalResponse.
+ * Use `create(RejectProposalResponseSchema)` to create a new message.
+ */
+export const RejectProposalResponseSchema: GenMessage<RejectProposalResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 21);
+
+/**
+ * 回滚已发布模型或规则集请求。
+ *
+ * @generated from message echelon.admin.RollbackModelRequest
+ */
+export type RollbackModelRequest = Message<"echelon.admin.RollbackModelRequest"> & {
+  /**
+   * @generated from field: string proposal_id = 1;
+   */
+  proposalId: string;
+
+  /**
+   * @generated from field: string reason = 2;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message echelon.admin.RollbackModelRequest.
+ * Use `create(RollbackModelRequestSchema)` to create a new message.
+ */
+export const RollbackModelRequestSchema: GenMessage<RollbackModelRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 22);
+
+/**
+ * 回滚已发布模型或规则集响应。
+ *
+ * @generated from message echelon.admin.RollbackModelResponse
+ */
+export type RollbackModelResponse = Message<"echelon.admin.RollbackModelResponse"> & {
+  /**
+   * @generated from field: string proposal_id = 1;
+   */
+  proposalId: string;
+
+  /**
+   * @generated from field: string target_commit_sha = 2;
+   */
+  targetCommitSha: string;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskReceipt receipt = 3;
+   */
+  receipt?: AsyncTaskReceipt;
+};
+
+/**
+ * Describes the message echelon.admin.RollbackModelResponse.
+ * Use `create(RollbackModelResponseSchema)` to create a new message.
+ */
+export const RollbackModelResponseSchema: GenMessage<RollbackModelResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 23);
+
+/**
+ * 查询死信列表请求。
+ *
+ * @generated from message echelon.admin.ListDeadLettersRequest
+ */
+export type ListDeadLettersRequest = Message<"echelon.admin.ListDeadLettersRequest"> & {
+  /**
+   * @generated from field: string status_filter = 1;
+   */
+  statusFilter: string;
+
+  /**
+   * @generated from field: string stream_filter = 2;
+   */
+  streamFilter: string;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 3;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListDeadLettersRequest.
+ * Use `create(ListDeadLettersRequestSchema)` to create a new message.
+ */
+export const ListDeadLettersRequestSchema: GenMessage<ListDeadLettersRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 24);
+
+/**
+ * 查询死信列表响应。
+ *
+ * @generated from message echelon.admin.ListDeadLettersResponse
+ */
+export type ListDeadLettersResponse = Message<"echelon.admin.ListDeadLettersResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.DeadLetterItem items = 1;
+   */
+  items: DeadLetterItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListDeadLettersResponse.
+ * Use `create(ListDeadLettersResponseSchema)` to create a new message.
+ */
+export const ListDeadLettersResponseSchema: GenMessage<ListDeadLettersResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 25);
+
+/**
+ * 受控重放死信请求。
+ *
+ * @generated from message echelon.admin.ReplayDeadLetterRequest
+ */
+export type ReplayDeadLetterRequest = Message<"echelon.admin.ReplayDeadLetterRequest"> & {
+  /**
+   * @generated from field: string dead_letter_id = 1;
+   */
+  deadLetterId: string;
+
+  /**
+   * @generated from field: string idempotency_key = 2;
+   */
+  idempotencyKey: string;
+
+  /**
+   * @generated from field: string note = 3;
+   */
+  note: string;
+};
+
+/**
+ * Describes the message echelon.admin.ReplayDeadLetterRequest.
+ * Use `create(ReplayDeadLetterRequestSchema)` to create a new message.
+ */
+export const ReplayDeadLetterRequestSchema: GenMessage<ReplayDeadLetterRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 26);
+
+/**
+ * 受控重放死信响应。
+ *
+ * @generated from message echelon.admin.ReplayDeadLetterResponse
+ */
+export type ReplayDeadLetterResponse = Message<"echelon.admin.ReplayDeadLetterResponse"> & {
+  /**
+   * @generated from field: string dead_letter_id = 1;
+   */
+  deadLetterId: string;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskReceipt receipt = 2;
+   */
+  receipt?: AsyncTaskReceipt;
+};
+
+/**
+ * Describes the message echelon.admin.ReplayDeadLetterResponse.
+ * Use `create(ReplayDeadLetterResponseSchema)` to create a new message.
+ */
+export const ReplayDeadLetterResponseSchema: GenMessage<ReplayDeadLetterResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 27);
+
+/**
+ * 查询数据覆盖统计请求（基于 system.parts 元数据近似统计）。
+ *
+ * @generated from message echelon.admin.GetDataCoverageRequest
+ */
+export type GetDataCoverageRequest = Message<"echelon.admin.GetDataCoverageRequest"> & {
+  /**
+   * @generated from field: string database_filter = 1;
+   */
+  databaseFilter: string;
+};
+
+/**
+ * Describes the message echelon.admin.GetDataCoverageRequest.
+ * Use `create(GetDataCoverageRequestSchema)` to create a new message.
+ */
+export const GetDataCoverageRequestSchema: GenMessage<GetDataCoverageRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 28);
+
+/**
+ * 查询数据覆盖统计响应。
+ *
+ * @generated from message echelon.admin.GetDataCoverageResponse
+ */
+export type GetDataCoverageResponse = Message<"echelon.admin.GetDataCoverageResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.TableStorageStatusItem tables = 1;
+   */
+  tables: TableStorageStatusItem[];
+
+  /**
+   * @generated from field: repeated echelon.admin.DiskWatermarkItem disks = 2;
+   */
+  disks: DiskWatermarkItem[];
+
+  /**
+   * @generated from field: int64 observed_at_ms = 3;
+   */
+  observedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.GetDataCoverageResponse.
+ * Use `create(GetDataCoverageResponseSchema)` to create a new message.
+ */
+export const GetDataCoverageResponseSchema: GenMessage<GetDataCoverageResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 29);
+
+/**
+ * 查询采集器同步水位状态请求。
+ *
+ * @generated from message echelon.admin.GetSyncStatusRequest
+ */
+export type GetSyncStatusRequest = Message<"echelon.admin.GetSyncStatusRequest"> & {
+  /**
+   * @generated from field: string task_type_filter = 1;
+   */
+  taskTypeFilter: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode network_filter = 2;
+   */
+  networkFilter: NetworkMode;
+};
+
+/**
+ * Describes the message echelon.admin.GetSyncStatusRequest.
+ * Use `create(GetSyncStatusRequestSchema)` to create a new message.
+ */
+export const GetSyncStatusRequestSchema: GenMessage<GetSyncStatusRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 30);
+
+/**
+ * 查询采集器同步水位状态响应。
+ *
+ * @generated from message echelon.admin.GetSyncStatusResponse
+ */
+export type GetSyncStatusResponse = Message<"echelon.admin.GetSyncStatusResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.SyncWatermarkItem watermarks = 1;
+   */
+  watermarks: SyncWatermarkItem[];
+
+  /**
+   * @generated from field: int64 observed_at_ms = 2;
+   */
+  observedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.GetSyncStatusResponse.
+ * Use `create(GetSyncStatusResponseSchema)` to create a new message.
+ */
+export const GetSyncStatusResponseSchema: GenMessage<GetSyncStatusResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 31);
+
+/**
+ * 查询异步任务队列请求。
+ *
+ * @generated from message echelon.admin.ListAsyncTasksRequest
+ */
+export type ListAsyncTasksRequest = Message<"echelon.admin.ListAsyncTasksRequest"> & {
+  /**
+   * @generated from field: string scope_filter = 1;
+   */
+  scopeFilter: string;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskStatus status_filter = 2;
+   */
+  statusFilter: AsyncTaskStatus;
+
+  /**
+   * @generated from field: string subject_id_filter = 3;
+   */
+  subjectIdFilter: string;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 4;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListAsyncTasksRequest.
+ * Use `create(ListAsyncTasksRequestSchema)` to create a new message.
+ */
+export const ListAsyncTasksRequestSchema: GenMessage<ListAsyncTasksRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 32);
+
+/**
+ * 查询异步任务队列响应。
+ *
+ * @generated from message echelon.admin.ListAsyncTasksResponse
+ */
+export type ListAsyncTasksResponse = Message<"echelon.admin.ListAsyncTasksResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.AdminAsyncTaskItem tasks = 1;
+   */
+  tasks: AdminAsyncTaskItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListAsyncTasksResponse.
+ * Use `create(ListAsyncTasksResponseSchema)` to create a new message.
+ */
+export const ListAsyncTasksResponseSchema: GenMessage<ListAsyncTasksResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 33);
+
+/**
+ * 管理员强制取消异步任务请求。
+ *
+ * @generated from message echelon.admin.CancelAsyncTaskRequest
+ */
+export type CancelAsyncTaskRequest = Message<"echelon.admin.CancelAsyncTaskRequest"> & {
+  /**
+   * @generated from field: string task_id = 1;
+   */
+  taskId: string;
+
+  /**
+   * @generated from field: string reason = 2;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message echelon.admin.CancelAsyncTaskRequest.
+ * Use `create(CancelAsyncTaskRequestSchema)` to create a new message.
+ */
+export const CancelAsyncTaskRequestSchema: GenMessage<CancelAsyncTaskRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 34);
+
+/**
+ * 管理员强制取消异步任务响应。
+ *
+ * @generated from message echelon.admin.CancelAsyncTaskResponse
+ */
+export type CancelAsyncTaskResponse = Message<"echelon.admin.CancelAsyncTaskResponse"> & {
+  /**
+   * @generated from field: string task_id = 1;
+   */
+  taskId: string;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskStatus status = 2;
+   */
+  status: AsyncTaskStatus;
+};
+
+/**
+ * Describes the message echelon.admin.CancelAsyncTaskResponse.
+ * Use `create(CancelAsyncTaskResponseSchema)` to create a new message.
+ */
+export const CancelAsyncTaskResponseSchema: GenMessage<CancelAsyncTaskResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 35);
+
+/**
+ * 查询动态运行时配置请求。
+ *
+ * @generated from message echelon.admin.ListRuntimeConfigsRequest
+ */
+export type ListRuntimeConfigsRequest = Message<"echelon.admin.ListRuntimeConfigsRequest"> & {
+  /**
+   * @generated from field: string config_namespace_filter = 1;
+   */
+  configNamespaceFilter: string;
+
+  /**
+   * @generated from field: bool active_only = 2;
+   */
+  activeOnly: boolean;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 3;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListRuntimeConfigsRequest.
+ * Use `create(ListRuntimeConfigsRequestSchema)` to create a new message.
+ */
+export const ListRuntimeConfigsRequestSchema: GenMessage<ListRuntimeConfigsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 36);
+
+/**
+ * 查询动态运行时配置响应。
+ *
+ * @generated from message echelon.admin.ListRuntimeConfigsResponse
+ */
+export type ListRuntimeConfigsResponse = Message<"echelon.admin.ListRuntimeConfigsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.RuntimeConfigItem configs = 1;
+   */
+  configs: RuntimeConfigItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListRuntimeConfigsResponse.
+ * Use `create(ListRuntimeConfigsResponseSchema)` to create a new message.
+ */
+export const ListRuntimeConfigsResponseSchema: GenMessage<ListRuntimeConfigsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 37);
 
 /**
  * 热更新运行时配置请求。
@@ -144,16 +1497,23 @@ export type UpdateRuntimeConfigRequest = Message<"echelon.admin.UpdateRuntimeCon
   expectedConfigDigest: string;
 
   /**
+   * config_hot_reload 或 code_release。
+   *
+   * @generated from field: string apply_mode = 3;
+   */
+  applyMode: string;
+
+  /**
    * 校验后的 JSON 配置载荷。
    *
-   * @generated from field: string payload_json = 3;
+   * @generated from field: string payload_json = 4;
    */
   payloadJson: string;
 
   /**
    * 变更原因，记入审计日志。
    *
-   * @generated from field: string reason = 4;
+   * @generated from field: string reason = 5;
    */
   reason: string;
 };
@@ -163,7 +1523,7 @@ export type UpdateRuntimeConfigRequest = Message<"echelon.admin.UpdateRuntimeCon
  * Use `create(UpdateRuntimeConfigRequestSchema)` to create a new message.
  */
 export const UpdateRuntimeConfigRequestSchema: GenMessage<UpdateRuntimeConfigRequest> = /*@__PURE__*/
-  messageDesc(file_echelon_admin_ops, 3);
+  messageDesc(file_echelon_admin_ops, 38);
 
 /**
  * 热更新运行时配置响应。
@@ -197,7 +1557,176 @@ export type UpdateRuntimeConfigResponse = Message<"echelon.admin.UpdateRuntimeCo
  * Use `create(UpdateRuntimeConfigResponseSchema)` to create a new message.
  */
 export const UpdateRuntimeConfigResponseSchema: GenMessage<UpdateRuntimeConfigResponse> = /*@__PURE__*/
-  messageDesc(file_echelon_admin_ops, 4);
+  messageDesc(file_echelon_admin_ops, 39);
+
+/**
+ * 查询告警事件列表请求。
+ *
+ * @generated from message echelon.admin.ListAlertEventsRequest
+ */
+export type ListAlertEventsRequest = Message<"echelon.admin.ListAlertEventsRequest"> & {
+  /**
+   * @generated from field: string severity_filter = 1;
+   */
+  severityFilter: string;
+
+  /**
+   * @generated from field: string status_filter = 2;
+   */
+  statusFilter: string;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 3;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListAlertEventsRequest.
+ * Use `create(ListAlertEventsRequestSchema)` to create a new message.
+ */
+export const ListAlertEventsRequestSchema: GenMessage<ListAlertEventsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 40);
+
+/**
+ * 查询告警事件列表响应。
+ *
+ * @generated from message echelon.admin.ListAlertEventsResponse
+ */
+export type ListAlertEventsResponse = Message<"echelon.admin.ListAlertEventsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.AlertEventItem alerts = 1;
+   */
+  alerts: AlertEventItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListAlertEventsResponse.
+ * Use `create(ListAlertEventsResponseSchema)` to create a new message.
+ */
+export const ListAlertEventsResponseSchema: GenMessage<ListAlertEventsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 41);
+
+/**
+ * 人工确认告警事件请求。
+ *
+ * @generated from message echelon.admin.AckAlertEventRequest
+ */
+export type AckAlertEventRequest = Message<"echelon.admin.AckAlertEventRequest"> & {
+  /**
+   * @generated from field: string alert_id = 1;
+   */
+  alertId: string;
+
+  /**
+   * @generated from field: string note = 2;
+   */
+  note: string;
+};
+
+/**
+ * Describes the message echelon.admin.AckAlertEventRequest.
+ * Use `create(AckAlertEventRequestSchema)` to create a new message.
+ */
+export const AckAlertEventRequestSchema: GenMessage<AckAlertEventRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 42);
+
+/**
+ * 人工确认告警事件响应。
+ *
+ * @generated from message echelon.admin.AckAlertEventResponse
+ */
+export type AckAlertEventResponse = Message<"echelon.admin.AckAlertEventResponse"> & {
+  /**
+   * @generated from field: string alert_id = 1;
+   */
+  alertId: string;
+
+  /**
+   * @generated from field: string status = 2;
+   */
+  status: string;
+
+  /**
+   * @generated from field: int64 acknowledged_at_ms = 3;
+   */
+  acknowledgedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.AckAlertEventResponse.
+ * Use `create(AckAlertEventResponseSchema)` to create a new message.
+ */
+export const AckAlertEventResponseSchema: GenMessage<AckAlertEventResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 43);
+
+/**
+ * 强制续签指定账户 Agent 请求。
+ *
+ * @generated from message echelon.admin.ForceRotateAgentRequest
+ */
+export type ForceRotateAgentRequest = Message<"echelon.admin.ForceRotateAgentRequest"> & {
+  /**
+   * @generated from field: string account_id = 1;
+   */
+  accountId: string;
+
+  /**
+   * @generated from field: echelon.common.NetworkMode execution_network = 2;
+   */
+  executionNetwork: NetworkMode;
+
+  /**
+   * @generated from field: string reason = 3;
+   */
+  reason: string;
+
+  /**
+   * @generated from field: string idempotency_key = 4;
+   */
+  idempotencyKey: string;
+};
+
+/**
+ * Describes the message echelon.admin.ForceRotateAgentRequest.
+ * Use `create(ForceRotateAgentRequestSchema)` to create a new message.
+ */
+export const ForceRotateAgentRequestSchema: GenMessage<ForceRotateAgentRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 44);
+
+/**
+ * 强制续签指定账户 Agent 响应。
+ *
+ * @generated from message echelon.admin.ForceRotateAgentResponse
+ */
+export type ForceRotateAgentResponse = Message<"echelon.admin.ForceRotateAgentResponse"> & {
+  /**
+   * @generated from field: string account_id = 1;
+   */
+  accountId: string;
+
+  /**
+   * @generated from field: string renew_state = 2;
+   */
+  renewState: string;
+
+  /**
+   * @generated from field: echelon.common.AsyncTaskReceipt receipt = 3;
+   */
+  receipt?: AsyncTaskReceipt;
+};
+
+/**
+ * Describes the message echelon.admin.ForceRotateAgentResponse.
+ * Use `create(ForceRotateAgentResponseSchema)` to create a new message.
+ */
+export const ForceRotateAgentResponseSchema: GenMessage<ForceRotateAgentResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 45);
 
 /**
  * 获取系统运行状态请求。
@@ -218,7 +1747,7 @@ export type GetSystemStatusRequest = Message<"echelon.admin.GetSystemStatusReque
  * Use `create(GetSystemStatusRequestSchema)` to create a new message.
  */
 export const GetSystemStatusRequestSchema: GenMessage<GetSystemStatusRequest> = /*@__PURE__*/
-  messageDesc(file_echelon_admin_ops, 5);
+  messageDesc(file_echelon_admin_ops, 46);
 
 /**
  * 获取系统运行状态响应。
@@ -232,7 +1761,12 @@ export type GetSystemStatusResponse = Message<"echelon.admin.GetSystemStatusResp
   services: ServiceStatusItem[];
 
   /**
-   * @generated from field: int64 observed_at_ms = 2;
+   * @generated from field: repeated echelon.admin.DiskWatermarkItem disks = 2;
+   */
+  disks: DiskWatermarkItem[];
+
+  /**
+   * @generated from field: int64 observed_at_ms = 3;
    */
   observedAtMs: bigint;
 };
@@ -242,7 +1776,52 @@ export type GetSystemStatusResponse = Message<"echelon.admin.GetSystemStatusResp
  * Use `create(GetSystemStatusResponseSchema)` to create a new message.
  */
 export const GetSystemStatusResponseSchema: GenMessage<GetSystemStatusResponse> = /*@__PURE__*/
-  messageDesc(file_echelon_admin_ops, 6);
+  messageDesc(file_echelon_admin_ops, 47);
+
+/**
+ * 订阅指定任务或全局运维实时日志流请求。
+ *
+ * @generated from message echelon.admin.WatchJobLogsRequest
+ */
+export type WatchJobLogsRequest = Message<"echelon.admin.WatchJobLogsRequest"> & {
+  /**
+   * @generated from field: string task_id = 1;
+   */
+  taskId: string;
+
+  /**
+   * 断线续传游标；首次订阅留空。
+   *
+   * @generated from field: string last_event_id = 2;
+   */
+  lastEventId: string;
+};
+
+/**
+ * Describes the message echelon.admin.WatchJobLogsRequest.
+ * Use `create(WatchJobLogsRequestSchema)` to create a new message.
+ */
+export const WatchJobLogsRequestSchema: GenMessage<WatchJobLogsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 48);
+
+/**
+ * 订阅指定任务或全局运维实时日志流响应（统一复用 StreamEnvelope）。
+ *
+ * @generated from message echelon.admin.WatchJobLogsResponse
+ */
+export type WatchJobLogsResponse = Message<"echelon.admin.WatchJobLogsResponse"> & {
+  /**
+   * @generated from field: echelon.stream.StreamEnvelope envelope = 1;
+   */
+  envelope?: StreamEnvelope;
+};
+
+/**
+ * Describes the message echelon.admin.WatchJobLogsResponse.
+ * Use `create(WatchJobLogsResponseSchema)` to create a new message.
+ */
+export const WatchJobLogsResponseSchema: GenMessage<WatchJobLogsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_ops, 49);
 
 /**
  * 提案审批裁决枚举。
@@ -317,6 +1896,46 @@ export const ServiceHealthStatusSchema: GenEnum<ServiceHealthStatus> = /*@__PURE
  */
 export const OpsAdminService: GenService<{
   /**
+   * 查询研究实验轮次列表。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ListExperimentRounds
+   */
+  listExperimentRounds: {
+    methodKind: "unary";
+    input: typeof ListExperimentRoundsRequestSchema;
+    output: typeof ListExperimentRoundsResponseSchema;
+  },
+  /**
+   * 查询单个研究实验轮次详情与泄漏审计报告。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.GetExperimentRound
+   */
+  getExperimentRound: {
+    methodKind: "unary";
+    input: typeof GetExperimentRoundRequestSchema;
+    output: typeof GetExperimentRoundResponseSchema;
+  },
+  /**
+   * 触发新一轮研究实验编排。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.TriggerResearchRound
+   */
+  triggerResearchRound: {
+    methodKind: "unary";
+    input: typeof TriggerResearchRoundRequestSchema;
+    output: typeof TriggerResearchRoundResponseSchema;
+  },
+  /**
+   * 分页查询变更提案列表。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ListProposals
+   */
+  listProposals: {
+    methodKind: "unary";
+    input: typeof ListProposalsRequestSchema;
+    output: typeof ListProposalsResponseSchema;
+  },
+  /**
    * 审批模型或策略变更提案。
    *
    * @generated from rpc echelon.admin.OpsAdminService.ApproveProposal
@@ -325,6 +1944,96 @@ export const OpsAdminService: GenService<{
     methodKind: "unary";
     input: typeof ApproveProposalRequestSchema;
     output: typeof ApproveProposalResponseSchema;
+  },
+  /**
+   * 驳回研究或策略变更提案。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.RejectProposal
+   */
+  rejectProposal: {
+    methodKind: "unary";
+    input: typeof RejectProposalRequestSchema;
+    output: typeof RejectProposalResponseSchema;
+  },
+  /**
+   * 回滚已发布模型或规则集。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.RollbackModel
+   */
+  rollbackModel: {
+    methodKind: "unary";
+    input: typeof RollbackModelRequestSchema;
+    output: typeof RollbackModelResponseSchema;
+  },
+  /**
+   * 分页查询死信事件列表。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ListDeadLetters
+   */
+  listDeadLetters: {
+    methodKind: "unary";
+    input: typeof ListDeadLettersRequestSchema;
+    output: typeof ListDeadLettersResponseSchema;
+  },
+  /**
+   * 受控重放指定死信事件。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ReplayDeadLetter
+   */
+  replayDeadLetter: {
+    methodKind: "unary";
+    input: typeof ReplayDeadLetterRequestSchema;
+    output: typeof ReplayDeadLetterResponseSchema;
+  },
+  /**
+   * 查询 ClickHouse 数据覆盖元数据与双口径磁盘水位（零 FINAL）。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.GetDataCoverage
+   */
+  getDataCoverage: {
+    methodKind: "unary";
+    input: typeof GetDataCoverageRequestSchema;
+    output: typeof GetDataCoverageResponseSchema;
+  },
+  /**
+   * 查询采集器同步水位与分片租约状态。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.GetSyncStatus
+   */
+  getSyncStatus: {
+    methodKind: "unary";
+    input: typeof GetSyncStatusRequestSchema;
+    output: typeof GetSyncStatusResponseSchema;
+  },
+  /**
+   * 分页查询全平台异步任务队列。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ListAsyncTasks
+   */
+  listAsyncTasks: {
+    methodKind: "unary";
+    input: typeof ListAsyncTasksRequestSchema;
+    output: typeof ListAsyncTasksResponseSchema;
+  },
+  /**
+   * 管理员强制取消指定异步任务。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.CancelAsyncTask
+   */
+  cancelAsyncTask: {
+    methodKind: "unary";
+    input: typeof CancelAsyncTaskRequestSchema;
+    output: typeof CancelAsyncTaskResponseSchema;
+  },
+  /**
+   * 分页查询动态运行时配置。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ListRuntimeConfigs
+   */
+  listRuntimeConfigs: {
+    methodKind: "unary";
+    input: typeof ListRuntimeConfigsRequestSchema;
+    output: typeof ListRuntimeConfigsResponseSchema;
   },
   /**
    * 原子更新运行时配置并触发热重载通知。
@@ -337,6 +2046,36 @@ export const OpsAdminService: GenService<{
     output: typeof UpdateRuntimeConfigResponseSchema;
   },
   /**
+   * 分页查询运维告警事件历史。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ListAlertEvents
+   */
+  listAlertEvents: {
+    methodKind: "unary";
+    input: typeof ListAlertEventsRequestSchema;
+    output: typeof ListAlertEventsResponseSchema;
+  },
+  /**
+   * 人工确认指定告警事件。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.AckAlertEvent
+   */
+  ackAlertEvent: {
+    methodKind: "unary";
+    input: typeof AckAlertEventRequestSchema;
+    output: typeof AckAlertEventResponseSchema;
+  },
+  /**
+   * 强制触发指定账户 30d Agent 安全续签。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.ForceRotateAgent
+   */
+  forceRotateAgent: {
+    methodKind: "unary";
+    input: typeof ForceRotateAgentRequestSchema;
+    output: typeof ForceRotateAgentResponseSchema;
+  },
+  /**
    * 查询各层级服务实例健康态、构建 SHA 与配置摘要。
    *
    * @generated from rpc echelon.admin.OpsAdminService.GetSystemStatus
@@ -345,6 +2084,16 @@ export const OpsAdminService: GenService<{
     methodKind: "unary";
     input: typeof GetSystemStatusRequestSchema;
     output: typeof GetSystemStatusResponseSchema;
+  },
+  /**
+   * 订阅异步任务或运维作业实时日志流（支持 last_event_id 无损补帧）。
+   *
+   * @generated from rpc echelon.admin.OpsAdminService.WatchJobLogs
+   */
+  watchJobLogs: {
+    methodKind: "server_streaming";
+    input: typeof WatchJobLogsRequestSchema;
+    output: typeof WatchJobLogsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_echelon_admin_ops, 0);

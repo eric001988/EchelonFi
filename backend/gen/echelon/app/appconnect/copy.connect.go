@@ -39,9 +39,25 @@ const (
 	// CopyServiceListSubscriptionsProcedure is the fully-qualified name of the CopyService's
 	// ListSubscriptions RPC.
 	CopyServiceListSubscriptionsProcedure = "/echelon.app.CopyService/ListSubscriptions"
+	// CopyServiceUpdateSubscriptionRiskProcedure is the fully-qualified name of the CopyService's
+	// UpdateSubscriptionRisk RPC.
+	CopyServiceUpdateSubscriptionRiskProcedure = "/echelon.app.CopyService/UpdateSubscriptionRisk"
+	// CopyServicePauseSubscriptionProcedure is the fully-qualified name of the CopyService's
+	// PauseSubscription RPC.
+	CopyServicePauseSubscriptionProcedure = "/echelon.app.CopyService/PauseSubscription"
 	// CopyServiceStopSubscriptionProcedure is the fully-qualified name of the CopyService's
 	// StopSubscription RPC.
 	CopyServiceStopSubscriptionProcedure = "/echelon.app.CopyService/StopSubscription"
+	// CopyServiceListSignalsProcedure is the fully-qualified name of the CopyService's ListSignals RPC.
+	CopyServiceListSignalsProcedure = "/echelon.app.CopyService/ListSignals"
+	// CopyServiceListOrdersProcedure is the fully-qualified name of the CopyService's ListOrders RPC.
+	CopyServiceListOrdersProcedure = "/echelon.app.CopyService/ListOrders"
+	// CopyServiceListExecutionsProcedure is the fully-qualified name of the CopyService's
+	// ListExecutions RPC.
+	CopyServiceListExecutionsProcedure = "/echelon.app.CopyService/ListExecutions"
+	// CopyServiceListPositionAllocationsProcedure is the fully-qualified name of the CopyService's
+	// ListPositionAllocations RPC.
+	CopyServiceListPositionAllocationsProcedure = "/echelon.app.CopyService/ListPositionAllocations"
 )
 
 // CopyServiceClient is a client for the echelon.app.CopyService service.
@@ -50,8 +66,20 @@ type CopyServiceClient interface {
 	CreateSubscription(context.Context, *connect.Request[app.CreateSubscriptionRequest]) (*connect.Response[app.CreateSubscriptionResponse], error)
 	// 分页查询当前登录用户的跟单订阅列表。
 	ListSubscriptions(context.Context, *connect.Request[app.ListSubscriptionsRequest]) (*connect.Response[app.ListSubscriptionsResponse], error)
+	// 更新指定跟单订阅的风控与滑点参数。
+	UpdateSubscriptionRisk(context.Context, *connect.Request[app.UpdateSubscriptionRiskRequest]) (*connect.Response[app.UpdateSubscriptionRiskResponse], error)
+	// 暂停开仓（不中断已有持仓平/减快轨）。
+	PauseSubscription(context.Context, *connect.Request[app.PauseSubscriptionRequest]) (*connect.Response[app.PauseSubscriptionResponse], error)
 	// 停止指定跟单订阅，并按需触发平仓异步任务。
 	StopSubscription(context.Context, *connect.Request[app.StopSubscriptionRequest]) (*connect.Response[app.StopSubscriptionResponse], error)
+	// 分页查询关联巨鲸信号记录。
+	ListSignals(context.Context, *connect.Request[app.ListSignalsRequest]) (*connect.Response[app.ListSignalsResponse], error)
+	// 分页查询跟单订单状态机记录。
+	ListOrders(context.Context, *connect.Request[app.ListOrdersRequest]) (*connect.Response[app.ListOrdersResponse], error)
+	// 分页查询跟单成交流水。
+	ListExecutions(context.Context, *connect.Request[app.ListExecutionsRequest]) (*connect.Response[app.ListExecutionsResponse], error)
+	// 分页查询分订阅持仓归属。
+	ListPositionAllocations(context.Context, *connect.Request[app.ListPositionAllocationsRequest]) (*connect.Response[app.ListPositionAllocationsResponse], error)
 }
 
 // NewCopyServiceClient constructs a client for the echelon.app.CopyService service. By default, it
@@ -77,10 +105,46 @@ func NewCopyServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(copyServiceMethods.ByName("ListSubscriptions")),
 			connect.WithClientOptions(opts...),
 		),
+		updateSubscriptionRisk: connect.NewClient[app.UpdateSubscriptionRiskRequest, app.UpdateSubscriptionRiskResponse](
+			httpClient,
+			baseURL+CopyServiceUpdateSubscriptionRiskProcedure,
+			connect.WithSchema(copyServiceMethods.ByName("UpdateSubscriptionRisk")),
+			connect.WithClientOptions(opts...),
+		),
+		pauseSubscription: connect.NewClient[app.PauseSubscriptionRequest, app.PauseSubscriptionResponse](
+			httpClient,
+			baseURL+CopyServicePauseSubscriptionProcedure,
+			connect.WithSchema(copyServiceMethods.ByName("PauseSubscription")),
+			connect.WithClientOptions(opts...),
+		),
 		stopSubscription: connect.NewClient[app.StopSubscriptionRequest, app.StopSubscriptionResponse](
 			httpClient,
 			baseURL+CopyServiceStopSubscriptionProcedure,
 			connect.WithSchema(copyServiceMethods.ByName("StopSubscription")),
+			connect.WithClientOptions(opts...),
+		),
+		listSignals: connect.NewClient[app.ListSignalsRequest, app.ListSignalsResponse](
+			httpClient,
+			baseURL+CopyServiceListSignalsProcedure,
+			connect.WithSchema(copyServiceMethods.ByName("ListSignals")),
+			connect.WithClientOptions(opts...),
+		),
+		listOrders: connect.NewClient[app.ListOrdersRequest, app.ListOrdersResponse](
+			httpClient,
+			baseURL+CopyServiceListOrdersProcedure,
+			connect.WithSchema(copyServiceMethods.ByName("ListOrders")),
+			connect.WithClientOptions(opts...),
+		),
+		listExecutions: connect.NewClient[app.ListExecutionsRequest, app.ListExecutionsResponse](
+			httpClient,
+			baseURL+CopyServiceListExecutionsProcedure,
+			connect.WithSchema(copyServiceMethods.ByName("ListExecutions")),
+			connect.WithClientOptions(opts...),
+		),
+		listPositionAllocations: connect.NewClient[app.ListPositionAllocationsRequest, app.ListPositionAllocationsResponse](
+			httpClient,
+			baseURL+CopyServiceListPositionAllocationsProcedure,
+			connect.WithSchema(copyServiceMethods.ByName("ListPositionAllocations")),
 			connect.WithClientOptions(opts...),
 		),
 	}
@@ -88,9 +152,15 @@ func NewCopyServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 
 // copyServiceClient implements CopyServiceClient.
 type copyServiceClient struct {
-	createSubscription *connect.Client[app.CreateSubscriptionRequest, app.CreateSubscriptionResponse]
-	listSubscriptions  *connect.Client[app.ListSubscriptionsRequest, app.ListSubscriptionsResponse]
-	stopSubscription   *connect.Client[app.StopSubscriptionRequest, app.StopSubscriptionResponse]
+	createSubscription      *connect.Client[app.CreateSubscriptionRequest, app.CreateSubscriptionResponse]
+	listSubscriptions       *connect.Client[app.ListSubscriptionsRequest, app.ListSubscriptionsResponse]
+	updateSubscriptionRisk  *connect.Client[app.UpdateSubscriptionRiskRequest, app.UpdateSubscriptionRiskResponse]
+	pauseSubscription       *connect.Client[app.PauseSubscriptionRequest, app.PauseSubscriptionResponse]
+	stopSubscription        *connect.Client[app.StopSubscriptionRequest, app.StopSubscriptionResponse]
+	listSignals             *connect.Client[app.ListSignalsRequest, app.ListSignalsResponse]
+	listOrders              *connect.Client[app.ListOrdersRequest, app.ListOrdersResponse]
+	listExecutions          *connect.Client[app.ListExecutionsRequest, app.ListExecutionsResponse]
+	listPositionAllocations *connect.Client[app.ListPositionAllocationsRequest, app.ListPositionAllocationsResponse]
 }
 
 // CreateSubscription calls echelon.app.CopyService.CreateSubscription.
@@ -103,9 +173,39 @@ func (c *copyServiceClient) ListSubscriptions(ctx context.Context, req *connect.
 	return c.listSubscriptions.CallUnary(ctx, req)
 }
 
+// UpdateSubscriptionRisk calls echelon.app.CopyService.UpdateSubscriptionRisk.
+func (c *copyServiceClient) UpdateSubscriptionRisk(ctx context.Context, req *connect.Request[app.UpdateSubscriptionRiskRequest]) (*connect.Response[app.UpdateSubscriptionRiskResponse], error) {
+	return c.updateSubscriptionRisk.CallUnary(ctx, req)
+}
+
+// PauseSubscription calls echelon.app.CopyService.PauseSubscription.
+func (c *copyServiceClient) PauseSubscription(ctx context.Context, req *connect.Request[app.PauseSubscriptionRequest]) (*connect.Response[app.PauseSubscriptionResponse], error) {
+	return c.pauseSubscription.CallUnary(ctx, req)
+}
+
 // StopSubscription calls echelon.app.CopyService.StopSubscription.
 func (c *copyServiceClient) StopSubscription(ctx context.Context, req *connect.Request[app.StopSubscriptionRequest]) (*connect.Response[app.StopSubscriptionResponse], error) {
 	return c.stopSubscription.CallUnary(ctx, req)
+}
+
+// ListSignals calls echelon.app.CopyService.ListSignals.
+func (c *copyServiceClient) ListSignals(ctx context.Context, req *connect.Request[app.ListSignalsRequest]) (*connect.Response[app.ListSignalsResponse], error) {
+	return c.listSignals.CallUnary(ctx, req)
+}
+
+// ListOrders calls echelon.app.CopyService.ListOrders.
+func (c *copyServiceClient) ListOrders(ctx context.Context, req *connect.Request[app.ListOrdersRequest]) (*connect.Response[app.ListOrdersResponse], error) {
+	return c.listOrders.CallUnary(ctx, req)
+}
+
+// ListExecutions calls echelon.app.CopyService.ListExecutions.
+func (c *copyServiceClient) ListExecutions(ctx context.Context, req *connect.Request[app.ListExecutionsRequest]) (*connect.Response[app.ListExecutionsResponse], error) {
+	return c.listExecutions.CallUnary(ctx, req)
+}
+
+// ListPositionAllocations calls echelon.app.CopyService.ListPositionAllocations.
+func (c *copyServiceClient) ListPositionAllocations(ctx context.Context, req *connect.Request[app.ListPositionAllocationsRequest]) (*connect.Response[app.ListPositionAllocationsResponse], error) {
+	return c.listPositionAllocations.CallUnary(ctx, req)
 }
 
 // CopyServiceHandler is an implementation of the echelon.app.CopyService service.
@@ -114,8 +214,20 @@ type CopyServiceHandler interface {
 	CreateSubscription(context.Context, *connect.Request[app.CreateSubscriptionRequest]) (*connect.Response[app.CreateSubscriptionResponse], error)
 	// 分页查询当前登录用户的跟单订阅列表。
 	ListSubscriptions(context.Context, *connect.Request[app.ListSubscriptionsRequest]) (*connect.Response[app.ListSubscriptionsResponse], error)
+	// 更新指定跟单订阅的风控与滑点参数。
+	UpdateSubscriptionRisk(context.Context, *connect.Request[app.UpdateSubscriptionRiskRequest]) (*connect.Response[app.UpdateSubscriptionRiskResponse], error)
+	// 暂停开仓（不中断已有持仓平/减快轨）。
+	PauseSubscription(context.Context, *connect.Request[app.PauseSubscriptionRequest]) (*connect.Response[app.PauseSubscriptionResponse], error)
 	// 停止指定跟单订阅，并按需触发平仓异步任务。
 	StopSubscription(context.Context, *connect.Request[app.StopSubscriptionRequest]) (*connect.Response[app.StopSubscriptionResponse], error)
+	// 分页查询关联巨鲸信号记录。
+	ListSignals(context.Context, *connect.Request[app.ListSignalsRequest]) (*connect.Response[app.ListSignalsResponse], error)
+	// 分页查询跟单订单状态机记录。
+	ListOrders(context.Context, *connect.Request[app.ListOrdersRequest]) (*connect.Response[app.ListOrdersResponse], error)
+	// 分页查询跟单成交流水。
+	ListExecutions(context.Context, *connect.Request[app.ListExecutionsRequest]) (*connect.Response[app.ListExecutionsResponse], error)
+	// 分页查询分订阅持仓归属。
+	ListPositionAllocations(context.Context, *connect.Request[app.ListPositionAllocationsRequest]) (*connect.Response[app.ListPositionAllocationsResponse], error)
 }
 
 // NewCopyServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -137,10 +249,46 @@ func NewCopyServiceHandler(svc CopyServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(copyServiceMethods.ByName("ListSubscriptions")),
 		connect.WithHandlerOptions(opts...),
 	)
+	copyServiceUpdateSubscriptionRiskHandler := connect.NewUnaryHandler(
+		CopyServiceUpdateSubscriptionRiskProcedure,
+		svc.UpdateSubscriptionRisk,
+		connect.WithSchema(copyServiceMethods.ByName("UpdateSubscriptionRisk")),
+		connect.WithHandlerOptions(opts...),
+	)
+	copyServicePauseSubscriptionHandler := connect.NewUnaryHandler(
+		CopyServicePauseSubscriptionProcedure,
+		svc.PauseSubscription,
+		connect.WithSchema(copyServiceMethods.ByName("PauseSubscription")),
+		connect.WithHandlerOptions(opts...),
+	)
 	copyServiceStopSubscriptionHandler := connect.NewUnaryHandler(
 		CopyServiceStopSubscriptionProcedure,
 		svc.StopSubscription,
 		connect.WithSchema(copyServiceMethods.ByName("StopSubscription")),
+		connect.WithHandlerOptions(opts...),
+	)
+	copyServiceListSignalsHandler := connect.NewUnaryHandler(
+		CopyServiceListSignalsProcedure,
+		svc.ListSignals,
+		connect.WithSchema(copyServiceMethods.ByName("ListSignals")),
+		connect.WithHandlerOptions(opts...),
+	)
+	copyServiceListOrdersHandler := connect.NewUnaryHandler(
+		CopyServiceListOrdersProcedure,
+		svc.ListOrders,
+		connect.WithSchema(copyServiceMethods.ByName("ListOrders")),
+		connect.WithHandlerOptions(opts...),
+	)
+	copyServiceListExecutionsHandler := connect.NewUnaryHandler(
+		CopyServiceListExecutionsProcedure,
+		svc.ListExecutions,
+		connect.WithSchema(copyServiceMethods.ByName("ListExecutions")),
+		connect.WithHandlerOptions(opts...),
+	)
+	copyServiceListPositionAllocationsHandler := connect.NewUnaryHandler(
+		CopyServiceListPositionAllocationsProcedure,
+		svc.ListPositionAllocations,
+		connect.WithSchema(copyServiceMethods.ByName("ListPositionAllocations")),
 		connect.WithHandlerOptions(opts...),
 	)
 	return "/echelon.app.CopyService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,8 +297,20 @@ func NewCopyServiceHandler(svc CopyServiceHandler, opts ...connect.HandlerOption
 			copyServiceCreateSubscriptionHandler.ServeHTTP(w, r)
 		case CopyServiceListSubscriptionsProcedure:
 			copyServiceListSubscriptionsHandler.ServeHTTP(w, r)
+		case CopyServiceUpdateSubscriptionRiskProcedure:
+			copyServiceUpdateSubscriptionRiskHandler.ServeHTTP(w, r)
+		case CopyServicePauseSubscriptionProcedure:
+			copyServicePauseSubscriptionHandler.ServeHTTP(w, r)
 		case CopyServiceStopSubscriptionProcedure:
 			copyServiceStopSubscriptionHandler.ServeHTTP(w, r)
+		case CopyServiceListSignalsProcedure:
+			copyServiceListSignalsHandler.ServeHTTP(w, r)
+		case CopyServiceListOrdersProcedure:
+			copyServiceListOrdersHandler.ServeHTTP(w, r)
+		case CopyServiceListExecutionsProcedure:
+			copyServiceListExecutionsHandler.ServeHTTP(w, r)
+		case CopyServiceListPositionAllocationsProcedure:
+			copyServiceListPositionAllocationsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -168,6 +328,30 @@ func (UnimplementedCopyServiceHandler) ListSubscriptions(context.Context, *conne
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.ListSubscriptions is not implemented"))
 }
 
+func (UnimplementedCopyServiceHandler) UpdateSubscriptionRisk(context.Context, *connect.Request[app.UpdateSubscriptionRiskRequest]) (*connect.Response[app.UpdateSubscriptionRiskResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.UpdateSubscriptionRisk is not implemented"))
+}
+
+func (UnimplementedCopyServiceHandler) PauseSubscription(context.Context, *connect.Request[app.PauseSubscriptionRequest]) (*connect.Response[app.PauseSubscriptionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.PauseSubscription is not implemented"))
+}
+
 func (UnimplementedCopyServiceHandler) StopSubscription(context.Context, *connect.Request[app.StopSubscriptionRequest]) (*connect.Response[app.StopSubscriptionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.StopSubscription is not implemented"))
+}
+
+func (UnimplementedCopyServiceHandler) ListSignals(context.Context, *connect.Request[app.ListSignalsRequest]) (*connect.Response[app.ListSignalsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.ListSignals is not implemented"))
+}
+
+func (UnimplementedCopyServiceHandler) ListOrders(context.Context, *connect.Request[app.ListOrdersRequest]) (*connect.Response[app.ListOrdersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.ListOrders is not implemented"))
+}
+
+func (UnimplementedCopyServiceHandler) ListExecutions(context.Context, *connect.Request[app.ListExecutionsRequest]) (*connect.Response[app.ListExecutionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.ListExecutions is not implemented"))
+}
+
+func (UnimplementedCopyServiceHandler) ListPositionAllocations(context.Context, *connect.Request[app.ListPositionAllocationsRequest]) (*connect.Response[app.ListPositionAllocationsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.app.CopyService.ListPositionAllocations is not implemented"))
 }

@@ -9,10 +9,13 @@ import (
 	"sync"
 	"time"
 
+	"echelonfi/internal/model/pg"
+	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/internal/workers/adapters"
 	"echelonfi/internal/workers/whale_ingest"
 )
 
@@ -28,9 +31,29 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s worker config error: %v\n", service, err)
 		os.Exit(1)
 	}
-	logger := logging.NewLogger(service, cfg.LogLevel)
+	info := buildinfo.Snapshot(service)
+	logger := logging.NewLogger(service, cfg.LogLevel).With(
+		slog.String("version", info.Version),
+		slog.String("git_sha", info.GitSHA),
+	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
+	pgStore, err := pg.Open(initCtx, pg.LoadConfigFromEnv())
+	cancelInit()
+	if err != nil {
+		logger.Error("connect postgres failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pgStore.Close()
+
+	deps := whale_ingest.Deps{
+		Store:           &adapters.WhaleIngestPGAdapter{Store: pgStore},
+		WSFactory:       whale_ingest.NewHLWSConnFactory(workerCfg.WSURL),
+		BackfillFetcher: whale_ingest.NewHLBackfillFetcher(workerCfg.APIURL),
+		Metrics:         reg,
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
@@ -46,11 +69,6 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				deps := whale_ingest.Deps{
-					WSFactory:       whale_ingest.NewHLWSConnFactory(workerCfg.WSURL),
-					BackfillFetcher: whale_ingest.NewHLBackfillFetcher(workerCfg.APIURL),
-					Metrics:         reg,
-				}
 				if wErr := whale_ingest.RunWorker(ctx, workerCfg, deps, logger); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}

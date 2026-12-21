@@ -9,10 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"echelonfi/internal/model/mq"
+	"echelonfi/internal/model/pg"
+	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/internal/workers/adapters"
 	"echelonfi/internal/workers/outbox_relay"
 )
 
@@ -28,9 +32,43 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s worker config error: %v\n", service, err)
 		os.Exit(1)
 	}
-	logger := logging.NewLogger(service, cfg.LogLevel)
+	info := buildinfo.Snapshot(service)
+	logger := logging.NewLogger(service, cfg.LogLevel).With(
+		slog.String("version", info.Version),
+		slog.String("git_sha", info.GitSHA),
+	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
+	pgStore, err := pg.Open(initCtx, pg.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect postgres failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pgStore.Close()
+
+	mqClient, err := mq.Open(initCtx, mq.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect nats jetstream failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer mqClient.Close()
+
+	if err = mqClient.EnsureStreams(initCtx); err != nil {
+		cancelInit()
+		logger.Error("ensure jetstream streams failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	cancelInit()
+
+	deps := outbox_relay.Deps{
+		Store:     &adapters.OutboxStoreAdapter{Store: pgStore},
+		Publisher: mqClient,
+		Metrics:   reg,
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
@@ -46,7 +84,6 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				deps := outbox_relay.Deps{Metrics: reg}
 				if wErr := outbox_relay.RunWorker(ctx, workerCfg, deps, logger); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}

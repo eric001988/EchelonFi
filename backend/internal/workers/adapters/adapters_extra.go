@@ -1,4 +1,4 @@
-package main
+package adapters
 
 import (
 	"context"
@@ -17,13 +17,13 @@ import (
 	"echelonfi/internal/workers/whale_ingest"
 )
 
-// outboxStoreAdapter 将 pg.Store 适配为 outbox_relay.Store。
-type outboxStoreAdapter struct{ store *pg.Store }
+// OutboxStoreAdapter 将 pg.Store 适配为 outbox_relay.Store。
+type OutboxStoreAdapter struct{ Store *pg.Store }
 
-var _ outbox_relay.Store = (*outboxStoreAdapter)(nil)
+var _ outbox_relay.Store = (*OutboxStoreAdapter)(nil)
 
-func (a *outboxStoreAdapter) ClaimBatch(ctx context.Context, lockedBy string, contractDigests []string, limit int32) ([]outbox_relay.OutboxMessage, error) {
-	rows, err := a.store.ClaimMsgOutboxBatch(ctx, lockedBy, contractDigests, limit)
+func (a *OutboxStoreAdapter) ClaimBatch(ctx context.Context, lockedBy string, contractDigests []string, limit int32) ([]outbox_relay.OutboxMessage, error) {
+	rows, err := a.Store.ClaimMsgOutboxBatch(ctx, lockedBy, contractDigests, limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim msg outbox batch: %w", err)
 	}
@@ -48,33 +48,33 @@ func (a *outboxStoreAdapter) ClaimBatch(ctx context.Context, lockedBy string, co
 	return out, nil
 }
 
-func (a *outboxStoreAdapter) MarkSent(ctx context.Context, eventID string) error {
-	if err := a.store.MarkMsgOutboxSent(ctx, eventID); err != nil {
+func (a *OutboxStoreAdapter) MarkSent(ctx context.Context, eventID string) error {
+	if err := a.Store.MarkMsgOutboxSent(ctx, eventID); err != nil {
 		return fmt.Errorf("mark outbox sent: %w", err)
 	}
 	return nil
 }
 
-func (a *outboxStoreAdapter) MarkRetry(ctx context.Context, eventID string, retryDelaySec int32, lastError string) error {
-	if err := a.store.MarkMsgOutboxRetry(ctx, eventID, retryDelaySec, lastError); err != nil {
+func (a *OutboxStoreAdapter) MarkRetry(ctx context.Context, eventID string, retryDelaySec int32, lastError string) error {
+	if err := a.Store.MarkMsgOutboxRetry(ctx, eventID, retryDelaySec, lastError); err != nil {
 		return fmt.Errorf("mark outbox retry: %w", err)
 	}
 	return nil
 }
 
-func (a *outboxStoreAdapter) MarkDead(ctx context.Context, eventID, lastError string) error {
-	if err := a.store.MarkMsgOutboxDead(ctx, eventID, lastError); err != nil {
+func (a *OutboxStoreAdapter) MarkDead(ctx context.Context, eventID, lastError string) error {
+	if err := a.Store.MarkMsgOutboxDead(ctx, eventID, lastError); err != nil {
 		return fmt.Errorf("mark outbox dead: %w", err)
 	}
 	return nil
 }
 
-// auditCHAdapter 将 ch.Client 适配为 audit_logger.CHLogWriter。
-type auditCHAdapter struct{ client *ch.Client }
+// AuditCHAdapter 将 ch.Client 适配为 audit_logger.CHLogWriter。
+type AuditCHAdapter struct{ Client *ch.Client }
 
-var _ audit_logger.CHLogWriter = (*auditCHAdapter)(nil)
+var _ audit_logger.CHLogWriter = (*AuditCHAdapter)(nil)
 
-func (a *auditCHAdapter) WriteUserOperationLogs(ctx context.Context, rows []audit_logger.UserOperationLog) error {
+func (a *AuditCHAdapter) WriteUserOperationLogs(ctx context.Context, rows []audit_logger.UserOperationLog) error {
 	chRows := make([]ch.AuditEventRow, len(rows))
 	for i := range rows {
 		chRows[i] = ch.AuditEventRow{
@@ -94,19 +94,19 @@ func (a *auditCHAdapter) WriteUserOperationLogs(ctx context.Context, rows []audi
 			IngestedAtMs:       rows[i].IngestedAtMs,
 		}
 	}
-	if err := a.client.WriteAuditEvents(ctx, chRows); err != nil {
+	if err := a.Client.WriteAuditEvents(ctx, chRows); err != nil {
 		return fmt.Errorf("write audit events: %w", err)
 	}
 	return nil
 }
 
-// tradeCollectorPGAdapter 将 pg.Store 适配为 trade_collector.LeaseStore。
-type tradeCollectorPGAdapter struct{ store *pg.Store }
+// TradeCollectorPGAdapter 将 pg.Store 适配为 trade_collector.LeaseStore。
+type TradeCollectorPGAdapter struct{ Store *pg.Store }
 
-var _ trade_collector.LeaseStore = (*tradeCollectorPGAdapter)(nil)
+var _ trade_collector.LeaseStore = (*TradeCollectorPGAdapter)(nil)
 
-func (a *tradeCollectorPGAdapter) ClaimShardLease(ctx context.Context, shardID, serviceName string, shardIndex, shardCount int32, network, owner string, ttlSec int32) (trade_collector.ShardLease, error) {
-	row, err := a.store.ClaimShardLease(ctx, pg.ClaimShardLeaseParams{
+func (a *TradeCollectorPGAdapter) ClaimShardLease(ctx context.Context, shardID, serviceName string, shardIndex, shardCount int32, network, owner string, ttlSec int32) (trade_collector.ShardLease, error) {
+	row, err := a.Store.ClaimShardLease(ctx, pg.ClaimShardLeaseParams{
 		ShardID:     shardID,
 		ServiceName: serviceName,
 		ShardIndex:  shardIndex,
@@ -121,8 +121,8 @@ func (a *tradeCollectorPGAdapter) ClaimShardLease(ctx context.Context, shardID, 
 	return toCollectorLease(row), nil
 }
 
-func (a *tradeCollectorPGAdapter) RenewShardLease(ctx context.Context, shardID, owner string, fenceToken int64, ttlSec, assignedCoins int32) (trade_collector.ShardLease, error) {
-	row, err := a.store.RenewShardLease(ctx, pg.RenewShardLeaseParams{
+func (a *TradeCollectorPGAdapter) RenewShardLease(ctx context.Context, shardID, owner string, fenceToken int64, ttlSec, assignedCoins int32) (trade_collector.ShardLease, error) {
+	row, err := a.Store.RenewShardLease(ctx, pg.RenewShardLeaseParams{
 		ShardID:       shardID,
 		Owner:         owner,
 		FenceToken:    fenceToken,
@@ -135,23 +135,23 @@ func (a *tradeCollectorPGAdapter) RenewShardLease(ctx context.Context, shardID, 
 	return toCollectorLease(row), nil
 }
 
-func (a *tradeCollectorPGAdapter) ClearShardDrainingOwner(ctx context.Context, shardID, drainingOwner string) error {
-	if err := a.store.ClearShardDrainingOwner(ctx, shardID, drainingOwner); err != nil {
+func (a *TradeCollectorPGAdapter) ClearShardDrainingOwner(ctx context.Context, shardID, drainingOwner string) error {
+	if err := a.Store.ClearShardDrainingOwner(ctx, shardID, drainingOwner); err != nil {
 		return fmt.Errorf("clear shard draining owner: %w", err)
 	}
 	return nil
 }
 
-func (a *tradeCollectorPGAdapter) CountActiveShardHandovers(ctx context.Context, serviceName string) (int64, error) {
-	cnt, err := a.store.CountActiveShardHandovers(ctx, serviceName)
+func (a *TradeCollectorPGAdapter) CountActiveShardHandovers(ctx context.Context, serviceName string) (int64, error) {
+	cnt, err := a.Store.CountActiveShardHandovers(ctx, serviceName)
 	if err != nil {
 		return 0, fmt.Errorf("count active shard handovers: %w", err)
 	}
 	return cnt, nil
 }
 
-func (a *tradeCollectorPGAdapter) GetSyncWatermark(ctx context.Context, taskType, network, scopeKey string) (trade_collector.SyncWatermark, bool, error) {
-	row, err := a.store.GetSyncWatermark(ctx, taskType, network, scopeKey)
+func (a *TradeCollectorPGAdapter) GetSyncWatermark(ctx context.Context, taskType, network, scopeKey string) (trade_collector.SyncWatermark, bool, error) {
+	row, err := a.Store.GetSyncWatermark(ctx, taskType, network, scopeKey)
 	if err != nil {
 		if pg.IsNotFound(err) {
 			return trade_collector.SyncWatermark{}, false, nil
@@ -177,7 +177,7 @@ func (a *tradeCollectorPGAdapter) GetSyncWatermark(ctx context.Context, taskType
 	}, true, nil
 }
 
-func (a *tradeCollectorPGAdapter) AdvanceSyncWatermarkMonotonic(ctx context.Context, taskType, network, scopeKey string, lastSyncedMs, earliestMs, recordsAdded int64) error {
+func (a *TradeCollectorPGAdapter) AdvanceSyncWatermarkMonotonic(ctx context.Context, taskType, network, scopeKey string, lastSyncedMs, earliestMs, recordsAdded int64) error {
 	var lPtr, ePtr *int64
 	if lastSyncedMs > 0 {
 		lPtr = &lastSyncedMs
@@ -185,7 +185,7 @@ func (a *tradeCollectorPGAdapter) AdvanceSyncWatermarkMonotonic(ctx context.Cont
 	if earliestMs > 0 {
 		ePtr = &earliestMs
 	}
-	if _, err := a.store.AdvanceSyncWatermarkMonotonic(ctx, pg.AdvanceSyncWatermarkParams{
+	if _, err := a.Store.AdvanceSyncWatermarkMonotonic(ctx, pg.AdvanceSyncWatermarkParams{
 		TaskType:              taskType,
 		Network:               network,
 		ScopeKey:              scopeKey,
@@ -198,15 +198,15 @@ func (a *tradeCollectorPGAdapter) AdvanceSyncWatermarkMonotonic(ctx context.Cont
 	return nil
 }
 
-func (a *tradeCollectorPGAdapter) MarkSyncWatermarkFailed(ctx context.Context, taskType, network, scopeKey, lastErr string) error {
-	if err := a.store.MarkSyncWatermarkFailed(ctx, taskType, network, scopeKey, lastErr); err != nil {
+func (a *TradeCollectorPGAdapter) MarkSyncWatermarkFailed(ctx context.Context, taskType, network, scopeKey, lastErr string) error {
+	if err := a.Store.MarkSyncWatermarkFailed(ctx, taskType, network, scopeKey, lastErr); err != nil {
 		return fmt.Errorf("mark sync watermark failed: %w", err)
 	}
 	return nil
 }
 
-func (a *tradeCollectorPGAdapter) ListActiveUniverseCoins(ctx context.Context, network string) ([]trade_collector.UniverseCoin, error) {
-	rows, err := a.store.ListActiveUniverseCoins(ctx, network)
+func (a *TradeCollectorPGAdapter) ListActiveUniverseCoins(ctx context.Context, network string) ([]trade_collector.UniverseCoin, error) {
+	rows, err := a.Store.ListActiveUniverseCoins(ctx, network)
 	if err != nil {
 		return nil, fmt.Errorf("list active universe coins: %w", err)
 	}
@@ -237,10 +237,10 @@ func (a *tradeCollectorPGAdapter) ListActiveUniverseCoins(ctx context.Context, n
 	return out, nil
 }
 
-func (a *tradeCollectorPGAdapter) UpsertUniverseCoin(ctx context.Context, coin trade_collector.UniverseCoin) error {
+func (a *TradeCollectorPGAdapter) UpsertUniverseCoin(ctx context.Context, coin trade_collector.UniverseCoin) error {
 	maxLev := coin.MaxLeverage
 	szDec := coin.SzDecimals
-	if _, err := a.store.UpsertUniverseCoin(ctx, pg.UpsertUniverseCoinParams{
+	if _, err := a.Store.UpsertUniverseCoin(ctx, pg.UpsertUniverseCoinParams{
 		Network:         coin.Network,
 		Coin:            coin.Coin,
 		Tier:            coin.Tier,
@@ -283,12 +283,12 @@ func toCollectorLease(r pg.CollectorShardLease) trade_collector.ShardLease {
 	}
 }
 
-// tradeCollectorCHAdapter 将 ch.Client 适配为 trade_collector.CHWriter。
-type tradeCollectorCHAdapter struct{ client *ch.Client }
+// TradeCollectorCHAdapter 将 ch.Client 适配为 trade_collector.CHWriter。
+type TradeCollectorCHAdapter struct{ Client *ch.Client }
 
-var _ trade_collector.CHWriter = (*tradeCollectorCHAdapter)(nil)
+var _ trade_collector.CHWriter = (*TradeCollectorCHAdapter)(nil)
 
-func (a *tradeCollectorCHAdapter) WriteMarketTradesSlice(ctx context.Context, rows []trade_collector.MarketTrade) error {
+func (a *TradeCollectorCHAdapter) WriteMarketTradesSlice(ctx context.Context, rows []trade_collector.MarketTrade) error {
 	chRows := make([]ch.MarketTradeSliceRow, len(rows))
 	for i := range rows {
 		chRows[i] = ch.MarketTradeSliceRow{
@@ -310,13 +310,13 @@ func (a *tradeCollectorCHAdapter) WriteMarketTradesSlice(ctx context.Context, ro
 			Source:       rows[i].Source,
 		}
 	}
-	if err := a.client.WriteMarketTradesSlice(ctx, chRows); err != nil {
+	if err := a.Client.WriteMarketTradesSlice(ctx, chRows); err != nil {
 		return fmt.Errorf("write market trades slice: %w", err)
 	}
 	return nil
 }
 
-func (a *tradeCollectorCHAdapter) WriteMarketCandles(ctx context.Context, rows []trade_collector.MarketCandle) error {
+func (a *TradeCollectorCHAdapter) WriteMarketCandles(ctx context.Context, rows []trade_collector.MarketCandle) error {
 	chRows := make([]ch.MarketCandleRow, len(rows))
 	for i := range rows {
 		chRows[i] = ch.MarketCandleRow{
@@ -337,19 +337,19 @@ func (a *tradeCollectorCHAdapter) WriteMarketCandles(ctx context.Context, rows [
 			Source:       rows[i].Source,
 		}
 	}
-	if err := a.client.WriteMarketCandles(ctx, chRows); err != nil {
+	if err := a.Client.WriteMarketCandles(ctx, chRows); err != nil {
 		return fmt.Errorf("write market candles: %w", err)
 	}
 	return nil
 }
 
-// whaleIngestPGAdapter 将 pg.Store 适配为 whale_ingest.SignalOutboxStore。
-type whaleIngestPGAdapter struct{ store *pg.Store }
+// WhaleIngestPGAdapter 将 pg.Store 适配为 whale_ingest.SignalOutboxStore。
+type WhaleIngestPGAdapter struct{ Store *pg.Store }
 
-var _ whale_ingest.SignalOutboxStore = (*whaleIngestPGAdapter)(nil)
+var _ whale_ingest.SignalOutboxStore = (*WhaleIngestPGAdapter)(nil)
 
-func (a *whaleIngestPGAdapter) ListActiveWhales(ctx context.Context, signalNetwork whale_ingest.Network) ([]whale_ingest.WhaleKey, error) {
-	rows, err := a.store.ListActiveWhales(ctx)
+func (a *WhaleIngestPGAdapter) ListActiveWhales(ctx context.Context, signalNetwork whale_ingest.Network) ([]whale_ingest.WhaleKey, error) {
+	rows, err := a.Store.ListActiveWhales(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active whales: %w", err)
 	}
@@ -365,11 +365,11 @@ func (a *whaleIngestPGAdapter) ListActiveWhales(ctx context.Context, signalNetwo
 	return out, nil
 }
 
-func (a *whaleIngestPGAdapter) PersistBundle(ctx context.Context, bundle whale_ingest.SignalPersistenceBundle) (string, bool, error) {
+func (a *WhaleIngestPGAdapter) PersistBundle(ctx context.Context, bundle whale_ingest.SignalPersistenceBundle) (string, bool, error) {
 	var sigID string
 	inserted := false
-	err := a.store.RunInTx(ctx, func(txCtx context.Context) error {
-		sig, sErr := a.store.InsertSignalOnConflictDoNothing(txCtx, pg.InsertSignalParams{
+	err := a.Store.RunInTx(ctx, func(txCtx context.Context) error {
+		sig, sErr := a.Store.InsertSignalOnConflictDoNothing(txCtx, pg.InsertSignalParams{
 			SignalNetwork:  string(bundle.Fill.SignalNetwork),
 			WhaleAddress:   strings.ToLower(bundle.Fill.WhaleAddress),
 			Coin:           bundle.Fill.Coin,
@@ -398,7 +398,7 @@ func (a *whaleIngestPGAdapter) PersistBundle(ctx context.Context, bundle whale_i
 		sigID = sig.ID
 		inserted = true
 		for _, rec := range bundle.OutboxRecords {
-			if _, oErr := a.store.InsertMsgOutbox(txCtx, pg.InsertMsgOutboxParams{
+			if _, oErr := a.Store.InsertMsgOutbox(txCtx, pg.InsertMsgOutboxParams{
 				EventID:           rec.EventID,
 				StreamName:        rec.StreamName,
 				Subject:           rec.Subject,
@@ -419,8 +419,8 @@ func (a *whaleIngestPGAdapter) PersistBundle(ctx context.Context, bundle whale_i
 	return sigID, inserted, nil
 }
 
-func (a *whaleIngestPGAdapter) LoadWatermark(ctx context.Context, key whale_ingest.WhaleKey) (int64, bool, error) {
-	row, err := a.store.GetSyncWatermark(ctx, "whale_user_fills", string(key.SignalNetwork), strings.ToLower(key.WhaleAddress))
+func (a *WhaleIngestPGAdapter) LoadWatermark(ctx context.Context, key whale_ingest.WhaleKey) (int64, bool, error) {
+	row, err := a.Store.GetSyncWatermark(ctx, "whale_user_fills", string(key.SignalNetwork), strings.ToLower(key.WhaleAddress))
 	if err != nil {
 		if pg.IsNotFound(err) {
 			return 0, false, nil
@@ -433,8 +433,8 @@ func (a *whaleIngestPGAdapter) LoadWatermark(ctx context.Context, key whale_inge
 	return *row.LastSyncedTimeMs, true, nil
 }
 
-func (a *whaleIngestPGAdapter) AdvanceWatermark(ctx context.Context, key whale_ingest.WhaleKey, syncedTimeMs int64) error {
-	if _, err := a.store.AdvanceSyncWatermarkMonotonic(ctx, pg.AdvanceSyncWatermarkParams{
+func (a *WhaleIngestPGAdapter) AdvanceWatermark(ctx context.Context, key whale_ingest.WhaleKey, syncedTimeMs int64) error {
+	if _, err := a.Store.AdvanceSyncWatermarkMonotonic(ctx, pg.AdvanceSyncWatermarkParams{
 		TaskType:           "whale_user_fills",
 		Network:            string(key.SignalNetwork),
 		ScopeKey:           strings.ToLower(key.WhaleAddress),
@@ -446,23 +446,23 @@ func (a *whaleIngestPGAdapter) AdvanceWatermark(ctx context.Context, key whale_i
 	return nil
 }
 
-func (a *whaleIngestPGAdapter) MarkWatermarkFailed(ctx context.Context, key whale_ingest.WhaleKey, errMsg string) error {
-	if err := a.store.MarkSyncWatermarkFailed(ctx, "whale_user_fills", string(key.SignalNetwork), strings.ToLower(key.WhaleAddress), errMsg); err != nil {
+func (a *WhaleIngestPGAdapter) MarkWatermarkFailed(ctx context.Context, key whale_ingest.WhaleKey, errMsg string) error {
+	if err := a.Store.MarkSyncWatermarkFailed(ctx, "whale_user_fills", string(key.SignalNetwork), strings.ToLower(key.WhaleAddress), errMsg); err != nil {
 		return fmt.Errorf("mark whale watermark failed: %w", err)
 	}
 	return nil
 }
 
-// intelPGAdapter 将 pg.Store 适配为 intel_scraper.ConfigLoader 与 OutboxWriter。
-type intelPGAdapter struct{ store *pg.Store }
+// IntelPGAdapter 将 pg.Store 适配为 intel_scraper.ConfigLoader 与 OutboxWriter。
+type IntelPGAdapter struct{ Store *pg.Store }
 
 var (
-	_ intel_scraper.ConfigLoader = (*intelPGAdapter)(nil)
-	_ intel_scraper.OutboxWriter = (*intelPGAdapter)(nil)
+	_ intel_scraper.ConfigLoader = (*IntelPGAdapter)(nil)
+	_ intel_scraper.OutboxWriter = (*IntelPGAdapter)(nil)
 )
 
-func (a *intelPGAdapter) ListSources(ctx context.Context) ([]intel_scraper.SourceConfig, error) {
-	rows, err := a.store.ListIntelSources(ctx)
+func (a *IntelPGAdapter) ListSources(ctx context.Context) ([]intel_scraper.SourceConfig, error) {
+	rows, err := a.Store.ListIntelSources(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list intel sources: %w", err)
 	}
@@ -489,8 +489,8 @@ func (a *intelPGAdapter) ListSources(ctx context.Context) ([]intel_scraper.Sourc
 	return out, nil
 }
 
-func (a *intelPGAdapter) ListActiveCategories(ctx context.Context) ([]intel_scraper.CategoryTaxonomy, error) {
-	rows, err := a.store.ListActiveIntelCategories(ctx)
+func (a *IntelPGAdapter) ListActiveCategories(ctx context.Context) ([]intel_scraper.CategoryTaxonomy, error) {
+	rows, err := a.Store.ListActiveIntelCategories(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active intel categories: %w", err)
 	}
@@ -511,8 +511,8 @@ func (a *intelPGAdapter) ListActiveCategories(ctx context.Context) ([]intel_scra
 	return out, nil
 }
 
-func (a *intelPGAdapter) ListActiveAssetAliases(ctx context.Context, network string) ([]intel_scraper.AssetAlias, error) {
-	rows, err := a.store.ListActiveIntelAssetAliases(ctx, network)
+func (a *IntelPGAdapter) ListActiveAssetAliases(ctx context.Context, network string) ([]intel_scraper.AssetAlias, error) {
+	rows, err := a.Store.ListActiveIntelAssetAliases(ctx, network)
 	if err != nil {
 		return nil, fmt.Errorf("list active intel asset aliases: %w", err)
 	}
@@ -533,8 +533,8 @@ func (a *intelPGAdapter) ListActiveAssetAliases(ctx context.Context, network str
 	return out, nil
 }
 
-func (a *intelPGAdapter) UpdateSourceHealth(ctx context.Context, sourceKey string, succeeded bool, itemsSynced int64, lastError string) error {
-	if err := a.store.UpdateIntelSourceHealth(ctx, pg.UpdateIntelSourceHealthParams{
+func (a *IntelPGAdapter) UpdateSourceHealth(ctx context.Context, sourceKey string, succeeded bool, itemsSynced int64, lastError string) error {
+	if err := a.Store.UpdateIntelSourceHealth(ctx, pg.UpdateIntelSourceHealthParams{
 		SourceKey:       sourceKey,
 		Succeeded:       succeeded,
 		SyncedItemDelta: itemsSynced,
@@ -545,12 +545,12 @@ func (a *intelPGAdapter) UpdateSourceHealth(ctx context.Context, sourceKey strin
 	return nil
 }
 
-func (a *intelPGAdapter) InsertOutboxEvent(ctx context.Context, evt intel_scraper.OutboxEvent) error {
+func (a *IntelPGAdapter) InsertOutboxEvent(ctx context.Context, evt intel_scraper.OutboxEvent) error {
 	hdrBytes, err := json.Marshal(evt.Headers)
 	if err != nil {
 		return fmt.Errorf("marshal intel outbox headers: %w", err)
 	}
-	if _, err = a.store.InsertMsgOutbox(ctx, pg.InsertMsgOutboxParams{
+	if _, err = a.Store.InsertMsgOutbox(ctx, pg.InsertMsgOutboxParams{
 		EventID:           evt.EventID,
 		StreamName:        evt.StreamName,
 		Subject:           evt.Subject,
@@ -565,12 +565,12 @@ func (a *intelPGAdapter) InsertOutboxEvent(ctx context.Context, evt intel_scrape
 	return nil
 }
 
-// intelCHAdapter 将 ch.Client 适配为 intel_scraper.MediaWriter。
-type intelCHAdapter struct{ client *ch.Client }
+// IntelCHAdapter 将 ch.Client 适配为 intel_scraper.MediaWriter。
+type IntelCHAdapter struct{ Client *ch.Client }
 
-var _ intel_scraper.MediaWriter = (*intelCHAdapter)(nil)
+var _ intel_scraper.MediaWriter = (*IntelCHAdapter)(nil)
 
-func (a *intelCHAdapter) WriteMediaItems(ctx context.Context, items []intel_scraper.MediaItem) error {
+func (a *IntelCHAdapter) WriteMediaItems(ctx context.Context, items []intel_scraper.MediaItem) error {
 	rows := make([]ch.IntelMediaItemRow, len(items))
 	for i := range items {
 		rows[i] = ch.IntelMediaItemRow{
@@ -599,20 +599,20 @@ func (a *intelCHAdapter) WriteMediaItems(ctx context.Context, items []intel_scra
 			ClassifierHash:         items[i].ClassifierHash,
 		}
 	}
-	if err := a.client.WriteIntelMediaItems(ctx, rows); err != nil {
+	if err := a.Client.WriteIntelMediaItems(ctx, rows); err != nil {
 		return fmt.Errorf("write intel media items: %w", err)
 	}
 	return nil
 }
 
-func (a *intelCHAdapter) WriteAssetCategoryEvents(_ context.Context, events []intel_scraper.AssetCategoryEvent) error {
+func (a *IntelCHAdapter) WriteAssetCategoryEvents(_ context.Context, events []intel_scraper.AssetCategoryEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
 	return errors.New("ch.Client WriteAssetCategoryEvents facade not yet exposed")
 }
 
-func (a *intelCHAdapter) WriteMacroIndices(_ context.Context, items []intel_scraper.MacroIndexItem) error {
+func (a *IntelCHAdapter) WriteMacroIndices(_ context.Context, items []intel_scraper.MacroIndexItem) error {
 	if len(items) == 0 {
 		return nil
 	}

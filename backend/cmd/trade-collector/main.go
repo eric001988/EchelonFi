@@ -9,10 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"echelonfi/internal/model/ch"
+	"echelonfi/internal/model/pg"
+	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/internal/workers/adapters"
 	"echelonfi/internal/workers/trade_collector"
 )
 
@@ -28,9 +32,41 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s worker config error: %v\n", service, err)
 		os.Exit(1)
 	}
-	logger := logging.NewLogger(service, cfg.LogLevel)
+	info := buildinfo.Snapshot(service)
+	logger := logging.NewLogger(service, cfg.LogLevel).With(
+		slog.String("version", info.Version),
+		slog.String("git_sha", info.GitSHA),
+	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
+	pgStore, err := pg.Open(initCtx, pg.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect postgres failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pgStore.Close()
+
+	chClient, err := ch.Open(initCtx, ch.LoadConfigFromEnv())
+	cancelInit()
+	if err != nil {
+		logger.Error("connect clickhouse failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer func() {
+		if cErr := chClient.Close(); cErr != nil {
+			logger.Warn("close clickhouse client failed", slog.String("error", cErr.Error()))
+		}
+	}()
+
+	deps := trade_collector.Deps{
+		LeaseStore:   &adapters.TradeCollectorPGAdapter{Store: pgStore},
+		CHWriter:     &adapters.TradeCollectorCHAdapter{Client: chClient},
+		MarketSource: trade_collector.NewHLMarketSource(workerCfg.APIURL, workerCfg.WSURL),
+		Metrics:      reg,
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
@@ -46,10 +82,6 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				deps := trade_collector.Deps{
-					MarketSource: trade_collector.NewHLMarketSource(workerCfg.APIURL, workerCfg.WSURL),
-					Metrics:      reg,
-				}
 				if wErr := trade_collector.RunWorker(ctx, workerCfg, deps, logger); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}

@@ -153,7 +153,7 @@ func buildBundleTasks(
 ) ([]bundleTask, error) {
 	auditConsumer, err := mqClient.NewPullConsumer(ctx, mq.ConsumerConfig{
 		Stream:        mq.StreamAuditLog,
-		Durable:       "audit-logger-bundle",
+		Durable:       config.String("AUDIT_DURABLE", "audit-logger"),
 		FilterSubject: "audit.>",
 	})
 	if err != nil {
@@ -161,7 +161,7 @@ func buildBundleTasks(
 	}
 	intelCmdConsumer, err := mqClient.NewPullConsumer(ctx, mq.ConsumerConfig{
 		Stream:        intel_scraper.StreamCmdWork,
-		Durable:       "intel-scraper-cmd-bundle",
+		Durable:       config.String("INTEL_CMD_DURABLE", "intel-scraper-cmd"),
 		FilterSubject: intel_scraper.SubjectCmdIntelScrape,
 	})
 	if err != nil {
@@ -197,7 +197,7 @@ func buildBundleTasks(
 		logger.Warn("GEMINI_API_KEY not configured; decision-worker running in degraded rule-only mode")
 	}
 
-	intelPG := &intelPGAdapter{store: pgStore}
+	intelPG := &adapters.IntelPGAdapter{Store: pgStore}
 	decPG := &adapters.DecisionPGAdapter{Store: pgStore}
 	radarPG := &adapters.RadarPGAdapter{Store: pgStore}
 
@@ -206,8 +206,8 @@ func buildBundleTasks(
 			name: "trade-collector",
 			run: func(wCtx context.Context, l *slog.Logger) error {
 				return trade_collector.RunWorker(wCtx, tcCfg, trade_collector.Deps{
-					LeaseStore:   &tradeCollectorPGAdapter{store: pgStore},
-					CHWriter:     &tradeCollectorCHAdapter{client: chClient},
+					LeaseStore:   &adapters.TradeCollectorPGAdapter{Store: pgStore},
+					CHWriter:     &adapters.TradeCollectorCHAdapter{Client: chClient},
 					MarketSource: trade_collector.NewHLMarketSource(config.String("HL_MAINNET_API_URL", ""), config.String("HL_MAINNET_WS_URL", "")),
 					Metrics:      reg,
 				}, l)
@@ -217,7 +217,7 @@ func buildBundleTasks(
 			name: "whale-ingest",
 			run: func(wCtx context.Context, l *slog.Logger) error {
 				return whale_ingest.RunWorker(wCtx, wiCfg, whale_ingest.Deps{
-					Store:           &whaleIngestPGAdapter{store: pgStore},
+					Store:           &adapters.WhaleIngestPGAdapter{Store: pgStore},
 					WSFactory:       whale_ingest.NewHLWSConnFactory(config.String("HL_MAINNET_WS_URL", "")),
 					BackfillFetcher: whale_ingest.NewHLBackfillFetcher(config.String("HL_MAINNET_API_URL", "")),
 					Metrics:         reg,
@@ -229,7 +229,7 @@ func buildBundleTasks(
 			run: func(wCtx context.Context, l *slog.Logger) error {
 				return intel_scraper.Run(wCtx, intel_scraper.Config{}, intel_scraper.Deps{
 					ConfigLoader: intelPG,
-					MediaWriter:  &intelCHAdapter{client: chClient},
+					MediaWriter:  &adapters.IntelCHAdapter{Client: chClient},
 					OutboxWriter: intelPG,
 					UnitOfWork:   pgStore,
 					Publisher:    mqClient,
@@ -272,7 +272,7 @@ func buildBundleTasks(
 			run: func(wCtx context.Context, l *slog.Logger) error {
 				return audit_logger.RunWorker(wCtx, alCfg, audit_logger.Deps{
 					Consumer: auditConsumer,
-					CHWriter: &auditCHAdapter{client: chClient},
+					CHWriter: &adapters.AuditCHAdapter{Client: chClient},
 					Metrics:  reg,
 				}, l)
 			},
@@ -281,7 +281,7 @@ func buildBundleTasks(
 			name: "outbox-relay",
 			run: func(wCtx context.Context, l *slog.Logger) error {
 				return outbox_relay.RunWorker(wCtx, orCfg, outbox_relay.Deps{
-					Store:     &outboxStoreAdapter{store: pgStore},
+					Store:     &adapters.OutboxStoreAdapter{Store: pgStore},
 					Publisher: mqClient,
 					Metrics:   reg,
 				}, l)

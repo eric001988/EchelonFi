@@ -9,10 +9,15 @@ import (
 	"sync"
 	"time"
 
+	"echelonfi/internal/model/ch"
+	"echelonfi/internal/model/mq"
+	"echelonfi/internal/model/pg"
+	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/internal/workers/adapters"
 	"echelonfi/internal/workers/intel_scraper"
 )
 
@@ -39,7 +44,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	logger := logging.NewLogger(service, cfg.LogLevel)
+	info := buildinfo.Snapshot(service)
+	logger := logging.NewLogger(service, cfg.LogLevel).With(
+		slog.String("version", info.Version),
+		slog.String("git_sha", info.GitSHA),
+	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
 
@@ -50,12 +59,66 @@ func main() {
 		Concurrency:          concurrency,
 		DrainTimeout:         cfg.DrainTimeout,
 		ContractDigest:       config.String("CONTRACT_DIGEST", ""),
-		ProducerBuildSHA:     config.String("BUILD_SHA", ""),
+		ProducerBuildSHA:     config.String("BUILD_SHA", info.GitSHA),
 	}
+
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
+	pgStore, err := pg.Open(initCtx, pg.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect postgres failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pgStore.Close()
+
+	chClient, err := ch.Open(initCtx, ch.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect clickhouse failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer func() {
+		if cErr := chClient.Close(); cErr != nil {
+			logger.Warn("close clickhouse client failed", slog.String("error", cErr.Error()))
+		}
+	}()
+
+	mqClient, err := mq.Open(initCtx, mq.LoadConfigFromEnv())
+	if err != nil {
+		cancelInit()
+		logger.Error("connect nats jetstream failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer mqClient.Close()
+
+	if err = mqClient.EnsureStreams(initCtx); err != nil {
+		cancelInit()
+		logger.Error("ensure jetstream streams failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	// 共享 Durable 消费者组：双版本并行热切换时由 JetStream 自动均衡分配，旧进程 SIGTERM 后停拉排空。
+	cmdConsumer, err := mqClient.NewPullConsumer(initCtx, mq.ConsumerConfig{
+		Stream:        intel_scraper.StreamCmdWork,
+		Durable:       config.String("INTEL_CMD_DURABLE", "intel-scraper-cmd"),
+		FilterSubject: intel_scraper.SubjectCmdIntelScrape,
+	})
+	cancelInit()
+	if err != nil {
+		logger.Error("create intel cmd consumer failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	intelPG := &adapters.IntelPGAdapter{Store: pgStore}
 	deps := intel_scraper.Deps{
-		Metrics: reg,
+		ConfigLoader: intelPG,
+		MediaWriter:  &adapters.IntelCHAdapter{Client: chClient},
+		OutboxWriter: intelPG,
+		UnitOfWork:   pgStore,
+		Publisher:    mqClient,
+		CmdConsumer:  cmdConsumer,
+		Metrics:      reg,
 	}
-	logger.Warn("intel-scraper running with unbound L5 storage adapters (pending worker-bundle wiring)")
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())

@@ -56,3 +56,20 @@ export const ECHELON_PREFIX = {
   admin: "/echelon.admin.",
   stream: "/echelon.stream.",
 } as const;
+
+export type RpcMethodKind = "unary" | "server_streaming";
+
+export interface RpcMethodMeta<TPath extends string = string> {
+  readonly path: TPath;
+  readonly kind: RpcMethodKind;
+}
+
+export interface ServiceDescriptorMeta<
+  TTypeName extends string = string,
+  TMethods extends Readonly<Record<string, RpcMethodMeta>> = Readonly<
+    Record<string, RpcMethodMeta>
+  >,
+> {
+  readonly typeName: TTypeName;
+  readonly methods: TMethods;
+}

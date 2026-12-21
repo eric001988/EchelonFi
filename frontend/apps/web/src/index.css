@@ -1,3 +1,36 @@
 @import "tailwindcss";
 @import "@echelonfi/ui/theme.css";
 @source "../../../packages/ui/src";
+
+@layer base {
+  :root {
+    --ef-bg: #0b0e14;
+    --ef-panel: #11161f;
+    --ef-panel-alt: #151c27;
+    --ef-border: #1f2937;
+    --ef-border-strong: #2f3d52;
+    --ef-text: #e6edf3;
+    --ef-muted: #8b98a8;
+    --ef-accent: #2dd4bf;
+    --ef-up: #10b981;
+    --ef-down: #f43f5e;
+    --ef-warn: #f59e0b;
+    --ef-info: #38bdf8;
+  }
+
+  html,
+  body {
+    background-color: var(--ef-bg);
+    color: var(--ef-text);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #243041 transparent;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

@@ -37,6 +37,8 @@
     "vitest": "^3.2.4"
   },
   "dependencies": {
-    "@bufbuild/protobuf": "^2.2.5"
+    "@bufbuild/protobuf": "^2.2.5",
+    "@connectrpc/connect": "^2.4.2",
+    "@connectrpc/connect-web": "^2.4.2"
   }
 }

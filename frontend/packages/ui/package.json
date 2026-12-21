@@ -29,5 +29,9 @@
     "tailwindcss": "^4.1.11",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "lightweight-charts": "^5.4.0",
+    "lucide-react": "^1.94.0"
   }
 }

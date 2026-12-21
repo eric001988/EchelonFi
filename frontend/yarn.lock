@@ -327,6 +327,25 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@connectrpc/connect-web@npm:^2.4.2":
+  version: 2.4.2
+  resolution: "@connectrpc/connect-web@npm:2.4.2"
+  peerDependencies:
+    "@bufbuild/protobuf": ^2.7.0
+    "@connectrpc/connect": 2.4.2
+  checksum: 10c0/f601b2dec8e77d5d896ae1c1f7c464eed1e989f5d9d8da24909dcc6b62115a75d50774d86efd68a0358e4dcb8487fac317c67a745015b6a9fb7f5d34d31198b7
+  languageName: node
+  linkType: hard
+
+"@connectrpc/connect@npm:^2.4.2":
+  version: 2.4.2
+  resolution: "@connectrpc/connect@npm:2.4.2"
+  peerDependencies:
+    "@bufbuild/protobuf": ^2.7.0
+  checksum: 10c0/6a40fd138df39eef701a2845593ec756340acb490d8c63dd4b6c267b6f2aa046d12f8ce06461bf496f0b2e91dc57adb6ec19b804688c072e324ddc354225e572
+  languageName: node
+  linkType: hard
+
 "@echelonfi/admin@workspace:apps/admin":
   version: 0.0.0-use.local
   resolution: "@echelonfi/admin@workspace:apps/admin"
@@ -339,6 +358,7 @@ __metadata:
     "@types/react": "npm:^19.1.8"
     "@types/react-dom": "npm:^19.1.6"
     "@vitejs/plugin-react": "npm:^4.6.0"
+    lucide-react: "npm:^1.94.0"
     react: "npm:^19.1.0"
     react-dom: "npm:^19.1.0"
     tailwindcss: "npm:^4.1.11"
@@ -353,6 +373,8 @@ __metadata:
   resolution: "@echelonfi/proto-client@workspace:packages/proto-client"
   dependencies:
     "@bufbuild/protobuf": "npm:^2.2.5"
+    "@connectrpc/connect": "npm:^2.4.2"
+    "@connectrpc/connect-web": "npm:^2.4.2"
     typescript: "npm:^5.8.3"
     vitest: "npm:^3.2.4"
   languageName: unknown
@@ -364,6 +386,8 @@ __metadata:
   dependencies:
     "@types/react": "npm:^19.1.8"
     "@types/react-dom": "npm:^19.1.6"
+    lightweight-charts: "npm:^5.4.0"
+    lucide-react: "npm:^1.94.0"
     react: "npm:^19.1.0"
     react-dom: "npm:^19.1.0"
     tailwindcss: "npm:^4.1.11"
@@ -389,6 +413,7 @@ __metadata:
     "@types/react-dom": "npm:^19.1.6"
     "@vitejs/plugin-react": "npm:^4.6.0"
     lightweight-charts: "npm:^5.0.8"
+    lucide-react: "npm:^1.94.0"
     react: "npm:^19.1.0"
     react-dom: "npm:^19.1.0"
     tailwindcss: "npm:^4.1.11"
@@ -843,6 +868,17 @@ __metadata:
     "@emnapi/core": ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6
     "@emnapi/runtime": ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6
   checksum: 10c0/5b8472b42d289ef7a74e8092a6fb071ad593f10b19a1ee6072f8c4badb55d0ea471fcafab25a1bf645e6e6448c716ccb733e80527e560673299cb28ce514e69c
+  languageName: node
+  linkType: hard
+
+"@playwright/test@npm:^1.66.1":
+  version: 1.66.1
+  resolution: "@playwright/test@npm:1.66.1"
+  dependencies:
+    playwright: "npm:1.66.1"
+  bin:
+    playwright: cli.js
+  checksum: 10c0/4b1f0bb01762a97bd96c1d83e425a90537dd116ce0322439d1ba005525733cee1a05ab54f8a68f76b00a264ec5177e46b276028a6a002f7e2c31154afd61cb95
   languageName: node
   linkType: hard
 
@@ -1645,6 +1681,7 @@ __metadata:
   resolution: "echelonfi-frontend@workspace:."
   dependencies:
     "@biomejs/biome": "npm:^2.6.11"
+    "@playwright/test": "npm:^1.66.1"
     turbo: "npm:^2.5.4"
     typescript: "npm:^5.8.3"
   languageName: unknown
@@ -2116,7 +2153,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"lightweight-charts@npm:^5.0.8":
+"lightweight-charts@npm:^5.0.8, lightweight-charts@npm:^5.4.0":
   version: 5.4.0
   resolution: "lightweight-charts@npm:5.4.0"
   dependencies:
@@ -2138,6 +2175,19 @@ __metadata:
   dependencies:
     yallist: "npm:^3.0.2"
   checksum: 10c0/89b2ef2ef45f543011e38737b8a8622a2f8998cddf0e5437174ef8f1f70a8b9d14a918ab3e232cb3ba343b7abddffa667f0b59075b2b80e6b4d63c3de6127482
+  languageName: node
+  linkType: hard
+
+"lucide-react@npm:^1.94.0":
+  version: 1.94.0
+  resolution: "lucide-react@npm:1.94.0"
+  peerDependencies:
+    "@types/react": "*"
+    react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
+  peerDependenciesMeta:
+    "@types/react":
+      optional: true
+  checksum: 10c0/bc2b318c95e38ecde654872135d0b8826a343162134e2c65e3d799d9f9c364cff994484d232ceb9189bbab7514541fa081833c318f57cf83f17908e503166b10
   languageName: node
   linkType: hard
 
@@ -2238,6 +2288,26 @@ __metadata:
   version: 4.0.7
   resolution: "picomatch@npm:4.0.7"
   checksum: 10c0/beb6ae02c43ae44e84883b90830196d9046b1726ead292adcf7f57945e0bb0d992d68563d87e03b484b6f3c9a5c6defda7523477f047d7f0e663f126cc01787f
+  languageName: node
+  linkType: hard
+
+"playwright-core@npm:1.66.1":
+  version: 1.66.1
+  resolution: "playwright-core@npm:1.66.1"
+  bin:
+    playwright-core: cli.js
+  checksum: 10c0/756f1267b1f2d280dce04b21779852c4f39654f42da74270fa3123145a732c44077574f204f7bbc979e54fac8a75ebbf884372b5e1885f07fc2f763b66d55d9b
+  languageName: node
+  linkType: hard
+
+"playwright@npm:1.66.1":
+  version: 1.66.1
+  resolution: "playwright@npm:1.66.1"
+  dependencies:
+    playwright-core: "npm:1.66.1"
+  bin:
+    playwright: cli.js
+  checksum: 10c0/e1083bd9909303333a81b134ed51b11d0f8c8784cc3a5625103b0f7c0eb182bdd67802367c8270680de857e63dc52b809016d4a998f480c1ca8f1334bf112456
   languageName: node
   linkType: hard
 

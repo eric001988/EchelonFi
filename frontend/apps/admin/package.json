@@ -13,6 +13,7 @@
     "@echelonfi/proto-client": "workspace:*",
     "@echelonfi/ui": "workspace:*",
     "@tanstack/react-query": "^5.81.5",
+    "lucide-react": "^1.94.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

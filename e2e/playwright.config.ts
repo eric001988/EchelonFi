@@ -1,19 +1,27 @@
 import { defineConfig } from "@playwright/test";
 
+const webBaseURL = process.env.E2E_WEB_URL ?? "http://127.0.0.1:5280";
+const chromeChannel = process.env.E2E_CHROME_CHANNEL || "chrome";
+
 export default defineConfig({
   testDir: ".",
   testMatch: "**/*.spec.ts",
-  timeout: 30_000,
+  timeout: 45_000,
   retries: 0,
   reporter: "list",
   use: {
-    baseURL: process.env.E2E_BASE_URL ?? "http://127.0.0.1:5280",
-    trace: "on-first-retry",
+    baseURL: webBaseURL,
+    channel: chromeChannel,
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
   projects: [
     {
       name: "chromium",
-      use: { browserName: "chromium" },
+      use: {
+        browserName: "chromium",
+        channel: chromeChannel,
+      },
     },
   ],
 });

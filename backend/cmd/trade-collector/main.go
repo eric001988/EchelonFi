@@ -23,6 +23,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s config error: %v\n", service, err)
 		os.Exit(1)
 	}
+	workerCfg, err := trade_collector.LoadConfigFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s worker config error: %v\n", service, err)
+		os.Exit(1)
+	}
 	logger := logging.NewLogger(service, cfg.LogLevel)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
@@ -41,7 +46,11 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if wErr := trade_collector.Run(ctx, logger); wErr != nil {
+				deps := trade_collector.Deps{
+					MarketSource: trade_collector.NewHLMarketSource(workerCfg.APIURL, workerCfg.WSURL),
+					Metrics:      reg,
+				}
+				if wErr := trade_collector.RunWorker(ctx, workerCfg, deps, logger); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}
 			}()

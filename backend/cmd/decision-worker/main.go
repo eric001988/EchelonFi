@@ -17,20 +17,31 @@ import (
 )
 
 func main() {
-	const service = "decision-worker"
+	const service = decision_worker.WorkerName
 	cfg, err := config.LoadServiceConfig(service, config.DefaultDecisionWorkerPort, 60*time.Second)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s config error: %v\n", service, err)
 		os.Exit(1)
 	}
+	workerCfg, err := decision_worker.LoadConfigFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s worker config error: %v\n", service, err)
+		os.Exit(1)
+	}
+
 	logger := logging.NewLogger(service, cfg.LogLevel)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	workerMetrics := decision_worker.NewMetrics(reg)
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
 
 	var wg sync.WaitGroup
+	deps := decision_worker.Deps{
+		Metrics: workerMetrics,
+	}
+
 	runErr := lifecycle.Run(lifecycle.Options{
 		Service:      service,
 		Addr:         cfg.Addr,
@@ -41,7 +52,7 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if wErr := decision_worker.Run(ctx, logger); wErr != nil {
+				if wErr := decision_worker.Run(ctx, workerCfg, deps, logger); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}
 			}()

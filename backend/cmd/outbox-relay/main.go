@@ -23,6 +23,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s config error: %v\n", service, err)
 		os.Exit(1)
 	}
+	workerCfg, err := outbox_relay.LoadConfigFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s worker config error: %v\n", service, err)
+		os.Exit(1)
+	}
 	logger := logging.NewLogger(service, cfg.LogLevel)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
@@ -41,7 +46,8 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if wErr := outbox_relay.Run(ctx, logger); wErr != nil {
+				deps := outbox_relay.Deps{Metrics: reg}
+				if wErr := outbox_relay.RunWorker(ctx, workerCfg, deps, logger); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}
 			}()

@@ -1,0 +1,646 @@
+package ch
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+)
+
+// TraderFillRow 为 echelonfi.v_trader_fills_dedup 去重视图读取的成交记录。
+type TraderFillRow struct {
+	Network           string
+	TraderAddress     string
+	Tid               uint64
+	Oid               uint64
+	Coin              string
+	MarketType        string
+	Dex               string
+	Side              string
+	Dir               string
+	Px                decimal.Decimal
+	Sz                decimal.Decimal
+	NotionalUSD       decimal.Decimal
+	StartPosition     decimal.Decimal
+	ClosedPnl         decimal.Decimal
+	Fee               decimal.Decimal
+	FeeToken          string
+	BuilderFee        *decimal.Decimal
+	Crossed           uint8
+	IsSelfLiquidation uint8
+	LiquidatedUser    string
+	TwapID            *uint64
+	Hash              string
+	IsAggregated      uint8
+	FillTimeMs        int64
+	IngestedAtMs      int64
+	Source            string
+}
+
+// AnonymizedIntelRow 为 echelonfi.v_intel_media_anonymized DEFINER 脱敏视图的 17 列结构。
+type AnonymizedIntelRow struct {
+	ItemID                 string
+	Source                 string
+	SourceCategory         string
+	PublishedAtMs          int64
+	IngestedAtMs           int64
+	EffectiveAvailableAtMs int64
+	IsBackfilled           uint8
+	TitleHash              string
+	EventDedupBucket       string
+	EventCategory          string
+	ImpactScope            string
+	PrimaryAsset           string
+	AssetClass             string
+	SeverityLevel          uint8
+	SentimentScore         float32
+	AssetTags              []string
+	ClassifierHash         string
+}
+
+// WhaleStatsWindow 为指定时间窗内通过去重视图聚合的鲸鱼交易统计。
+type WhaleStatsWindow struct {
+	FillCount        uint64
+	BuyCount         uint64
+	SellCount        uint64
+	TakerCount       uint64
+	MakerCount       uint64
+	DistinctCoins    uint64
+	TotalNotionalUSD decimal.Decimal
+	TotalClosedPnl   decimal.Decimal
+	TotalFee         decimal.Decimal
+	FirstFillMs      int64
+	LastFillMs       int64
+}
+
+// WhaleFillsPITQuery 定义鲸鱼成交 PIT 去重视图查询条件。
+type WhaleFillsPITQuery struct {
+	Network       string
+	TraderAddress string
+	FromMs        int64
+	CutoffMs      int64
+	Limit         uint32
+}
+
+// MarketCandlesPITQuery 定义已收盘 K 线 PIT 去重视图查询条件。
+type MarketCandlesPITQuery struct {
+	Network  string
+	Interval string
+	FromMs   int64
+	CutoffMs int64
+	Coins    []string
+	Limit    uint32
+}
+
+// AnonymizedIntelPITQuery 定义脱敏情报 PIT 查询条件。
+type AnonymizedIntelPITQuery struct {
+	FromMs        int64
+	CutoffMs      int64
+	EventCategory string
+	PrimaryAsset  string
+	Limit         uint32
+}
+
+// DecisionLogsQuery 定义不可变模型决策日志查询条件。
+type DecisionLogsQuery struct {
+	Mode              string
+	ExperimentRoundID string
+	UserID            string
+	SubscriptionID    string
+	TraderAddress     string
+	Coin              string
+	SignalID          string
+	FromMs            int64
+	ToMs              int64
+	Limit             uint32
+}
+
+// AuditEventsQuery 定义操作审计日志查询条件。
+type AuditEventsQuery struct {
+	UserID           string
+	OperationType    string
+	TargetEntityType string
+	FromMs           int64
+	ToMs             int64
+	Limit            uint32
+}
+
+const queryWhaleFillsPITSQL = `
+SELECT
+    network,
+    trader_address,
+    tid,
+    oid,
+    coin,
+    market_type,
+    dex,
+    side,
+    dir,
+    px,
+    sz,
+    notional_usd,
+    start_position,
+    closed_pnl,
+    fee,
+    fee_token,
+    builder_fee,
+    crossed,
+    is_self_liquidation,
+    liquidated_user,
+    twap_id,
+    hash,
+    is_aggregated,
+    fill_time_ms,
+    ingested_at_ms,
+    source
+FROM echelonfi.v_trader_fills_dedup(
+    network = @network,
+    trader = @trader,
+    from_ms = @from_ms,
+    to_ms = @cutoff_ms
+)
+ORDER BY fill_time_ms ASC, tid ASC
+LIMIT @limit`
+
+// ReadWhaleFillsPIT 通过 LIMIT 1 BY 去重视图读取截至 cutoffMs 的鲸鱼成交明细（严禁裸 FINAL）。
+func (c *Client) ReadWhaleFillsPIT(ctx context.Context, q WhaleFillsPITQuery) (result []TraderFillRow, retErr error) {
+	limit := normalizeLimit(q.Limit, 500)
+	rows, err := c.conn.Query(ctx, queryWhaleFillsPITSQL,
+		clickhouse.Named("network", defaultStr(q.Network, "mainnet")),
+		clickhouse.Named("trader", strings.ToLower(strings.TrimSpace(q.TraderAddress))),
+		clickhouse.Named("from_ms", q.FromMs),
+		clickhouse.Named("cutoff_ms", q.CutoffMs),
+		clickhouse.Named("limit", limit),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query v_trader_fills_dedup: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close v_trader_fills_dedup rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]TraderFillRow, 0)
+	for rows.Next() {
+		var item TraderFillRow
+		if scanErr := rows.Scan(
+			&item.Network,
+			&item.TraderAddress,
+			&item.Tid,
+			&item.Oid,
+			&item.Coin,
+			&item.MarketType,
+			&item.Dex,
+			&item.Side,
+			&item.Dir,
+			&item.Px,
+			&item.Sz,
+			&item.NotionalUSD,
+			&item.StartPosition,
+			&item.ClosedPnl,
+			&item.Fee,
+			&item.FeeToken,
+			&item.BuilderFee,
+			&item.Crossed,
+			&item.IsSelfLiquidation,
+			&item.LiquidatedUser,
+			&item.TwapID,
+			&item.Hash,
+			&item.IsAggregated,
+			&item.FillTimeMs,
+			&item.IngestedAtMs,
+			&item.Source,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan v_trader_fills_dedup row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate v_trader_fills_dedup rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryMarketCandlesPITSQL = `
+SELECT
+    network,
+    coin,
+    interval,
+    open_time_ms,
+    close_time_ms,
+    open,
+    high,
+    low,
+    close,
+    volume,
+    quote_volume,
+    trade_count,
+    is_closed,
+    ingested_at_ms,
+    source
+FROM echelonfi.v_candles_dedup(
+    network = @network,
+    interval = @interval,
+    from_ms = @from_ms,
+    to_ms = @cutoff_ms,
+    coins = @coins
+)
+ORDER BY close_time_ms ASC, coin ASC
+LIMIT @limit`
+
+// ReadMarketCandlesPIT 通过 LIMIT 1 BY 去重视图读取 close_time_ms <= cutoffMs 的已收盘 K 线。
+func (c *Client) ReadMarketCandlesPIT(ctx context.Context, q MarketCandlesPITQuery) (result []MarketCandleRow, retErr error) {
+	coins := q.Coins
+	if coins == nil {
+		coins = []string{}
+	}
+	limit := normalizeLimit(q.Limit, 1000)
+	rows, err := c.conn.Query(ctx, queryMarketCandlesPITSQL,
+		clickhouse.Named("network", defaultStr(q.Network, "mainnet")),
+		clickhouse.Named("interval", q.Interval),
+		clickhouse.Named("from_ms", q.FromMs),
+		clickhouse.Named("cutoff_ms", q.CutoffMs),
+		clickhouse.Named("coins", coins),
+		clickhouse.Named("limit", limit),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query v_candles_dedup: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close v_candles_dedup rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]MarketCandleRow, 0)
+	for rows.Next() {
+		var item MarketCandleRow
+		if scanErr := rows.Scan(
+			&item.Network,
+			&item.Coin,
+			&item.Interval,
+			&item.OpenTimeMs,
+			&item.CloseTimeMs,
+			&item.Open,
+			&item.High,
+			&item.Low,
+			&item.Close,
+			&item.Volume,
+			&item.QuoteVolume,
+			&item.TradeCount,
+			&item.IsClosed,
+			&item.IngestedAtMs,
+			&item.Source,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan v_candles_dedup row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate v_candles_dedup rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryAnonymizedIntelPITSQL = `
+SELECT
+    item_id,
+    source,
+    source_category,
+    published_at_ms,
+    ingested_at_ms,
+    effective_available_at_ms,
+    is_backfilled,
+    title_hash,
+    event_dedup_bucket,
+    event_category,
+    impact_scope,
+    primary_asset,
+    asset_class,
+    severity_level,
+    sentiment_score,
+    asset_tags,
+    classifier_hash
+FROM echelonfi.v_intel_media_anonymized
+WHERE published_at_ms >= @from_ms
+  AND published_at_ms <= @cutoff_ms
+  AND effective_available_at_ms <= @cutoff_ms
+  AND (@event_category = '' OR event_category = @event_category)
+  AND (@primary_asset = '' OR primary_asset = @primary_asset)
+ORDER BY published_at_ms DESC, item_id ASC
+LIMIT @limit`
+
+// ReadAnonymizedIntelPIT 通过 DEFINER 脱敏视图读取严格满足 PIT 双时间戳边界的情报记录。
+func (c *Client) ReadAnonymizedIntelPIT(ctx context.Context, q AnonymizedIntelPITQuery) (result []AnonymizedIntelRow, retErr error) {
+	limit := normalizeLimit(q.Limit, 200)
+	rows, err := c.conn.Query(ctx, queryAnonymizedIntelPITSQL,
+		clickhouse.Named("from_ms", q.FromMs),
+		clickhouse.Named("cutoff_ms", q.CutoffMs),
+		clickhouse.Named("event_category", q.EventCategory),
+		clickhouse.Named("primary_asset", q.PrimaryAsset),
+		clickhouse.Named("limit", limit),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query v_intel_media_anonymized: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close v_intel_media_anonymized rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]AnonymizedIntelRow, 0)
+	for rows.Next() {
+		var item AnonymizedIntelRow
+		if scanErr := rows.Scan(
+			&item.ItemID,
+			&item.Source,
+			&item.SourceCategory,
+			&item.PublishedAtMs,
+			&item.IngestedAtMs,
+			&item.EffectiveAvailableAtMs,
+			&item.IsBackfilled,
+			&item.TitleHash,
+			&item.EventDedupBucket,
+			&item.EventCategory,
+			&item.ImpactScope,
+			&item.PrimaryAsset,
+			&item.AssetClass,
+			&item.SeverityLevel,
+			&item.SentimentScore,
+			&item.AssetTags,
+			&item.ClassifierHash,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan v_intel_media_anonymized row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate v_intel_media_anonymized rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryWhaleStatsWindowSQL = `
+SELECT
+    count() AS fill_count,
+    countIf(side = 'B') AS buy_count,
+    countIf(side = 'A') AS sell_count,
+    countIf(crossed = 1) AS taker_count,
+    countIf(crossed = 0) AS maker_count,
+    uniqExact(coin) AS distinct_coins,
+    coalesce(sum(notional_usd), toDecimal128(0, 6)) AS total_notional_usd,
+    coalesce(sum(closed_pnl), toDecimal128(0, 8)) AS total_closed_pnl,
+    coalesce(sum(fee), toDecimal128(0, 8)) AS total_fee,
+    coalesce(min(fill_time_ms), 0) AS first_fill_ms,
+    coalesce(max(fill_time_ms), 0) AS last_fill_ms
+FROM echelonfi.v_trader_fills_dedup(
+    network = @network,
+    trader = @trader,
+    from_ms = @from_ms,
+    to_ms = @to_ms
+)`
+
+// ReadWhaleStatsWindow 基于 LIMIT 1 BY 去重视图聚合鲸鱼在时间窗内的核心统计。
+func (c *Client) ReadWhaleStatsWindow(ctx context.Context, network, traderAddress string, fromMs, toMs int64) (WhaleStatsWindow, error) {
+	var st WhaleStatsWindow
+	row := c.conn.QueryRow(ctx, queryWhaleStatsWindowSQL,
+		clickhouse.Named("network", defaultStr(network, "mainnet")),
+		clickhouse.Named("trader", strings.ToLower(strings.TrimSpace(traderAddress))),
+		clickhouse.Named("from_ms", fromMs),
+		clickhouse.Named("to_ms", toMs),
+	)
+	if err := row.Scan(
+		&st.FillCount,
+		&st.BuyCount,
+		&st.SellCount,
+		&st.TakerCount,
+		&st.MakerCount,
+		&st.DistinctCoins,
+		&st.TotalNotionalUSD,
+		&st.TotalClosedPnl,
+		&st.TotalFee,
+		&st.FirstFillMs,
+		&st.LastFillMs,
+	); err != nil {
+		return WhaleStatsWindow{}, fmt.Errorf("query whale stats window: %w", err)
+	}
+	return st, nil
+}
+
+const queryDecisionLogsBySubjectSQL = `
+SELECT
+    decision_id,
+    signal_id,
+    user_id,
+    subscription_id,
+    network,
+    mode,
+    experiment_round_id,
+    as_of_ms,
+    trader_address,
+    coin,
+    asset_class,
+    side,
+    signal_action,
+    risk_preference,
+    model_name,
+    assembler_hash,
+    questions_hash,
+    matched_skill_ids,
+    skill_digests,
+    prompt_hash,
+    features_json,
+    assembled_prompt_input,
+    questions_json,
+    model_status,
+    latency_ms,
+    response_json,
+    error_message,
+    follow_probability,
+    risk_score_1_to_5,
+    raw_expected_multiplier,
+    max_open_slippage_bps,
+    final_action,
+    final_size_multiplier,
+    is_boosted,
+    decision_basis,
+    hard_veto_reasons,
+    created_at_ms
+FROM echelonfi.model_decisions
+WHERE mode = @mode
+  AND as_of_ms >= @from_ms
+  AND as_of_ms <= @to_ms
+  AND (@round_id = '' OR experiment_round_id = @round_id)
+  AND (@user_id = '' OR user_id = @user_id)
+  AND (@subscription_id = '' OR subscription_id = @subscription_id)
+  AND (@trader_address = '' OR trader_address = @trader_address)
+  AND (@coin = '' OR coin = @coin)
+  AND (@signal_id = '' OR signal_id = @signal_id)
+ORDER BY as_of_ms DESC, decision_id ASC
+LIMIT @limit`
+
+// ReadDecisionLogsBySubject 按模式、时间窗与主体筛选条件读取不可变决策日志（MergeTree 无 FINAL）。
+func (c *Client) ReadDecisionLogsBySubject(ctx context.Context, q DecisionLogsQuery) (result []DecisionLogRow, retErr error) {
+	limit := normalizeLimit(q.Limit, 200)
+	rows, err := c.conn.Query(ctx, queryDecisionLogsBySubjectSQL,
+		clickhouse.Named("mode", defaultStr(q.Mode, "live")),
+		clickhouse.Named("from_ms", q.FromMs),
+		clickhouse.Named("to_ms", q.ToMs),
+		clickhouse.Named("round_id", q.ExperimentRoundID),
+		clickhouse.Named("user_id", q.UserID),
+		clickhouse.Named("subscription_id", q.SubscriptionID),
+		clickhouse.Named("trader_address", strings.ToLower(strings.TrimSpace(q.TraderAddress))),
+		clickhouse.Named("coin", q.Coin),
+		clickhouse.Named("signal_id", q.SignalID),
+		clickhouse.Named("limit", limit),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query model_decisions by subject: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close model_decisions rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]DecisionLogRow, 0)
+	for rows.Next() {
+		var item DecisionLogRow
+		if scanErr := rows.Scan(
+			&item.DecisionID,
+			&item.SignalID,
+			&item.UserID,
+			&item.SubscriptionID,
+			&item.Network,
+			&item.Mode,
+			&item.ExperimentRoundID,
+			&item.AsOfMs,
+			&item.TraderAddress,
+			&item.Coin,
+			&item.AssetClass,
+			&item.Side,
+			&item.SignalAction,
+			&item.RiskPreference,
+			&item.ModelName,
+			&item.AssemblerHash,
+			&item.QuestionsHash,
+			&item.MatchedSkillIDs,
+			&item.SkillDigests,
+			&item.PromptHash,
+			&item.FeaturesJSON,
+			&item.AssembledPromptInput,
+			&item.QuestionsJSON,
+			&item.ModelStatus,
+			&item.LatencyMs,
+			&item.ResponseJSON,
+			&item.ErrorMessage,
+			&item.FollowProbability,
+			&item.RiskScore1To5,
+			&item.RawExpectedMultiplier,
+			&item.MaxOpenSlippageBps,
+			&item.FinalAction,
+			&item.FinalSizeMultiplier,
+			&item.IsBoosted,
+			&item.DecisionBasis,
+			&item.HardVetoReasons,
+			&item.CreatedAtMs,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan model_decisions row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate model_decisions rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryAuditEventsRecentSQL = `
+SELECT
+    event_id,
+    user_id,
+    copy_account_address,
+    subscription_id,
+    network,
+    operation_type,
+    target_entity_type,
+    target_entity_id,
+    before_state_json,
+    after_state_json,
+    context_json,
+    actor_source,
+    event_time_ms,
+    ingested_at_ms
+FROM echelonfi.user_operation_logs
+WHERE event_time_ms >= @from_ms
+  AND event_time_ms <= @to_ms
+  AND (@user_id = '' OR user_id = @user_id)
+  AND (@operation_type = '' OR operation_type = @operation_type)
+  AND (@target_entity_type = '' OR target_entity_type = @target_entity_type)
+ORDER BY event_time_ms DESC, event_id ASC
+LIMIT @limit`
+
+// ReadAuditEventsRecent 按时间窗与可选条件读取最近操作审计日志（MergeTree 无 FINAL）。
+func (c *Client) ReadAuditEventsRecent(ctx context.Context, q AuditEventsQuery) (result []AuditEventRow, retErr error) {
+	limit := normalizeLimit(q.Limit, 200)
+	rows, err := c.conn.Query(ctx, queryAuditEventsRecentSQL,
+		clickhouse.Named("from_ms", q.FromMs),
+		clickhouse.Named("to_ms", q.ToMs),
+		clickhouse.Named("user_id", q.UserID),
+		clickhouse.Named("operation_type", q.OperationType),
+		clickhouse.Named("target_entity_type", q.TargetEntityType),
+		clickhouse.Named("limit", limit),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query user_operation_logs recent: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close user_operation_logs rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]AuditEventRow, 0)
+	for rows.Next() {
+		var (
+			eventID uuid.UUID
+			item    AuditEventRow
+		)
+		if scanErr := rows.Scan(
+			&eventID,
+			&item.UserID,
+			&item.CopyAccountAddress,
+			&item.SubscriptionID,
+			&item.Network,
+			&item.OperationType,
+			&item.TargetEntityType,
+			&item.TargetEntityID,
+			&item.BeforeStateJSON,
+			&item.AfterStateJSON,
+			&item.ContextJSON,
+			&item.ActorSource,
+			&item.EventTimeMs,
+			&item.IngestedAtMs,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan user_operation_logs row: %w", scanErr)
+		}
+		item.EventID = eventID.String()
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate user_operation_logs rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+func normalizeLimit(limit, fallback uint32) uint32 {
+	if limit == 0 {
+		return fallback
+	}
+	return limit
+}

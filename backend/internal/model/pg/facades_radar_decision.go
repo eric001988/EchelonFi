@@ -1,0 +1,596 @@
+package pg
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	"echelonfi/internal/model/internal/sqlcdb"
+	"github.com/shopspring/decimal"
+)
+
+// RadarWhale 为 radar.whales 的纯 Go 领域模型。
+type RadarWhale struct {
+	Address          string
+	Source           string
+	Status           string
+	Tier             string
+	StyleTag         string
+	Score            *float64
+	CopyabilityScore *float64
+	AntiCheatStatus  string
+	Pnl90dUsdc       *decimal.Decimal
+	WinRate          *float64
+	RetentionRate60s *float64
+	MaxDrawdown      *float64
+	AvgLeverage      *float64
+	RulesetHash      string
+	DemotionReason   string
+	MetricsSnapshot  []byte
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// RadarTraderCandidate 为 radar.trader_candidates 的纯 Go 领域模型。
+type RadarTraderCandidate struct {
+	Network                      string
+	Address                      string
+	DiscoverySource              string
+	FirstSeenMs                  int64
+	LastSeenMs                   int64
+	StreamFillCount24h           int32
+	StreamActiveMinutes24h       int32
+	StreamDistinctCoins24h       int32
+	StreamNotionalUsd24h         decimal.Decimal
+	StreamMaxSingleNtlUsd        decimal.Decimal
+	StreamTakerRatio             *float64
+	PriorityScore                float64
+	BackfillStatus               string
+	BackfillAttempts             int32
+	FillsEarliestMs              *int64
+	FillsLatestMs                *int64
+	FillsCount90d                int32
+	FillsTruncated               bool
+	AntiCheatStatus              string
+	AntiCheatReasons             []byte
+	CopyabilityScore             *float64
+	NetCopyExpectancy15sRawBps   *float64
+	NetCopyExpectancy15sAllInBps *float64
+	NetCopyExpectancy30sRawBps   *float64
+	NetCopyExpectancy30sAllInBps *float64
+	StyleTag                     string
+	RulesetHash                  string
+	MetricsSnapshot              []byte
+	LastEvaluatedAt              *time.Time
+	CreatedAt                    time.Time
+	UpdatedAt                    time.Time
+}
+
+// RadarFilterRuleset 为 radar.filter_rulesets 的纯 Go 领域模型。
+type RadarFilterRuleset struct {
+	RulesetHash           string
+	Name                  string
+	Description           string
+	Status                string
+	PreFilterConfig       []byte
+	AntiCheatThresholds   []byte
+	CopyabilityWeights    []byte
+	StyleClassifierConfig []byte
+	OosValidationSummary  []byte
+	ParentHash            string
+	CreatedByRoundID      string
+	ActivatedAt           *time.Time
+	CreatedAt             time.Time
+	UpdatedAt             time.Time
+}
+
+// DecisionPromptCache 为 decision.prompt_cache 的纯 Go 领域模型。
+type DecisionPromptCache struct {
+	PromptHash    string
+	ModelName     string
+	QuestionsHash string
+	ResponseJSON  []byte
+	LatencyMs     float64
+	HitCount      int64
+	CachedAt      time.Time
+	LastHitAt     time.Time
+}
+
+// DecisionPromptSkill 为 decision.prompt_skills 的纯 Go 领域模型。
+type DecisionPromptSkill struct {
+	ID                 string
+	SkillID            string
+	SkillDigest        string
+	Name               string
+	Category           string
+	Status             string
+	Priority           int32
+	TriggerDSL         []byte
+	PromptBlockEn      string
+	CounterExamplesEn  string
+	IncompatibleSkills []string
+	MaxTokens          int32
+	ParentDigest       string
+	CreatedByRoundID   string
+	ChangeNotes        string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+// UpsertWhaleParams 写入或更新鲸鱼画像参数。
+type UpsertWhaleParams struct {
+	Address          string
+	Source           string
+	Status           string
+	Tier             string
+	StyleTag         string
+	Score            *float64
+	CopyabilityScore *float64
+	AntiCheatStatus  string
+	Pnl90dUsdc       *decimal.Decimal
+	WinRate          *float64
+	RetentionRate60s *float64
+	MaxDrawdown      *float64
+	AvgLeverage      *float64
+	RulesetHash      string
+	DemotionReason   string
+	MetricsSnapshot  []byte
+}
+
+// UpsertTraderCandidateParams 写入或更新候选交易者参数。
+type UpsertTraderCandidateParams struct {
+	Network                string
+	Address                string
+	DiscoverySource        string
+	FirstSeenMs            int64
+	LastSeenMs             int64
+	StreamFillCount24h     int32
+	StreamActiveMinutes24h int32
+	StreamDistinctCoins24h int32
+	StreamNotionalUsd24h   decimal.Decimal
+	StreamMaxSingleNtlUsd  decimal.Decimal
+	StreamTakerRatio       *float64
+	PriorityScore          float64
+	BackfillStatus         string
+}
+
+// InsertCandidatePoolDailySnapshotParams 写入每日候选池快照参数。
+type InsertCandidatePoolDailySnapshotParams struct {
+	SnapshotDate   time.Time
+	Network        string
+	Address        string
+	FirstSeenMs    int64
+	BackfillStatus string
+	RulesetHash    string
+}
+
+// InsertFilterRulesetParams 写入筛鲸规则集快照参数。
+type InsertFilterRulesetParams struct {
+	RulesetHash           string
+	Name                  string
+	Description           string
+	Status                string
+	PreFilterConfig       []byte
+	AntiCheatThresholds   []byte
+	CopyabilityWeights    []byte
+	StyleClassifierConfig []byte
+	OosValidationSummary  []byte
+	ParentHash            string
+	CreatedByRoundID      string
+}
+
+// InsertPromptCacheParams 写入决策 Prompt 缓存参数。
+type InsertPromptCacheParams struct {
+	PromptHash    string
+	ModelName     string
+	QuestionsHash string
+	ResponseJSON  []byte
+	LatencyMs     float64
+	CachedAt      time.Time
+}
+
+// InsertPromptSkillParams 写入决策 Prompt Skill 摘要条目参数。
+type InsertPromptSkillParams struct {
+	SkillID            string
+	SkillDigest        string
+	Name               string
+	Category           string
+	Status             string
+	Priority           int32
+	TriggerDSL         []byte
+	PromptBlockEn      string
+	CounterExamplesEn  string
+	IncompatibleSkills []string
+	MaxTokens          int32
+	ParentDigest       string
+	CreatedByRoundID   string
+	ChangeNotes        string
+}
+
+// UpsertWhale 写入或更新鲸鱼画像（自动感知 txCtx）。
+func (s *Store) UpsertWhale(ctx context.Context, arg UpsertWhaleParams) (RadarWhale, error) {
+	row, err := s.Queries(ctx).UpsertWhale(ctx, sqlcdb.UpsertWhaleParams{
+		Lower:            arg.Address,
+		Source:           arg.Source,
+		Status:           arg.Status,
+		Tier:             arg.Tier,
+		AntiCheatStatus:  arg.AntiCheatStatus,
+		MetricsSnapshot:  normalizeJSON(arg.MetricsSnapshot, "{}"),
+		StyleTag:         OptionalText(arg.StyleTag),
+		Score:            float8FromPtr(arg.Score),
+		CopyabilityScore: float8FromPtr(arg.CopyabilityScore),
+		Pnl90dUsdc:       nullDecimalFromPtr(arg.Pnl90dUsdc),
+		WinRate:          float8FromPtr(arg.WinRate),
+		RetentionRate60s: float8FromPtr(arg.RetentionRate60s),
+		MaxDrawdown:      float8FromPtr(arg.MaxDrawdown),
+		AvgLeverage:      float8FromPtr(arg.AvgLeverage),
+		RulesetHash:      OptionalText(arg.RulesetHash),
+		DemotionReason:   OptionalText(arg.DemotionReason),
+	})
+	if err != nil {
+		return RadarWhale{}, fmt.Errorf("upsert whale: %w", err)
+	}
+	return toRadarWhale(row), nil
+}
+
+// GetWhale 按地址（忽略大小写）查询鲸鱼画像（自动感知 txCtx）。
+func (s *Store) GetWhale(ctx context.Context, address string) (RadarWhale, error) {
+	row, err := s.Queries(ctx).GetWhale(ctx, address)
+	if err != nil {
+		return RadarWhale{}, fmt.Errorf("get whale: %w", err)
+	}
+	return toRadarWhale(row), nil
+}
+
+// ListWhalesByStatusTier 按可选 status 与 tier 分页列出鲸鱼（自动感知 txCtx）。
+func (s *Store) ListWhalesByStatusTier(ctx context.Context, status, tier string, limit, offset int32) ([]RadarWhale, error) {
+	rows, err := s.Queries(ctx).ListWhalesByStatusTier(ctx, sqlcdb.ListWhalesByStatusTierParams{
+		Column1: status,
+		Column2: tier,
+		Limit:   limit,
+		Offset:  offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list whales by status tier: %w", err)
+	}
+	out := make([]RadarWhale, len(rows))
+	for i := range rows {
+		out[i] = toRadarWhale(rows[i])
+	}
+	return out, nil
+}
+
+// UpsertTraderCandidate 写入或更新流式发现候选交易者（自动感知 txCtx）。
+func (s *Store) UpsertTraderCandidate(ctx context.Context, arg UpsertTraderCandidateParams) (RadarTraderCandidate, error) {
+	row, err := s.Queries(ctx).UpsertTraderCandidate(ctx, sqlcdb.UpsertTraderCandidateParams{
+		Network:                arg.Network,
+		Lower:                  arg.Address,
+		DiscoverySource:        arg.DiscoverySource,
+		FirstSeenMs:            arg.FirstSeenMs,
+		LastSeenMs:             arg.LastSeenMs,
+		StreamFillCount24h:     arg.StreamFillCount24h,
+		StreamActiveMinutes24h: arg.StreamActiveMinutes24h,
+		StreamDistinctCoins24h: arg.StreamDistinctCoins24h,
+		StreamNotionalUsd24h:   arg.StreamNotionalUsd24h,
+		StreamMaxSingleNtlUsd:  arg.StreamMaxSingleNtlUsd,
+		PriorityScore:          arg.PriorityScore,
+		BackfillStatus:         arg.BackfillStatus,
+		StreamTakerRatio:       float8FromPtr(arg.StreamTakerRatio),
+	})
+	if err != nil {
+		return RadarTraderCandidate{}, fmt.Errorf("upsert trader candidate: %w", err)
+	}
+	return toRadarTraderCandidate(row), nil
+}
+
+// ListTraderCandidatesByQueue 按回补状态队列列出优先级最高的候选交易者（自动感知 txCtx）。
+func (s *Store) ListTraderCandidatesByQueue(ctx context.Context, network, backfillStatus string, limit int32) ([]RadarTraderCandidate, error) {
+	rows, err := s.Queries(ctx).ListTraderCandidatesByQueue(ctx, sqlcdb.ListTraderCandidatesByQueueParams{
+		Network:        network,
+		BackfillStatus: backfillStatus,
+		Limit:          limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list trader candidates by queue: %w", err)
+	}
+	out := make([]RadarTraderCandidate, len(rows))
+	for i := range rows {
+		out[i] = toRadarTraderCandidate(rows[i])
+	}
+	return out, nil
+}
+
+// InsertCandidatePoolDailySnapshot 幂等写入每日候选池 PIT 快照（自动感知 txCtx）。
+func (s *Store) InsertCandidatePoolDailySnapshot(ctx context.Context, arg InsertCandidatePoolDailySnapshotParams) error {
+	if err := s.Queries(ctx).InsertCandidatePoolDailySnapshot(ctx, sqlcdb.InsertCandidatePoolDailySnapshotParams{
+		SnapshotDate:   dateFromTime(arg.SnapshotDate),
+		Network:        arg.Network,
+		Lower:          arg.Address,
+		FirstSeenMs:    arg.FirstSeenMs,
+		BackfillStatus: arg.BackfillStatus,
+		RulesetHash:    OptionalText(arg.RulesetHash),
+	}); err != nil {
+		return fmt.Errorf("insert candidate pool daily snapshot: %w", err)
+	}
+	return nil
+}
+
+// InsertFilterRuleset 幂等写入筛鲸规则集（冲突返回 IsNotFound）（自动感知 txCtx）。
+func (s *Store) InsertFilterRuleset(ctx context.Context, arg InsertFilterRulesetParams) (RadarFilterRuleset, error) {
+	roundID, err := parseOptionalUUID("created_by_round_id", arg.CreatedByRoundID)
+	if err != nil {
+		return RadarFilterRuleset{}, err
+	}
+	row, err := s.Queries(ctx).InsertFilterRuleset(ctx, sqlcdb.InsertFilterRulesetParams{
+		RulesetHash:           arg.RulesetHash,
+		Name:                  arg.Name,
+		Description:           arg.Description,
+		Status:                arg.Status,
+		PreFilterConfig:       normalizeJSON(arg.PreFilterConfig, "{}"),
+		AntiCheatThresholds:   normalizeJSON(arg.AntiCheatThresholds, "{}"),
+		CopyabilityWeights:    normalizeJSON(arg.CopyabilityWeights, "{}"),
+		StyleClassifierConfig: normalizeJSON(arg.StyleClassifierConfig, "{}"),
+		OosValidationSummary:  normalizeJSON(arg.OosValidationSummary, "{}"),
+		ParentHash:            OptionalText(arg.ParentHash),
+		CreatedByRoundID:      roundID,
+	})
+	if err != nil {
+		return RadarFilterRuleset{}, fmt.Errorf("insert filter ruleset: %w", err)
+	}
+	return toRadarFilterRuleset(row), nil
+}
+
+// GetActiveFilterRuleset 获取当前活跃筛鲸规则集（自动感知 txCtx）。
+func (s *Store) GetActiveFilterRuleset(ctx context.Context) (RadarFilterRuleset, error) {
+	row, err := s.Queries(ctx).GetActiveFilterRuleset(ctx)
+	if err != nil {
+		return RadarFilterRuleset{}, fmt.Errorf("get active filter ruleset: %w", err)
+	}
+	return toRadarFilterRuleset(row), nil
+}
+
+// ArchiveActiveFilterRuleset 归档当前活跃筛鲸规则集（自动感知 txCtx）。
+func (s *Store) ArchiveActiveFilterRuleset(ctx context.Context) error {
+	if err := s.Queries(ctx).ArchiveActiveFilterRuleset(ctx); err != nil {
+		return fmt.Errorf("archive active filter ruleset: %w", err)
+	}
+	return nil
+}
+
+// ActivateFilterRuleset 激活指定摘要的筛鲸规则集（自动感知 txCtx）。
+func (s *Store) ActivateFilterRuleset(ctx context.Context, rulesetHash string) (RadarFilterRuleset, error) {
+	row, err := s.Queries(ctx).ActivateFilterRuleset(ctx, rulesetHash)
+	if err != nil {
+		return RadarFilterRuleset{}, fmt.Errorf("activate filter ruleset: %w", err)
+	}
+	return toRadarFilterRuleset(row), nil
+}
+
+// GetPromptCache 查询指定复合摘要的决策模型缓存（自动感知 txCtx）。
+func (s *Store) GetPromptCache(ctx context.Context, promptHash, modelName, questionsHash string) (DecisionPromptCache, error) {
+	row, err := s.Queries(ctx).GetPromptCache(ctx, sqlcdb.GetPromptCacheParams{
+		PromptHash:    promptHash,
+		ModelName:     modelName,
+		QuestionsHash: questionsHash,
+	})
+	if err != nil {
+		return DecisionPromptCache{}, fmt.Errorf("get prompt cache: %w", err)
+	}
+	return toDecisionPromptCache(row), nil
+}
+
+// InsertPromptCacheDoNothing 幂等写入决策模型缓存，返回受影响行数（0 或 1）（自动感知 txCtx）。
+func (s *Store) InsertPromptCacheDoNothing(ctx context.Context, arg InsertPromptCacheParams) (int64, error) {
+	affected, err := s.Queries(ctx).InsertPromptCacheDoNothing(ctx, sqlcdb.InsertPromptCacheDoNothingParams{
+		PromptHash:    arg.PromptHash,
+		ModelName:     arg.ModelName,
+		QuestionsHash: arg.QuestionsHash,
+		ResponseJson:  normalizeJSON(arg.ResponseJSON, "{}"),
+		LatencyMs:     arg.LatencyMs,
+		CachedAt:      TimestamptzFromTime(arg.CachedAt),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("insert prompt cache: %w", err)
+	}
+	return affected, nil
+}
+
+// RecordPromptCacheHit 累加缓存命中次数并刷新最近命中时间（自动感知 txCtx）。
+func (s *Store) RecordPromptCacheHit(ctx context.Context, promptHash, modelName, questionsHash string) error {
+	if err := s.Queries(ctx).RecordPromptCacheHit(ctx, sqlcdb.RecordPromptCacheHitParams{
+		PromptHash:    promptHash,
+		ModelName:     modelName,
+		QuestionsHash: questionsHash,
+	}); err != nil {
+		return fmt.Errorf("record prompt cache hit: %w", err)
+	}
+	return nil
+}
+
+// CountPromptCache 返回决策缓存总条数（自动感知 txCtx）。
+func (s *Store) CountPromptCache(ctx context.Context) (int64, error) {
+	cnt, err := s.Queries(ctx).CountPromptCache(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count prompt cache: %w", err)
+	}
+	return cnt, nil
+}
+
+// InsertPromptSkill 幂等写入决策 Prompt Skill（冲突返回 IsNotFound）（自动感知 txCtx）。
+func (s *Store) InsertPromptSkill(ctx context.Context, arg InsertPromptSkillParams) (DecisionPromptSkill, error) {
+	roundID, err := parseOptionalUUID("created_by_round_id", arg.CreatedByRoundID)
+	if err != nil {
+		return DecisionPromptSkill{}, err
+	}
+	incompatible := slices.Clone(arg.IncompatibleSkills)
+	if incompatible == nil {
+		incompatible = []string{}
+	}
+	row, err := s.Queries(ctx).InsertPromptSkill(ctx, sqlcdb.InsertPromptSkillParams{
+		SkillID:            arg.SkillID,
+		SkillDigest:        arg.SkillDigest,
+		Name:               arg.Name,
+		Category:           arg.Category,
+		Status:             arg.Status,
+		Priority:           arg.Priority,
+		TriggerDsl:         normalizeJSON(arg.TriggerDSL, "{}"),
+		PromptBlockEn:      arg.PromptBlockEn,
+		CounterExamplesEn:  arg.CounterExamplesEn,
+		IncompatibleSkills: incompatible,
+		MaxTokens:          arg.MaxTokens,
+		ParentDigest:       OptionalText(arg.ParentDigest),
+		CreatedByRoundID:   roundID,
+		ChangeNotes:        OptionalText(arg.ChangeNotes),
+	})
+	if err != nil {
+		return DecisionPromptSkill{}, fmt.Errorf("insert prompt skill: %w", err)
+	}
+	return toDecisionPromptSkill(row), nil
+}
+
+// ListActivePromptSkills 列出全部当前生效的决策 Prompt Skill（自动感知 txCtx）。
+func (s *Store) ListActivePromptSkills(ctx context.Context) ([]DecisionPromptSkill, error) {
+	rows, err := s.Queries(ctx).ListActivePromptSkills(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list active prompt skills: %w", err)
+	}
+	out := make([]DecisionPromptSkill, len(rows))
+	for i := range rows {
+		out[i] = toDecisionPromptSkill(rows[i])
+	}
+	return out, nil
+}
+
+// ArchiveActivePromptSkill 归档指定 Skill 当前活跃条目（自动感知 txCtx）。
+func (s *Store) ArchiveActivePromptSkill(ctx context.Context, skillID string) error {
+	if err := s.Queries(ctx).ArchiveActivePromptSkill(ctx, skillID); err != nil {
+		return fmt.Errorf("archive active prompt skill: %w", err)
+	}
+	return nil
+}
+
+// ActivatePromptSkill 激活指定 (skill_id, skill_digest) 的 Skill（自动感知 txCtx）。
+func (s *Store) ActivatePromptSkill(ctx context.Context, skillID, skillDigest string) (DecisionPromptSkill, error) {
+	row, err := s.Queries(ctx).ActivatePromptSkill(ctx, sqlcdb.ActivatePromptSkillParams{
+		SkillID:     skillID,
+		SkillDigest: skillDigest,
+	})
+	if err != nil {
+		return DecisionPromptSkill{}, fmt.Errorf("activate prompt skill: %w", err)
+	}
+	return toDecisionPromptSkill(row), nil
+}
+
+func toRadarWhale(r sqlcdb.RadarWhale) RadarWhale {
+	return RadarWhale{
+		Address:          r.Address,
+		Source:           r.Source,
+		Status:           r.Status,
+		Tier:             r.Tier,
+		StyleTag:         textToString(r.StyleTag),
+		Score:            float8ToPtr(r.Score),
+		CopyabilityScore: float8ToPtr(r.CopyabilityScore),
+		AntiCheatStatus:  r.AntiCheatStatus,
+		Pnl90dUsdc:       nullDecimalToPtr(r.Pnl90dUsdc),
+		WinRate:          float8ToPtr(r.WinRate),
+		RetentionRate60s: float8ToPtr(r.RetentionRate60s),
+		MaxDrawdown:      float8ToPtr(r.MaxDrawdown),
+		AvgLeverage:      float8ToPtr(r.AvgLeverage),
+		RulesetHash:      textToString(r.RulesetHash),
+		DemotionReason:   textToString(r.DemotionReason),
+		MetricsSnapshot:  cloneBytes(r.MetricsSnapshot),
+		CreatedAt:        timeToTime(r.CreatedAt),
+		UpdatedAt:        timeToTime(r.UpdatedAt),
+	}
+}
+
+func toRadarTraderCandidate(r sqlcdb.RadarTraderCandidate) RadarTraderCandidate {
+	return RadarTraderCandidate{
+		Network:                      r.Network,
+		Address:                      r.Address,
+		DiscoverySource:              r.DiscoverySource,
+		FirstSeenMs:                  r.FirstSeenMs,
+		LastSeenMs:                   r.LastSeenMs,
+		StreamFillCount24h:           r.StreamFillCount24h,
+		StreamActiveMinutes24h:       r.StreamActiveMinutes24h,
+		StreamDistinctCoins24h:       r.StreamDistinctCoins24h,
+		StreamNotionalUsd24h:         r.StreamNotionalUsd24h,
+		StreamMaxSingleNtlUsd:        r.StreamMaxSingleNtlUsd,
+		StreamTakerRatio:             float8ToPtr(r.StreamTakerRatio),
+		PriorityScore:                r.PriorityScore,
+		BackfillStatus:               r.BackfillStatus,
+		BackfillAttempts:             r.BackfillAttempts,
+		FillsEarliestMs:              int8ToPtr(r.FillsEarliestMs),
+		FillsLatestMs:                int8ToPtr(r.FillsLatestMs),
+		FillsCount90d:                r.FillsCount90d,
+		FillsTruncated:               r.FillsTruncated,
+		AntiCheatStatus:              r.AntiCheatStatus,
+		AntiCheatReasons:             cloneBytes(r.AntiCheatReasons),
+		CopyabilityScore:             float8ToPtr(r.CopyabilityScore),
+		NetCopyExpectancy15sRawBps:   float8ToPtr(r.NetCopyExpectancy15sRawBps),
+		NetCopyExpectancy15sAllInBps: float8ToPtr(r.NetCopyExpectancy15sAllInBps),
+		NetCopyExpectancy30sRawBps:   float8ToPtr(r.NetCopyExpectancy30sRawBps),
+		NetCopyExpectancy30sAllInBps: float8ToPtr(r.NetCopyExpectancy30sAllInBps),
+		StyleTag:                     textToString(r.StyleTag),
+		RulesetHash:                  textToString(r.RulesetHash),
+		MetricsSnapshot:              cloneBytes(r.MetricsSnapshot),
+		LastEvaluatedAt:              timeToPtr(r.LastEvaluatedAt),
+		CreatedAt:                    timeToTime(r.CreatedAt),
+		UpdatedAt:                    timeToTime(r.UpdatedAt),
+	}
+}
+
+func toRadarFilterRuleset(r sqlcdb.RadarFilterRuleset) RadarFilterRuleset {
+	return RadarFilterRuleset{
+		RulesetHash:           r.RulesetHash,
+		Name:                  r.Name,
+		Description:           r.Description,
+		Status:                r.Status,
+		PreFilterConfig:       cloneBytes(r.PreFilterConfig),
+		AntiCheatThresholds:   cloneBytes(r.AntiCheatThresholds),
+		CopyabilityWeights:    cloneBytes(r.CopyabilityWeights),
+		StyleClassifierConfig: cloneBytes(r.StyleClassifierConfig),
+		OosValidationSummary:  cloneBytes(r.OosValidationSummary),
+		ParentHash:            textToString(r.ParentHash),
+		CreatedByRoundID:      uuidPtrToString(r.CreatedByRoundID),
+		ActivatedAt:           timeToPtr(r.ActivatedAt),
+		CreatedAt:             timeToTime(r.CreatedAt),
+		UpdatedAt:             timeToTime(r.UpdatedAt),
+	}
+}
+
+func toDecisionPromptCache(r sqlcdb.DecisionPromptCache) DecisionPromptCache {
+	return DecisionPromptCache{
+		PromptHash:    r.PromptHash,
+		ModelName:     r.ModelName,
+		QuestionsHash: r.QuestionsHash,
+		ResponseJSON:  cloneBytes(r.ResponseJson),
+		LatencyMs:     r.LatencyMs,
+		HitCount:      r.HitCount,
+		CachedAt:      timeToTime(r.CachedAt),
+		LastHitAt:     timeToTime(r.LastHitAt),
+	}
+}
+
+func toDecisionPromptSkill(r sqlcdb.DecisionPromptSkill) DecisionPromptSkill {
+	return DecisionPromptSkill{
+		ID:                 uuidPtrToString(r.ID),
+		SkillID:            r.SkillID,
+		SkillDigest:        r.SkillDigest,
+		Name:               r.Name,
+		Category:           r.Category,
+		Status:             r.Status,
+		Priority:           r.Priority,
+		TriggerDSL:         cloneBytes(r.TriggerDsl),
+		PromptBlockEn:      r.PromptBlockEn,
+		CounterExamplesEn:  r.CounterExamplesEn,
+		IncompatibleSkills: slices.Clone(r.IncompatibleSkills),
+		MaxTokens:          r.MaxTokens,
+		ParentDigest:       textToString(r.ParentDigest),
+		CreatedByRoundID:   uuidPtrToString(r.CreatedByRoundID),
+		ChangeNotes:        textToString(r.ChangeNotes),
+		CreatedAt:          timeToTime(r.CreatedAt),
+		UpdatedAt:          timeToTime(r.UpdatedAt),
+	}
+}

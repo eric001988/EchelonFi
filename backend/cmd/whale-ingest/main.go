@@ -23,6 +23,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s config error: %v\n", service, err)
 		os.Exit(1)
 	}
+	workerCfg, err := whale_ingest.LoadConfigFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s worker config error: %v\n", service, err)
+		os.Exit(1)
+	}
 	logger := logging.NewLogger(service, cfg.LogLevel)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
@@ -41,7 +46,12 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if wErr := whale_ingest.Run(ctx, logger); wErr != nil {
+				deps := whale_ingest.Deps{
+					WSFactory:       whale_ingest.NewHLWSConnFactory(workerCfg.WSURL),
+					BackfillFetcher: whale_ingest.NewHLBackfillFetcher(workerCfg.APIURL),
+					Metrics:         reg,
+				}
+				if wErr := whale_ingest.RunWorker(ctx, workerCfg, deps, logger); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}
 			}()

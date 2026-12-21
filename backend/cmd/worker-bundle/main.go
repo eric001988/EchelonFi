@@ -42,9 +42,15 @@ func main() {
 	tasks := []bundleTask{
 		{name: "trade-collector", run: trade_collector.Run},
 		{name: "whale-ingest", run: whale_ingest.Run},
-		{name: "intel-scraper", run: intel_scraper.Run},
-		{name: "decision-worker", run: decision_worker.Run},
-		{name: "radar-worker", run: radar_worker.Run},
+		{name: "intel-scraper", run: func(ctx context.Context, l *slog.Logger) error {
+			return intel_scraper.Run(ctx, intel_scraper.Config{}, intel_scraper.Deps{Metrics: reg}, l)
+		}},
+		{name: "decision-worker", run: func(ctx context.Context, l *slog.Logger) error {
+			return decision_worker.Run(ctx, decision_worker.Config{}, decision_worker.Deps{Metrics: decision_worker.NewMetrics(reg)}, l)
+		}},
+		{name: "radar-worker", run: func(ctx context.Context, l *slog.Logger) error {
+			return radar_worker.Run(ctx, radar_worker.Config{}, radar_worker.Deps{Metrics: reg}, l)
+		}},
 		{name: "audit-logger", run: audit_logger.Run},
 		{name: "outbox-relay", run: outbox_relay.Run},
 	}

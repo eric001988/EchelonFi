@@ -27,8 +27,45 @@ func main() {
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
 
+	instanceID := config.String("COPY_ENGINE_INSTANCE_ID", service+"-1")
+	configDigest := config.String("CONFIG_DIGEST", "")
+	hmacSecret := []byte(config.String("COPY_ENGINE_INTERNAL_HMAC_SECRET", config.String("INTERNAL_HMAC_SECRET", "")))
+	defer clear(hmacSecret)
+
+	// 可选加载独立 AGENT_KEK（退出时擦除全部密钥字节，严禁打印密钥内容）。
+	if os.Getenv("AGENT_KEK") != "" || os.Getenv("AGENT_KEK_JSON") != "" {
+		kr, krErr := copy_engine.LoadAgentKeyringFromEnv()
+		if krErr != nil {
+			logger.Error("load agent keyring failed", slog.String("error", krErr.Error()))
+			os.Exit(1)
+		}
+		defer kr.Clear()
+	}
+
+	engCfg := copy_engine.Config{
+		InstanceID:   instanceID,
+		ConfigDigest: configDigest,
+		DrainTimeout: cfg.DrainTimeout,
+	}
+	engDeps := copy_engine.Dependencies{
+		Metrics: reg,
+	}
+	engine := copy_engine.NewEngine(engCfg, engDeps, logger)
+
+	// /metrics、/livez、/readyz、/health 保持免 HMAC；EngineInternalService 强制套用 hmacauth.Middleware。
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
+	rpcHandler := copy_engine.NewInternalRPCHandler(
+		service,
+		instanceID,
+		configDigest,
+		engine,
+		engDeps.Epochs,
+		engDeps.Repairs,
+		nil,
+		time.Now,
+	)
+	copy_engine.RegisterInternalRPC(mux, rpcHandler, hmacSecret, time.Now)
 
 	var wg sync.WaitGroup
 	runErr := lifecycle.Run(lifecycle.Options{
@@ -41,13 +78,14 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if wErr := copy_engine.Run(ctx, logger); wErr != nil {
+				if wErr := engine.Run(ctx); wErr != nil {
 					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
 				}
 			}()
 			return nil
 		},
 		OnDrain: func(ctx context.Context) error {
+			engine.RequestDrain("service shutdown")
 			done := make(chan struct{})
 			go func() {
 				wg.Wait()

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "root": "..",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "ignoreUnknown": true,
+    "includes": ["**", "!**/dist", "!**/.turbo", "!**/node_modules", "!packages/proto-client/gen"]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always"
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/web/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@echelonfi/proto-client/admin": "apps/web 严禁引用 admin 契约命名空间。",
+                  "@echelonfi/proto-client/internal": "apps/web 严禁引用 internal 契约命名空间。",
+                  "@echelonfi/admin": "apps/web 严禁引用管理后台应用。"
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "**/admin/**",
+                      "**/internal/**",
+                      "*/echelon.admin.*",
+                      "*/echelon.internal.*"
+                    ],
+                    "message": "apps/web 严禁引入 admin 或 internal 模块。"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/admin/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@echelonfi/proto-client/internal": "apps/admin 严禁引用 internal 契约命名空间。"
+                },
+                "patterns": [
+                  {
+                    "group": ["**/internal/**", "*/echelon.internal.*"],
+                    "message": "apps/admin 严禁引入 internal 模块。"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

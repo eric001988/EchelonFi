@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package echelon.common;
+
+// 网络环境枚举；信号源与执行目标必须显式拆分，禁止混用单一网络字段。
+enum NetworkMode {
+  NETWORK_MODE_UNSPECIFIED = 0;
+  NETWORK_MODE_MAINNET = 1;
+  NETWORK_MODE_TESTNET = 2;
+}
+
+// 异步任务生命周期状态。
+enum AsyncTaskStatus {
+  ASYNC_TASK_STATUS_UNSPECIFIED = 0;
+  ASYNC_TASK_STATUS_PENDING = 1;
+  ASYNC_TASK_STATUS_RUNNING = 2;
+  ASYNC_TASK_STATUS_SUCCEEDED = 3;
+  ASYNC_TASK_STATUS_FAILED = 4;
+  ASYNC_TASK_STATUS_CANCELLED = 5;
+}
+
+// 统一游标分页请求参数。
+message PaginationRequest {
+  // 单页返回上限；建议区间 1..100，留空或 0 由服务端采用默认值。
+  uint32 page_size = 1;
+  // 不透明分页游标；首页留空。
+  string cursor = 2;
+}
+
+// 统一游标分页响应元数据。
+message PaginationMeta {
+  // 下一页游标；无更多数据时为空。
+  string next_cursor = 1;
+  // 是否存在下一页。
+  bool has_more = 2;
+  // 总记录数；未执行精确统计时为 0。
+  uint64 total_count = 3;
+}
+
+// 统一结构化错误详情，供 RPC 与异步任务失败诊断复用。
+message ErrorDetail {
+  // 稳定机器可读错误码（例如 INVALID_SLIPPAGE、STALE_FENCE）。
+  string code = 1;
+  // 可读错误说明，严禁包含私钥、令牌或其他敏感信息。
+  string message = 2;
+  // 链路追踪标识。
+  string trace_id = 3;
+  // 调用方是否可安全重试。
+  bool retryable = 4;
+  // 结构化上下文键值，严禁写入敏感凭据。
+  map<string, string> metadata = 5;
+}
+
+// 写操作与长任务同事务落 Outbox 后立即返回的异步回执。
+message AsyncTaskReceipt {
+  // 全局唯一异步任务标识。
+  string task_id = 1;
+  // 任务受理时的状态，通常为 PENDING。
+  AsyncTaskStatus status = 2;
+  // 服务端受理时间戳（UTC 毫秒）。
+  int64 accepted_at_ms = 3;
+  // 请求关联标识，便于全链路排查。
+  string correlation_id = 4;
+}

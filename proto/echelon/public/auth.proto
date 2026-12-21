@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package echelon.public;
+
+// 签发 SIWE 一次性随机数请求。
+message IssueSiweNonceRequest {
+  // 待验证的以太坊钱包地址（EIP-55 或小写 hex）。
+  string wallet_address = 1;
+  // 登录请求域名，须命中网关白名单。
+  string domain = 2;
+  // 目标链 ID。
+  uint64 chain_id = 3;
+}
+
+// 签发 SIWE 一次性随机数响应。
+message IssueSiweNonceResponse {
+  // 一次性随机 nonce，短期写入缓存防重放。
+  string nonce = 1;
+  // 规范化的 SIWE 待签原文。
+  string message = 2;
+  // nonce 过期时间戳（UTC 毫秒）。
+  int64 expires_at_ms = 3;
+}
+
+// 校验 SIWE 签名请求。
+message VerifySiweRequest {
+  // 用户签名的 SIWE 原文。
+  string message = 1;
+  // 钱包签名（0x 开头 hex）。
+  string signature = 2;
+}
+
+// 校验 SIWE 签名响应。
+message VerifySiweResponse {
+  // 签发的 RS256 会话令牌。
+  string access_token = 1;
+  // 令牌过期时间戳（UTC 毫秒）。
+  int64 expires_at_ms = 2;
+  // 验签通过的钱包地址。
+  string wallet_address = 3;
+  // 会话角色集合。
+  repeated string roles = 4;
+  // 内部账号主体标识。
+  string subject_id = 5;
+}
+
+// 公开认证服务（无需预先携带会话 JWT）。
+service AuthService {
+  // 签发 SIWE 登录一次性随机数与待签消息。
+  rpc IssueSiweNonce(IssueSiweNonceRequest) returns (IssueSiweNonceResponse);
+  // 校验 SIWE 签名并经金库签发会话令牌。
+  rpc VerifySiwe(VerifySiweRequest) returns (VerifySiweResponse);
+}

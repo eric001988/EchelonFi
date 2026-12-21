@@ -1,0 +1,4 @@
+<!-- ClickHouse 24.8 内存保护配置：配合 docker-compose mem_limit: 2g，留出系统与页缓存余量 -->
+<clickhouse>
+    <max_server_memory_usage>1500000000</max_server_memory_usage>
+</clickhouse>

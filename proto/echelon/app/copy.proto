@@ -1,0 +1,107 @@
+syntax = "proto3";
+
+package echelon.app;
+
+import "echelon/common/types.proto";
+
+// 跟单订阅状态枚举。
+enum SubscriptionStatus {
+  SUBSCRIPTION_STATUS_UNSPECIFIED = 0;
+  SUBSCRIPTION_STATUS_ACTIVE = 1;
+  SUBSCRIPTION_STATUS_PAUSING = 2;
+  SUBSCRIPTION_STATUS_PAUSED = 3;
+  SUBSCRIPTION_STATUS_STOPPING = 4;
+  SUBSCRIPTION_STATUS_STOPPED = 5;
+}
+
+// 跟单订阅详情视图（归属账号一律由网关 JWT 上下文解析，契约不包含调用方主体 ID）。
+message Subscription {
+  // 订阅唯一标识。
+  string subscription_id = 1;
+  // 被跟单目标交易员地址。
+  string target_trader_address = 2;
+  // 信号源网络（默认口径为 mainnet）。
+  echelon.common.NetworkMode signal_network = 3;
+  // 实际下单执行网络（mainnet 或 testnet）。
+  echelon.common.NetworkMode execution_network = 4;
+  // 开仓追价滑点上限（单位 bps；结构化档位示例：30 / 50 / 100 / 150）。
+  uint32 max_open_slippage_bps = 5;
+  // 分配资金额度（十进制字符串，避免浮点精度漂移）。
+  string allocation_usd = 6;
+  // 单笔保证金占比上限（单位 bps）。
+  uint32 max_single_margin_ratio_bps = 7;
+  // 当前订阅状态。
+  SubscriptionStatus status = 8;
+  // 创建时间戳（UTC 毫秒）。
+  int64 created_at_ms = 9;
+  // 最近更新时间戳（UTC 毫秒）。
+  int64 updated_at_ms = 10;
+}
+
+// 创建跟单订阅请求。
+// 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
+message CreateSubscriptionRequest {
+  // 被跟单目标交易员地址。
+  string target_trader_address = 1;
+  // 信号源网络，必填（UNSPECIFIED 将被网关拒绝）。
+  echelon.common.NetworkMode signal_network = 2;
+  // 执行目标网络，必填（UNSPECIFIED 将被网关拒绝）。
+  echelon.common.NetworkMode execution_network = 3;
+  // 必填开仓追价滑点上限（非 optional，单位 bps）；为 0 视为未设置并由入口拒绝。
+  uint32 max_open_slippage_bps = 4;
+  // 分配资金额度（十进制字符串，必须大于 0）。
+  string allocation_usd = 5;
+  // 单笔保证金占比上限（单位 bps；0 表示采用全局统一配置默认值）。
+  uint32 max_single_margin_ratio_bps = 6;
+  // 客户端幂等键，防止网络重试产生重复订阅。
+  string idempotency_key = 7;
+}
+
+// 创建跟单订阅响应。
+message CreateSubscriptionResponse {
+  Subscription subscription = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
+// 查询跟单订阅列表请求。
+// 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
+message ListSubscriptionsRequest {
+  echelon.common.PaginationRequest pagination = 1;
+  // 可选状态筛选；UNSPECIFIED 表示不限状态。
+  SubscriptionStatus status_filter = 2;
+  // 可选执行网络筛选；UNSPECIFIED 表示不限网络。
+  echelon.common.NetworkMode execution_network_filter = 3;
+}
+
+// 查询跟单订阅列表响应。
+message ListSubscriptionsResponse {
+  repeated Subscription subscriptions = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 停止跟单订阅请求。
+// 安全红线：严禁添加调用方主体标识字段，身份一律由网关 JWT 注入。
+message StopSubscriptionRequest {
+  // 待停止的订阅标识。
+  string subscription_id = 1;
+  // 是否同步触发已有跟单仓位平仓任务。
+  bool close_open_positions = 2;
+  // 客户端幂等键。
+  string idempotency_key = 3;
+}
+
+// 停止跟单订阅响应。
+message StopSubscriptionResponse {
+  echelon.common.AsyncTaskReceipt receipt = 1;
+  SubscriptionStatus status = 2;
+}
+
+// 应用端跟单订阅管理服务（需合法用户会话 JWT）。
+service CopyService {
+  // 创建新的跟单订阅。
+  rpc CreateSubscription(CreateSubscriptionRequest) returns (CreateSubscriptionResponse);
+  // 分页查询当前登录用户的跟单订阅列表。
+  rpc ListSubscriptions(ListSubscriptionsRequest) returns (ListSubscriptionsResponse);
+  // 停止指定跟单订阅，并按需触发平仓异步任务。
+  rpc StopSubscription(StopSubscriptionRequest) returns (StopSubscriptionResponse);
+}

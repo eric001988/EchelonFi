@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package echelon.admin;
+
+import "echelon/common/types.proto";
+
+// 提案审批裁决枚举。
+enum ProposalDecision {
+  PROPOSAL_DECISION_UNSPECIFIED = 0;
+  PROPOSAL_DECISION_APPROVE = 1;
+  PROPOSAL_DECISION_REJECT = 2;
+}
+
+// 服务健康状态枚举。
+enum ServiceHealthStatus {
+  SERVICE_HEALTH_STATUS_UNSPECIFIED = 0;
+  SERVICE_HEALTH_STATUS_HEALTHY = 1;
+  SERVICE_HEALTH_STATUS_DEGRADED = 2;
+  SERVICE_HEALTH_STATUS_DRAINING = 3;
+  SERVICE_HEALTH_STATUS_UNAVAILABLE = 4;
+}
+
+// 单个服务实例运行状态条目。
+message ServiceStatusItem {
+  string service_name = 1;
+  string instance_id = 2;
+  ServiceHealthStatus status = 3;
+  string build_sha = 4;
+  string config_digest = 5;
+  int64 started_at_ms = 6;
+}
+
+// 审批研究或变更提案请求。
+message ApproveProposalRequest {
+  string proposal_id = 1;
+  ProposalDecision decision = 2;
+  string reason = 3;
+  // 评审时绑定的提案内容摘要，用于并发防篡改校验。
+  string expected_digest = 4;
+}
+
+// 审批研究或变更提案响应。
+message ApproveProposalResponse {
+  string proposal_id = 1;
+  ProposalDecision decision = 2;
+  echelon.common.AsyncTaskReceipt receipt = 3;
+}
+
+// 热更新运行时配置请求。
+message UpdateRuntimeConfigRequest {
+  // 不可变配置命名空间。
+  string config_namespace = 1;
+  // 乐观并发控制所需的当前配置摘要。
+  string expected_config_digest = 2;
+  // 校验后的 JSON 配置载荷。
+  string payload_json = 3;
+  // 变更原因，记入审计日志。
+  string reason = 4;
+}
+
+// 热更新运行时配置响应。
+message UpdateRuntimeConfigResponse {
+  string config_namespace = 1;
+  string config_digest = 2;
+  int64 updated_at_ms = 3;
+  echelon.common.AsyncTaskReceipt receipt = 4;
+}
+
+// 获取系统运行状态请求。
+message GetSystemStatusRequest {
+  // 指定查询的服务名集合；留空返回全部注册服务实例。
+  repeated string service_names = 1;
+}
+
+// 获取系统运行状态响应。
+message GetSystemStatusResponse {
+  repeated ServiceStatusItem services = 1;
+  int64 observed_at_ms = 2;
+}
+
+// 管理后台运维服务（仅限管理员 RBAC 角色调用，严禁暴露给普通用户端）。
+service OpsAdminService {
+  // 审批模型或策略变更提案。
+  rpc ApproveProposal(ApproveProposalRequest) returns (ApproveProposalResponse);
+  // 原子更新运行时配置并触发热重载通知。
+  rpc UpdateRuntimeConfig(UpdateRuntimeConfigRequest) returns (UpdateRuntimeConfigResponse);
+  // 查询各层级服务实例健康态、构建 SHA 与配置摘要。
+  rpc GetSystemStatus(GetSystemStatusRequest) returns (GetSystemStatusResponse);
+}

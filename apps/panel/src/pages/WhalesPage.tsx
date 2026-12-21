@@ -59,7 +59,6 @@ export function WhalesPage() {
   const [rollbackReason, setRollbackReason] = useState('人工回滚至历史稳定版本');
 
   const [loading, setLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [refreshingMetrics, setRefreshingMetrics] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -119,25 +118,6 @@ export function WhalesPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
-
-  const handleSyncLeaderboard = async () => {
-    setSyncing(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await radarApi.syncLeaderboard();
-      setNotice(
-        `排行榜同步完成：新增/更新 ${res.synced ?? res.updated ?? res.total ?? 0} 位锦鲤${
-          res.profiledCount !== undefined ? `，已计算 ${res.profiledCount} 位完整交易画像` : ''
-        }`,
-      );
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '同步 Hyperliquid 排行榜失败');
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   const handleRefreshMetrics = async () => {
     setRefreshingMetrics(true);
@@ -264,19 +244,11 @@ export function WhalesPage() {
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn btn-primary"
             disabled={refreshingMetrics}
             onClick={() => void handleRefreshMetrics()}
           >
             {refreshingMetrics ? '计算画像中...' : '刷新全部锦鲤指标'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={syncing}
-            onClick={() => void handleSyncLeaderboard()}
-          >
-            {syncing ? '同步排行榜中...' : '同步 HL 排行榜'}
           </button>
         </div>
       </div>
@@ -606,7 +578,7 @@ export function WhalesPage() {
                 <tr>
                   <td colSpan={12} className="empty-box">
                     {showInactive
-                      ? '暂无符合条件的锦鲤数据，请点击右上角「同步 HL 排行榜」或调整筛选条件'
+                      ? '暂无符合条件的锦鲤数据，请等待常驻数据中心自动发现与结算，或点击右上角『刷新全部锦鲤指标』'
                       : '当前筛选下暂无符合条件的活跃锦鲤（需近 7 天交易 ≥ 20 笔且无异常淘汰），可勾选「显示休眠账号」查看'}
                   </td>
                 </tr>

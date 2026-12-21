@@ -30,6 +30,3 @@ PRODUCT.md
 .idea
 .impeccable
 .codegraph
-spikes/v0.0.0/**/.yarn/*
-!spikes/v0.0.0/**/.yarn/releases
-!spikes/v0.0.0/**/.yarnrc.yml

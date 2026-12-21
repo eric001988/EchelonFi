@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BacktestRunDto,
-  DatasetSplit,
   PromptSkillDto,
   ResearchExperimentDto,
   ResearchProposalDto,
@@ -46,13 +45,6 @@ export function ResearchPage() {
   const [skillVersionFilter, setSkillVersionFilter] = useState<string>('v3.1.0-arena-fusion');
   const [selectedSkill, setSelectedSkill] = useState<PromptSkillDto | null>(null);
 
-  // 触发研究回测表单
-  const [runName, setRunName] = useState(() => `实盘历史回测-${new Date().toISOString().slice(0, 10)}`);
-  const [split, setSplit] = useState<DatasetSplit>('train');
-  const [lookbackDays, setLookbackDays] = useState('14');
-  const [takerFeeBps, setTakerFeeBps] = useState('4.5');
-  const [builderFeeBps, setBuilderFeeBps] = useState('5');
-  const [slippageBps, setSlippageBps] = useState('5');
   const [delayFilter, setDelayFilter] = useState<'all' | '30' | '60' | '180'>('all');
 
   // 审批台操作员与备注
@@ -126,36 +118,6 @@ export function ResearchPage() {
   const handleSelectRun = async (id: string) => {
     setSelectedRunId(id);
     await loadRunDetail(id);
-  };
-
-  const handleTriggerRun = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusyKey('trigger-run');
-    setError(null);
-    setNotice(null);
-    try {
-      const days = Math.max(1, Number(lookbackDays) || 14);
-      const endTimeMs = Date.now();
-      const startTimeMs = endTimeMs - days * 24 * 60 * 60 * 1000;
-      const created = await researchApi.triggerRun({
-        name: runName.trim() || `历史回测-${Date.now()}`,
-        split,
-        startTimeMs,
-        endTimeMs,
-        delaysSec: [30, 60, 180],
-        takerFeeBps: Number(takerFeeBps) || 4.5,
-        builderFeeBps: Number(builderFeeBps) || 5,
-        slippageBps: Number(slippageBps) || 5,
-      });
-      setNotice(`已触发历史数据回测与 AI 研究闭环：${created.name} (状态 ${created.status})`);
-      setSelectedRunId(created.id);
-      await loadAll();
-      await loadRunDetail(created.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '触发历史回测研究失败');
-    } finally {
-      setBusyKey(null);
-    }
   };
 
   const handleReviewProposal = async (proposal: ResearchProposalDto, decision: 'approve' | 'reject') => {
@@ -399,7 +361,7 @@ export function ResearchPage() {
                 </div>
               </>
             ) : (
-              <div className="empty-box">暂无前向 Shadow 样本，可运行 scripts/register-v31-and-shadow.ts 或开启实盘 Shadow 观测</div>
+              <div className="empty-box">暂无前向 Shadow 样本，开启实盘 Shadow 观测后将自动积累</div>
             )}
           </section>
 
@@ -552,100 +514,6 @@ export function ResearchPage() {
 
       {researchTab === 'legacy' && (
       <>
-      {/* 触发真实历史回测研究 */}
-      <section className="card">
-        <div className="card-header">
-          <h2 className="card-title">发起一轮真实历史回测研究</h2>
-          <StatusBadge tone="purple">Train 60% / Val 20% / Sealed Holdout 20%</StatusBadge>
-        </div>
-        <form onSubmit={handleTriggerRun} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="form-grid">
-            <div className="field">
-              <label className="field-label" htmlFor="res-run-name">
-                研究任务名称
-              </label>
-              <input
-                id="res-run-name"
-                className="input"
-                value={runName}
-                onChange={(e) => setRunName(e.target.value)}
-                required
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="res-split">
-                初始目标分区
-              </label>
-              <select
-                id="res-split"
-                className="select"
-                value={split}
-                onChange={(e) => setSplit(e.target.value as DatasetSplit)}
-              >
-                <option value="train">训练集 (train 60%)</option>
-                <option value="validation">验证集 (validation 20%)</option>
-                <option value="sealed_test">封存验收集 (sealed_test 20%)</option>
-              </select>
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="res-days">
-                历史回溯天数
-              </label>
-              <input
-                id="res-days"
-                type="number"
-                min={1}
-                max={90}
-                className="input mono"
-                value={lookbackDays}
-                onChange={(e) => setLookbackDays(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="res-taker">
-                吃单费率 (bps)
-              </label>
-              <input
-                id="res-taker"
-                className="input mono"
-                value={takerFeeBps}
-                onChange={(e) => setTakerFeeBps(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="res-builder">
-                Builder Fee (bps)
-              </label>
-              <input
-                id="res-builder"
-                className="input mono"
-                value={builderFeeBps}
-                onChange={(e) => setBuilderFeeBps(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="res-slip">
-                保守滑点 (bps)
-              </label>
-              <input
-                id="res-slip"
-                className="input mono"
-                value={slippageBps}
-                onChange={(e) => setSlippageBps(e.target.value)}
-              />
-            </div>
-          </div>
-          <div className="row-between">
-            <span className="text-muted" style={{ fontSize: 12 }}>
-              固定评估三档执行延迟：30s / 60s / 180s；研究员 AI 仅可见 Train + Val 摘要，Holdout 由独立封存验收器一次性评估。
-            </span>
-            <button type="submit" className="btn btn-primary" disabled={busyKey === 'trigger-run'}>
-              {busyKey === 'trigger-run' ? '执行历史回测与 AI 研究中...' : '触发历史回测与 AI 研究'}
-            </button>
-          </div>
-        </form>
-      </section>
-
       {/* 研究运行记录列表 & 三分区概况 */}
       <div className="grid-2">
         <section className="card">

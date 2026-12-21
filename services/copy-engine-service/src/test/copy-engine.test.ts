@@ -1378,44 +1378,6 @@ describe('copy-engine-service 核心领域与执行引擎单元测试', () => {
       return origGetWhaleSnap.apply(this, args);
     };
 
-    // 构造一个带防线的假 realAdapter：一旦被回放触碰任何方法即立即报错
-    let realAdapterTouched = 0;
-    const forbiddenRealAdapter = {
-      mode: 'real_hl',
-      resolveAsset: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止调用 realAdapter.resolveAsset');
-      },
-      getAllMids: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止调用 realAdapter.getAllMids');
-      },
-      getWhaleSnapshot: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止调用 realAdapter.getWhaleSnapshot');
-      },
-      getAccountSnapshot: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止调用 realAdapter.getAccountSnapshot');
-      },
-      getOpenOrders: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止调用 realAdapter.getOpenOrders');
-      },
-      placeIocOrder: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止真实下单');
-      },
-      placeStopLossOrder: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止真实挂止损');
-      },
-      cancelOrders: async () => {
-        realAdapterTouched += 1;
-        throw new Error('回放禁止真实撤单');
-      },
-    } as unknown as ExecutionAdapter;
-
     // 历史时间（数年前，远超 maxSignalAgeMs = 30s，同时证明回放不受实盘信号年龄限制）
     const t1 = 1_700_000_001_000;
     const t2 = 1_700_000_060_000;
@@ -1427,7 +1389,7 @@ describe('copy-engine-service 核心领域与执行引擎单元测试', () => {
     ];
 
     try {
-      // 1) 直接调用 runHistoricalReplay，故意传 dryRun: false 且注入 realAdapter
+      // 1) 直接调用 runHistoricalReplay，故意传 dryRun: false（验证强制沙箱模拟执行）
       const replayRes = await runHistoricalReplay({
         config: makeTestConfig({ maxSignalAgeMs: 30_000 }),
         input: {
@@ -1439,14 +1401,12 @@ describe('copy-engine-service 核心领域与执行引擎单元测试', () => {
           fills: histFills,
         },
         decisionEvaluator: spy.evaluator,
-        realAdapter: forbiddenRealAdapter,
       });
 
       assert.equal(replayRes.dryRun, true);
       assert.equal(replayRes.marketDataMode, 'historical_fill_px');
       assert.equal(replayRes.decisionLatencyMs, REPLAY_DECISION_LATENCY_MS);
       assert.equal(replayRes.processedSignals, 3);
-      assert.equal(realAdapterTouched, 0);
       assert.equal(protoGetAllMidsCalls, 0);
       assert.equal(protoGetWhaleSnapCalls, 0);
 
@@ -1488,7 +1448,6 @@ describe('copy-engine-service 核心领域与执行引擎单元测试', () => {
       const app = await createCopyEngineApp({
         config: makeTestConfig(),
         engine,
-        realReplayAdapter: forbiddenRealAdapter,
         logger: false,
       });
       try {
@@ -1511,7 +1470,6 @@ describe('copy-engine-service 核心领域与执行引擎单元测试', () => {
         assert.equal(body.decisionLatencyMs, REPLAY_DECISION_LATENCY_MS);
         assert.equal(body.items[0].decisionAsOfMs, t1 + REPLAY_DECISION_LATENCY_MS);
         assert.equal(body.items[2].decisionAsOfMs, null);
-        assert.equal(realAdapterTouched, 0);
         assert.equal(protoGetAllMidsCalls, 0);
         assert.equal(protoGetWhaleSnapCalls, 0);
       } finally {

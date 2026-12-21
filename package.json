@@ -17,8 +17,7 @@
     "dev:all": "tsx scripts/dev-all.ts",
     "dev:data-center": "tsx services/data-center-service/src/index.ts",
     "dev:intel": "yarn --cwd services/intel-service dev",
-    "test:e2e": "tsx scripts/e2e-0.0.1-testnet.ts",
-    "research:backtest": "tsx scripts/research-backtest.ts"
+    "test:e2e": "tsx scripts/e2e-0.0.1-testnet.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

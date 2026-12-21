@@ -4,8 +4,6 @@ import {
   type AccountSummaryResponse,
   type ApiAgentDto,
   type BacktestRunDto,
-  type CreateBacktestRunRequest,
-  type CreateCopyAccountRequest,
   type CreateSubscriptionRequest,
   type CreateTestnetReplayRunRequest,
   type DecisionLogDto,
@@ -32,7 +30,6 @@ import {
   type ResearchExperimentDto,
   type ResearchProposalDto,
   type ReviewProposalRequest,
-  type RotateApiAgentRequest,
   type SignalDto,
   type SignalQuery,
   type SiweChallengeRequest,
@@ -45,9 +42,7 @@ import {
   type SyncWhitelistSubscriptionResponse,
   type TestnetReplayRunDto,
   type TransferDto,
-  type TransferFundsRequest,
   type UpdateSubscriptionRequest,
-  type UpdateWhaleWhitelistRequest,
   type VersionResponse,
   type WhaleBacktestMetricDto,
   type WhaleDto,
@@ -162,18 +157,6 @@ export const accountApi = {
       body: payload,
     }),
 
-  createCopyAccount: async (token: string, payload: CreateCopyAccountRequest): Promise<AccountDto> => {
-    const res = await apiRequest<AccountDto | { account?: AccountDto; copyAccount?: AccountDto }>(
-      '/api/account',
-      '/v1/accounts/copy',
-      { method: 'POST', token, body: payload },
-    );
-    if ('address' in res) return res;
-    if (res.copyAccount) return res.copyAccount;
-    if (res.account) return res.account;
-    throw new Error('创建跟单账户响应格式异常');
-  },
-
   prepareFundingTrading: (
     token: string,
     payload: { network: NetworkMode; minBalanceUsdc?: string },
@@ -190,23 +173,6 @@ export const accountApi = {
       body: payload,
     }),
 
-  prepareCopyAccount: (
-    token: string,
-    payload: { network: NetworkMode; allocateUsdc: string; excludeAccountIds?: string[] },
-  ) =>
-    apiRequest<{
-      copyAccount: AccountDto;
-      agent: ApiAgentDto | null;
-      transfer: TransferDto | null;
-      reused: boolean;
-      transferredUsdc: string;
-      builderFeeApproved: boolean;
-    }>('/api/account', '/v1/accounts/copy/prepare', {
-      method: 'POST',
-      token,
-      body: payload,
-    }),
-
   reclaimCopyAccount: (token: string, accountId: string) =>
     apiRequest<{
       copyAccountId: string;
@@ -216,55 +182,6 @@ export const accountApi = {
       method: 'POST',
       token,
     }),
-
-  initializeCopyAccount: (
-    token: string,
-    accountId: string,
-    payload: { initialFundUsdc?: string; authorizeAgent?: boolean; approveBuilderFee?: boolean },
-  ) =>
-    apiRequest<{ account?: AccountDto; agent?: ApiAgentDto; ok?: boolean }>(
-      '/api/account',
-      `/v1/accounts/copy/${encodeURIComponent(accountId)}/initialize`,
-      { method: 'POST', token, body: payload },
-    ),
-
-  rotateApiAgent: async (token: string, payload: RotateApiAgentRequest): Promise<ApiAgentDto> => {
-    try {
-      return await apiRequest<ApiAgentDto>('/api/account', '/v1/accounts/agents/rotate', {
-        method: 'POST',
-        token,
-        body: payload,
-      });
-    } catch (err) {
-      if (err instanceof ServiceApiError && err.status === 404) {
-        return apiRequest<ApiAgentDto>(
-          '/api/account',
-          `/v1/accounts/${encodeURIComponent(payload.accountId)}/agents/rotate`,
-          { method: 'POST', token, body: payload },
-        );
-      }
-      throw err;
-    }
-  },
-
-  transferFunds: async (token: string, payload: TransferFundsRequest): Promise<TransferDto> => {
-    try {
-      return await apiRequest<TransferDto>('/api/account', '/v1/transfers/internal', {
-        method: 'POST',
-        token,
-        body: payload,
-      });
-    } catch (err) {
-      if (err instanceof ServiceApiError && err.status === 404) {
-        return apiRequest<TransferDto>('/api/account', '/v1/transfers', {
-          method: 'POST',
-          token,
-          body: payload,
-        });
-      }
-      throw err;
-    }
-  },
 
   withdraw: (token: string, payload: WithdrawRequest) =>
     apiRequest<TransferDto>('/api/account', '/v1/transfers/withdraw', {
@@ -286,13 +203,6 @@ export const accountApi = {
  * 3. whale-radar-service (4103)
  * ============================================================================ */
 export const radarApi = {
-  syncLeaderboard: () =>
-    apiRequest<{ synced?: number; updated?: number; total?: number; profiledCount?: number }>(
-      '/api/radar',
-      '/v1/whales/sync-leaderboard',
-      { method: 'POST', body: {}, timeoutMs: 120_000 },
-    ),
-
   refreshMetrics: (limit = 80) =>
     apiRequest<{ totalChecked: number; updatedCount: number; refreshedAt: string }>(
       '/api/radar',
@@ -314,25 +224,6 @@ export const radarApi = {
     });
     return normalizeList<WhaleDto>(raw, ['whales']);
   },
-
-  listWhitelist: async (): Promise<WhaleDto[]> => {
-    const raw = await apiRequest<unknown>('/api/radar', '/v1/whales/whitelist');
-    return normalizeList<WhaleDto>(raw, ['whales']).items;
-  },
-
-  updateWhitelist: (payload: UpdateWhaleWhitelistRequest) =>
-    apiRequest<WhaleDto>(
-      '/api/radar',
-      `/v1/whales/${encodeURIComponent(payload.address)}/whitelist`,
-      {
-        method: 'PATCH',
-        body: {
-          whitelisted: payload.whitelisted,
-          tier: payload.tier,
-          reason: payload.reason,
-        },
-      },
-    ),
 
   listModels: async (): Promise<WhaleModelVersionDto[]> => {
     const raw = await apiRequest<unknown>('/api/radar', '/v1/models');
@@ -571,13 +462,6 @@ export interface BacktestRunDetailResponse {
 }
 
 export const researchApi = {
-  triggerRun: (payload: CreateBacktestRunRequest) =>
-    apiRequest<BacktestRunDto | { run: BacktestRunDto }>('/api/research', '/v1/research/runs', {
-      method: 'POST',
-      body: payload,
-      timeoutMs: 120000,
-    }).then((res) => ('run' in res ? res.run : res)),
-
   listRuns: async (): Promise<BacktestRunDto[]> => {
     const raw = await apiRequest<unknown>('/api/research', '/v1/research/runs');
     return normalizeList<BacktestRunDto>(raw, ['runs']).items;
@@ -1052,8 +936,6 @@ export interface CopyBacktestDecisionEffect {
   reducedSignals: number;
   skippedByModelSignals: number;
   geminiRealCallCount: number;
-  /** @deprecated 等于 ruleEngineSignals，前端不再使用 */
-  ruleFallbackCount: number;
   /** 裁决引擎：none = 未启用决策模型（盲跟） */
   decisionEngine?: 'gemini-decision-2' | 'rule_engine' | 'none';
   /** gemini-decision-2 成功裁决数 */

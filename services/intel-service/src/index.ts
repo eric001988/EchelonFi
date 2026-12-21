@@ -47,7 +47,7 @@ async function main() {
 
   const app = await createServiceApp({
     serviceName: 'intel-service',
-    version: '0.3.0',
+    version: '0.0.1',
     network: config.network,
     healthCheck: async () => {
       const [chHealth, pgHealth, redisHealth] = await Promise.all([

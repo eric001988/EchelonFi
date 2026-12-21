@@ -1,12 +1,8 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getAddress } from 'viem';
 import { SERVICE_PORTS, type NetworkMode } from '@echelonfi/contracts';
 import { getOptionalEnv, getServiceInfraConfig, loadEnvFile } from '@echelonfi/service-kit';
-
-const SPIKE1_JWT_PRIVATE_PEM =
-  '/Users/qwusr/Documents/EchelonFi/spikes/v0.0.0/01-privy-siwe-multi-wallet/.tmp-jwt-private.pem';
 
 const TMP_RUNTIME_DIR = path.join(os.tmpdir(), 'echelonfi-account-service');
 
@@ -53,9 +49,7 @@ export function loadAccountServiceConfig(): AccountServiceConfig {
 
   const jwtPrivateKeyPemPath = envJwtPath
     ? path.resolve(envJwtPath)
-    : !isProd && fs.existsSync(SPIKE1_JWT_PRIVATE_PEM)
-      ? SPIKE1_JWT_PRIVATE_PEM
-      : path.join(TMP_RUNTIME_DIR, '.tmp-jwt-private.pem');
+    : path.join(TMP_RUNTIME_DIR, '.tmp-jwt-private.pem');
 
   const apiAgentEncryptionKey = getOptionalEnv('API_AGENT_ENCRYPTION_KEY');
   if (!apiAgentEncryptionKey && isProd) {

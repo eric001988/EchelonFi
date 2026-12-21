@@ -34,7 +34,7 @@ async function main() {
   let rescoreSchedulerRef: RadarV2RescoreScheduler | null = null;
   const app = await createServiceApp({
     serviceName: 'whale-radar-service',
-    version: '2.0.0',
+    version: '0.0.1',
     network: config.network,
     healthCheck: async () => {
       const [postgres, redisHealth, clickhouse] = await Promise.all([

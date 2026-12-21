@@ -31,7 +31,7 @@ async function main() {
 
   const app = await createServiceApp({
     serviceName: 'decision-service',
-    version: '2.0.0',
+    version: '0.0.1',
     network: config.network,
     healthCheck: async () => {
       const [postgres, clickhouse] = await Promise.all([

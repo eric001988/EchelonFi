@@ -95,8 +95,6 @@ async function main(): Promise<void> {
     config,
     engine,
     jwtVerifier,
-    realReplayAdapter:
-      config.executionMode === 'real_hl' ? adapter : undefined,
     healthCheck: async () => {
       const [postgres, redisHealth] = await Promise.all([
         checkPgHealth(pool),

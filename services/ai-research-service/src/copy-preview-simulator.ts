@@ -233,8 +233,6 @@ export interface CopyBacktestDecisionEffect {
   reducedSignals: number;
   skippedByModelSignals: number;
   geminiRealCallCount: number;
-  /** @deprecated 等于 ruleEngineSignals */
-  ruleFallbackCount: number;
 }
 
 export interface CopyBacktestResponse {
@@ -2677,7 +2675,6 @@ function assembleCopyBacktestResponse(params: {
       reducedSignals: active.reducedSignals,
       skippedByModelSignals: active.skippedByModelSignals,
       geminiRealCallCount: model?.modelEvaluatedSignals ?? 0,
-      ruleFallbackCount: model?.ruleEngineSignals ?? 0,
     },
     whaleContributions: active.whaleContributions,
     coins: active.coins,

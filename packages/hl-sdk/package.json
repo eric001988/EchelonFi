@@ -1,6 +1,6 @@
 {
   "name": "@echelonfi/hl-sdk",
-  "version": "1.0.0",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -16,7 +16,7 @@
     "build": "tsc"
   },
   "dependencies": {
-    "@echelonfi/contracts": "1.0.0",
+    "@echelonfi/contracts": "0.0.1",
     "@nktkas/hyperliquid": "^0.33.3",
     "viem": "^2.58.14"
   }

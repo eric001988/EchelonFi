@@ -75,8 +75,6 @@ export async function runHistoricalReplay(params: {
   config: CopyEngineConfig;
   input: ReplayRunInput;
   decisionEvaluator: DecisionEvaluator;
-  /** @deprecated 历史回放强制 dryRun，禁止使用真实适配器（保留参数仅为兼容旧调用签名，内部忽略） */
-  realAdapter?: ExecutionAdapter;
 }): Promise<ReplayRunResult> {
   const { config, input, decisionEvaluator } = params;
   const replayId = crypto.randomUUID();

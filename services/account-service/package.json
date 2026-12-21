@@ -12,9 +12,9 @@
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@echelonfi/contracts": "1.0.0",
-    "@echelonfi/hl-sdk": "1.0.0",
-    "@echelonfi/service-kit": "1.0.0",
+    "@echelonfi/contracts": "0.0.1",
+    "@echelonfi/hl-sdk": "0.0.1",
+    "@echelonfi/service-kit": "0.0.1",
     "@nktkas/hyperliquid": "^0.33.3",
     "@privy-io/node": "^0.43.0",
     "fastify": "^5.2.1",

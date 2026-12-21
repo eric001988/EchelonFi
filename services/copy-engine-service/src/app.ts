@@ -53,8 +53,6 @@ export interface CreateCopyEngineAppOptions {
   config: CopyEngineConfig;
   engine: CopyEngine;
   jwtVerifier?: JwtAuthVerifier;
-  /** @deprecated 历史回放强制 dryRun，禁止真实下单，此项被忽略（保留仅为兼容调用签名） */
-  realReplayAdapter?: ExecutionAdapter;
   healthCheck?: () => Promise<Record<string, DependencyHealth>>;
   logger?: boolean;
 }
@@ -91,7 +89,7 @@ export async function createCopyEngineApp(
 
   const app = await createServiceApp({
     serviceName: 'copy-engine-service',
-    version: '1.0.0',
+    version: '0.0.1',
     network: config.network,
     logger: options.logger ?? true,
     healthCheck: options.healthCheck,

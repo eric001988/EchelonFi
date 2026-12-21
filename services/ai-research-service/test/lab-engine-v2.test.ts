@@ -1332,6 +1332,8 @@ describe('三段切分 (42d/28d/20d)、Walk-Forward、Promotion Gate 与物理�
         whaleRadarUrl: 'http://127.0.0.1:4102',
         radarAdminToken: undefined,
         copyEngineUrl: 'http://127.0.0.1:4106',
+        dataCenterUrl: 'http://127.0.0.1:4108',
+        wikiDir: '/tmp/echelonfi-test-wiki',
         defaultLookbackDays: 14,
         defaultCandidateLimit: 25,
       },

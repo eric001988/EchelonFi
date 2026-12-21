@@ -1,6 +1,6 @@
 {
   "name": "@echelonfi/copy-engine-service",
-  "version": "1.0.0",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -12,9 +12,9 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@echelonfi/contracts": "1.0.0",
-    "@echelonfi/hl-sdk": "1.0.0",
-    "@echelonfi/service-kit": "1.0.0",
+    "@echelonfi/contracts": "0.0.1",
+    "@echelonfi/hl-sdk": "0.0.1",
+    "@echelonfi/service-kit": "0.0.1",
     "@nktkas/hyperliquid": "^0.33.3",
     "fastify": "^5.2.1",
     "ioredis": "^5.6.0",

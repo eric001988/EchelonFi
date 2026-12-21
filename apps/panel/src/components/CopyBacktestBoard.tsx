@@ -1703,8 +1703,7 @@ export function CopyBacktestBoard(props: CopyBacktestBoardProps) {
                       </>
                     ) : (
                       <>
-                        规则引擎（非模型）裁决{' '}
-                        {result.decisionEffect.ruleEngineSignals ?? result.decisionEffect.ruleFallbackCount}
+                        规则引擎（非模型）裁决 {result.decisionEffect.ruleEngineSignals ?? 0}
                       </>
                     )}
                   </span>

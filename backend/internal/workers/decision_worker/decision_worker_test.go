@@ -579,8 +579,8 @@ func TestGeminiHTTPClient_Mock4BandsRetryAndNoKeyLeak(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
-			"candidates":[{"content":{"parts":[{"text":"{\"slippage_option\":\"B\",\"slippage_band\":\"normal_100bps\",\"size_multiplier\":0.5,\"confidence\":0.78,\"risk_score_1_to_5\":2,\"reasoning\":\"ok\"}"}]}}],
-			"usageMetadata":{"totalTokenCount":321}
+			"answers":{"tail_loss_risk":{"type":"score","score":1.5,"confidence":0.78}},
+			"usage":{"total_tokens":221,"total_output_tokens":0}
 		}`))
 	}))
 	defer srv.Close()
@@ -613,7 +613,7 @@ func TestGeminiHTTPClient_Mock4BandsRetryAndNoKeyLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseDecisionResponseJSON failed: %v", err)
 	}
-	if parsed.Option != SlippageOptionB || parsed.Band != SlippageBandNormal100 || parsed.EffectiveCap.Uint32() != 100 || parsed.SizeMultiplier != 0.5 {
+	if parsed.Option != SlippageOptionB || parsed.Band != SlippageBandNormal100 || parsed.EffectiveCap.Uint32() != 100 || parsed.SizeMultiplier != 0.86 {
 		t.Fatalf("unexpected parsed decision: %+v", parsed)
 	}
 

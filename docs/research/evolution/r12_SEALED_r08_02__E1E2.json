@@ -1,0 +1,637 @@
+{
+  "strategy_id": "r08_02_r0403_grad",
+  "round": 8,
+  "title": "Round 8 r04_03 三档清晰梯度校准版（零新调用复用缓存）",
+  "model": "gemini-decision-2",
+  "window": "SEALED_OOS",
+  "cohorts": [
+    "E2_high_pf_agg",
+    "E1_elite"
+  ],
+  "cooldown_min": 120,
+  "api_hits": 218,
+  "api_calls": 0,
+  "api_errors": 0,
+  "portfolio": [
+    {
+      "cohort_id": "E2_high_pf_agg+E1_elite",
+      "window": "SEALED_OOS",
+      "config_name": "lev2_m6_sl5",
+      "risk_pref": "conservative",
+      "total_signals": 2516,
+      "open_signals": 218,
+      "blind": {
+        "final_equity": 9995.46,
+        "return_pct": -0.0454,
+        "max_dd_pct": 7.1696,
+        "realized_pnl": 67.37,
+        "total_fees": 144.02,
+        "open_count": 182,
+        "close_count": 485,
+        "skip_count": 0,
+        "win_rate": 0.6412,
+        "profit_factor": 1.0434,
+        "liquidations": 0,
+        "stop_loss_hits": 5,
+        "busted": false
+      },
+      "ai": {
+        "final_equity": 9534.37,
+        "return_pct": -4.6563,
+        "max_dd_pct": 5.1303,
+        "realized_pnl": -414,
+        "total_fees": 103.26,
+        "open_count": 144,
+        "close_count": 386,
+        "skip_count": 135,
+        "win_rate": 0.5104,
+        "profit_factor": 0.6722,
+        "liquidations": 0,
+        "stop_loss_hits": 5,
+        "busted": false
+      },
+      "alpha_return_pct": -4.6109,
+      "alpha_equity": -461.09,
+      "dd_reduced_pct": 2.0393,
+      "liq_reduced": 0,
+      "fee_saved": 40.76,
+      "skip_rate": 0.6193,
+      "avg_size_mult": 0.7895
+    },
+    {
+      "cohort_id": "E2_high_pf_agg+E1_elite",
+      "window": "SEALED_OOS",
+      "config_name": "lev5_m6_sl6",
+      "risk_pref": "balanced",
+      "total_signals": 2516,
+      "open_signals": 218,
+      "blind": {
+        "final_equity": 9664.38,
+        "return_pct": -3.3562,
+        "max_dd_pct": 21.5885,
+        "realized_pnl": -160.3,
+        "total_fees": 349.36,
+        "open_count": 184,
+        "close_count": 482,
+        "skip_count": 0,
+        "win_rate": 0.6515,
+        "profit_factor": 0.9617,
+        "liquidations": 1,
+        "stop_loss_hits": 4,
+        "busted": false
+      },
+      "ai": {
+        "final_equity": 8404.36,
+        "return_pct": -15.9564,
+        "max_dd_pct": 18.5935,
+        "realized_pnl": -1468.3,
+        "total_fees": 252.84,
+        "open_count": 160,
+        "close_count": 416,
+        "skip_count": 115,
+        "win_rate": 0.476,
+        "profit_factor": 0.5945,
+        "liquidations": 1,
+        "stop_loss_hits": 4,
+        "busted": false
+      },
+      "alpha_return_pct": -12.6002,
+      "alpha_equity": -1260.02,
+      "dd_reduced_pct": 2.995,
+      "liq_reduced": 0,
+      "fee_saved": 96.52,
+      "skip_rate": 0.5275,
+      "avg_size_mult": 0.7407
+    },
+    {
+      "cohort_id": "E2_high_pf_agg+E1_elite",
+      "window": "SEALED_OOS",
+      "config_name": "lev10_m6_sl5",
+      "risk_pref": "aggressive",
+      "total_signals": 2516,
+      "open_signals": 218,
+      "blind": {
+        "final_equity": 5451.11,
+        "return_pct": -45.4889,
+        "max_dd_pct": 47.6454,
+        "realized_pnl": -4256.71,
+        "total_fees": 566.97,
+        "open_count": 182,
+        "close_count": 375,
+        "skip_count": 0,
+        "win_rate": 0.6827,
+        "profit_factor": 0.5269,
+        "liquidations": 5,
+        "stop_loss_hits": 5,
+        "busted": false
+      },
+      "ai": {
+        "final_equity": 6971.53,
+        "return_pct": -30.2847,
+        "max_dd_pct": 30.3267,
+        "realized_pnl": -2764.68,
+        "total_fees": 515.86,
+        "open_count": 175,
+        "close_count": 419,
+        "skip_count": 105,
+        "win_rate": 0.4845,
+        "profit_factor": 0.6185,
+        "liquidations": 2,
+        "stop_loss_hits": 3,
+        "busted": false
+      },
+      "alpha_return_pct": 15.2042,
+      "alpha_equity": 1520.42,
+      "dd_reduced_pct": 17.3187,
+      "liq_reduced": 3,
+      "fee_saved": 51.11,
+      "skip_rate": 0.4817,
+      "avg_size_mult": 0.7009
+    }
+  ],
+  "standalone": {
+    "aggressive": {
+      "total_episodes": 218,
+      "accept_count": 113,
+      "skip_count": 105,
+      "skip_rate": 0.4817,
+      "mean_all_bps": -49.64,
+      "mean_accept_bps": -25.52,
+      "mean_skip_bps": -75.61,
+      "spread_bps": 50.09,
+      "win_rate_all": 0.367,
+      "win_rate_accept": 0.3628,
+      "win_rate_skip": 0.3714,
+      "weighted_mean_bps": -23.86,
+      "welch_t_stat": 0.7306,
+      "roc_auc": 0.5798,
+      "roc_auc_avoid_loss": 0.6293,
+      "avoided_loss_sum_bps": 26711.57,
+      "missed_gain_sum_bps": 18772.58,
+      "net_selection_bps": 7938.99,
+      "top_bad_accepted": [
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "noul=0.50 veto=0.00 risk=1.78 rscale_x0.76 vol_x0.93",
+          "feat_brief": "ret1h=0.0% ret24h=3.3% dd24h=-0.7% atr1h=2.05% rsi=87 align=mixed trWR=98% trCL=0"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "noul=0.50 veto=0.00 risk=2.05 rscale_x0.68 vol_x0.72",
+          "feat_brief": "ret1h=0.0% ret24h=6.2% dd24h=-1.5% atr1h=2.63% rsi=85 align=mixed trWR=37% trCL=0"
+        },
+        {
+          "asset_class": "HIP-3",
+          "action": "open_short",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "noul=0.50 veto=0.00 risk=2.00 rscale_x0.70",
+          "feat_brief": "ret1h=0.0% ret24h=-0.8% dd24h=-2.2% atr1h=1.16% rsi=10 align=mixed trWR=34% trCL=0"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_long",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "noul=0.50 veto=0.00 risk=1.21 rscale_x0.94",
+          "feat_brief": "ret1h=0.0% ret24h=-2.7% dd24h=-3.0% atr1h=1.52% rsi=0 align=mixed trWR=59% trCL=2"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": -740.42,
+          "exit_reason": "trader_close",
+          "info": "noul=0.50 veto=0.00 risk=2.63 rscale_x0.50 add_x0.50",
+          "feat_brief": "ret1h=0.0% ret24h=0.0% dd24h=0.0% atr1h=0.00% rsi=50 align=mixed trWR=37% trCL=0"
+        }
+      ],
+      "top_good_skipped": [
+        {
+          "asset_class": "HIP-3",
+          "action": "add_long",
+          "ret_bps": 3104.55,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.63",
+          "feat_brief": "ret1h=0.2% ret24h=-2.0% dd24h=-7.9% atr1h=3.12% rsi=40 align=counter trWR=94% trCL=2"
+        },
+        {
+          "asset_class": "major",
+          "action": "open_long",
+          "ret_bps": 1679.24,
+          "exit_reason": "window_end",
+          "info": "shield:consec_loss_14",
+          "feat_brief": "ret1h=0.0% ret24h=-6.4% dd24h=-6.5% atr1h=1.50% rsi=16 align=mixed trWR=56% trCL=14"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": 1366.38,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.39",
+          "feat_brief": "ret1h=0.0% ret24h=-7.4% dd24h=-7.7% atr1h=1.49% rsi=34 align=mixed trWR=56% trCL=6"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": 1275.37,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.45",
+          "feat_brief": "ret1h=0.0% ret24h=-9.3% dd24h=-9.9% atr1h=1.96% rsi=13 align=counter trWR=56% trCL=6"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_long",
+          "ret_bps": 971.94,
+          "exit_reason": "trader_close",
+          "info": "shield:consec_loss_17",
+          "feat_brief": "ret1h=0.0% ret24h=-3.4% dd24h=-4.1% atr1h=1.35% rsi=35 align=mixed trWR=35% trCL=17"
+        }
+      ],
+      "top_saved_by_skip": [
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "shield:consec_loss_17",
+          "feat_brief": "ret1h=0.0% ret24h=-1.3% dd24h=-2.0% atr1h=2.04% rsi=74 align=mixed trWR=63% trCL=17"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.33",
+          "feat_brief": "ret1h=0.0% ret24h=0.5% dd24h=-0.5% atr1h=1.53% rsi=60 align=mixed trWR=34% trCL=0"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "shield:consec_loss_26",
+          "feat_brief": "ret1h=0.0% ret24h=-0.6% dd24h=-0.9% atr1h=1.39% rsi=80 align=aligned trWR=34% trCL=26"
+        },
+        {
+          "asset_class": "major",
+          "action": "add_short",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "shield:consec_loss_26",
+          "feat_brief": "ret1h=0.0% ret24h=-1.8% dd24h=-3.2% atr1h=1.28% rsi=32 align=aligned trWR=34% trCL=26"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -1000,
+          "exit_reason": "liquidation",
+          "info": "shield:consec_loss_21",
+          "feat_brief": "ret1h=0.0% ret24h=0.0% dd24h=-1.3% atr1h=1.50% rsi=100 align=mixed trWR=35% trCL=21"
+        }
+      ],
+      "answer_quantiles": {
+        "tail_loss_risk": {
+          "count": 218,
+          "min": 0.4812,
+          "p10": 1.2521,
+          "p25": 1.7522,
+          "p50": 2.3575,
+          "p75": 3.1571,
+          "p90": 3.5015,
+          "max": 3.6806,
+          "mean": 2.3782
+        }
+      }
+    },
+    "balanced": {
+      "total_episodes": 218,
+      "accept_count": 103,
+      "skip_count": 115,
+      "skip_rate": 0.5275,
+      "mean_all_bps": 13.79,
+      "mean_accept_bps": -27.5,
+      "mean_skip_bps": 50.77,
+      "spread_bps": -78.27,
+      "win_rate_all": 0.3853,
+      "win_rate_accept": 0.3786,
+      "win_rate_skip": 0.3913,
+      "weighted_mean_bps": -25.69,
+      "welch_t_stat": -1.105,
+      "roc_auc": 0.5459,
+      "roc_auc_avoid_loss": 0.5898,
+      "avoided_loss_sum_bps": 20870.23,
+      "missed_gain_sum_bps": 26708.92,
+      "net_selection_bps": -5838.69,
+      "top_bad_accepted": [
+        {
+          "asset_class": "altcoin",
+          "action": "open_long",
+          "ret_bps": -2000,
+          "exit_reason": "liquidation",
+          "info": "noul=0.50 veto=0.00 risk=1.21 rscale_x0.94",
+          "feat_brief": "ret1h=0.0% ret24h=-2.7% dd24h=-3.0% atr1h=1.52% rsi=0 align=mixed trWR=59% trCL=2"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -611.12,
+          "exit_reason": "stop_loss",
+          "info": "noul=0.50 veto=0.00 risk=2.05 rscale_x0.68 vol_x0.72",
+          "feat_brief": "ret1h=0.0% ret24h=6.2% dd24h=-1.5% atr1h=2.63% rsi=85 align=mixed trWR=37% trCL=0"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -611.12,
+          "exit_reason": "stop_loss",
+          "info": "noul=0.50 veto=0.00 risk=1.78 rscale_x0.76 vol_x0.93",
+          "feat_brief": "ret1h=0.0% ret24h=3.3% dd24h=-0.7% atr1h=2.05% rsi=87 align=mixed trWR=98% trCL=0"
+        },
+        {
+          "asset_class": "HIP-3",
+          "action": "open_short",
+          "ret_bps": -611.12,
+          "exit_reason": "stop_loss",
+          "info": "noul=0.50 veto=0.00 risk=2.00 rscale_x0.70",
+          "feat_brief": "ret1h=0.0% ret24h=-0.8% dd24h=-2.2% atr1h=1.16% rsi=10 align=mixed trWR=34% trCL=0"
+        },
+        {
+          "asset_class": "major",
+          "action": "open_long",
+          "ret_bps": -530.59,
+          "exit_reason": "trader_close",
+          "info": "noul=0.50 veto=0.00 risk=0.72",
+          "feat_brief": "ret1h=0.0% ret24h=-2.7% dd24h=-2.9% atr1h=1.12% rsi=31 align=counter trWR=59% trCL=2"
+        }
+      ],
+      "top_good_skipped": [
+        {
+          "asset_class": "HIP-3",
+          "action": "add_long",
+          "ret_bps": 3104.55,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.63",
+          "feat_brief": "ret1h=0.2% ret24h=-2.0% dd24h=-7.9% atr1h=3.12% rsi=40 align=counter trWR=94% trCL=2"
+        },
+        {
+          "asset_class": "HIP-3",
+          "action": "add_long",
+          "ret_bps": 2744.88,
+          "exit_reason": "trader_close",
+          "info": "shield:cascade_drop_-14.9",
+          "feat_brief": "ret1h=-1.4% ret24h=-8.0% dd24h=-14.9% atr1h=3.88% rsi=34 align=counter trWR=94% trCL=0"
+        },
+        {
+          "asset_class": "HIP-3",
+          "action": "add_long",
+          "ret_bps": 2718.57,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.61",
+          "feat_brief": "ret1h=0.7% ret24h=-4.7% dd24h=-5.2% atr1h=2.87% rsi=48 align=mixed trWR=94% trCL=0"
+        },
+        {
+          "asset_class": "major",
+          "action": "open_long",
+          "ret_bps": 1679.24,
+          "exit_reason": "window_end",
+          "info": "shield:consec_loss_14",
+          "feat_brief": "ret1h=0.0% ret24h=-6.4% dd24h=-6.5% atr1h=1.50% rsi=16 align=mixed trWR=56% trCL=14"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": 1366.38,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.39",
+          "feat_brief": "ret1h=0.0% ret24h=-7.4% dd24h=-7.7% atr1h=1.49% rsi=34 align=mixed trWR=56% trCL=6"
+        }
+      ],
+      "top_saved_by_skip": [
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": -2000,
+          "exit_reason": "liquidation",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.15",
+          "feat_brief": "ret1h=0.0% ret24h=-3.1% dd24h=-3.3% atr1h=1.85% rsi=10 align=mixed trWR=59% trCL=2"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -2000,
+          "exit_reason": "liquidation",
+          "info": "shield:cascade_pump_13.3",
+          "feat_brief": "ret1h=0.0% ret24h=3.1% dd24h=-0.5% atr1h=4.86% rsi=75 align=counter trWR=64% trCL=0"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": -740.42,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=2.63",
+          "feat_brief": "ret1h=0.0% ret24h=0.0% dd24h=0.0% atr1h=0.00% rsi=50 align=mixed trWR=37% trCL=0"
+        },
+        {
+          "asset_class": "major",
+          "action": "add_short",
+          "ret_bps": -611.12,
+          "exit_reason": "stop_loss",
+          "info": "shield:consec_loss_26",
+          "feat_brief": "ret1h=0.0% ret24h=-1.8% dd24h=-3.2% atr1h=1.28% rsi=32 align=aligned trWR=34% trCL=26"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_short",
+          "ret_bps": -611.12,
+          "exit_reason": "stop_loss",
+          "info": "shield:consec_loss_32",
+          "feat_brief": "ret1h=0.0% ret24h=-2.5% dd24h=-3.4% atr1h=2.03% rsi=14 align=aligned trWR=34% trCL=32"
+        }
+      ],
+      "answer_quantiles": {
+        "tail_loss_risk": {
+          "count": 218,
+          "min": 0.4812,
+          "p10": 1.2521,
+          "p25": 1.7522,
+          "p50": 2.3575,
+          "p75": 3.1571,
+          "p90": 3.5015,
+          "max": 3.6806,
+          "mean": 2.3782
+        }
+      }
+    },
+    "conservative": {
+      "total_episodes": 218,
+      "accept_count": 83,
+      "skip_count": 135,
+      "skip_rate": 0.6193,
+      "mean_all_bps": 1.95,
+      "mean_accept_bps": -18.25,
+      "mean_skip_bps": 14.36,
+      "spread_bps": -32.62,
+      "win_rate_all": 0.367,
+      "win_rate_accept": 0.3855,
+      "win_rate_skip": 0.3556,
+      "weighted_mean_bps": -9.74,
+      "welch_t_stat": -0.662,
+      "roc_auc": 0.5798,
+      "roc_auc_avoid_loss": 0.6293,
+      "avoided_loss_sum_bps": 19364.91,
+      "missed_gain_sum_bps": 21304.09,
+      "net_selection_bps": -1939.19,
+      "top_bad_accepted": [
+        {
+          "asset_class": "major",
+          "action": "open_long",
+          "ret_bps": -530.59,
+          "exit_reason": "trader_close",
+          "info": "noul=0.50 veto=0.00 risk=0.72",
+          "feat_brief": "ret1h=0.0% ret24h=-2.7% dd24h=-2.9% atr1h=1.12% rsi=31 align=counter trWR=59% trCL=2"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -511.1,
+          "exit_reason": "stop_loss",
+          "info": "noul=0.50 veto=0.00 risk=2.05 rscale_x0.68 vol_x0.72",
+          "feat_brief": "ret1h=0.0% ret24h=6.2% dd24h=-1.5% atr1h=2.63% rsi=85 align=mixed trWR=37% trCL=0"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_short",
+          "ret_bps": -511.1,
+          "exit_reason": "stop_loss",
+          "info": "noul=0.50 veto=0.00 risk=1.78 rscale_x0.76 vol_x0.93",
+          "feat_brief": "ret1h=0.0% ret24h=3.3% dd24h=-0.7% atr1h=2.05% rsi=87 align=mixed trWR=98% trCL=0"
+        },
+        {
+          "asset_class": "HIP-3",
+          "action": "open_short",
+          "ret_bps": -511.1,
+          "exit_reason": "stop_loss",
+          "info": "noul=0.50 veto=0.00 risk=2.00 rscale_x0.70",
+          "feat_brief": "ret1h=0.0% ret24h=-0.8% dd24h=-2.2% atr1h=1.16% rsi=10 align=mixed trWR=34% trCL=0"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "open_long",
+          "ret_bps": -510.9,
+          "exit_reason": "stop_loss",
+          "info": "noul=0.50 veto=0.00 risk=1.21 rscale_x0.94",
+          "feat_brief": "ret1h=0.0% ret24h=-2.7% dd24h=-3.0% atr1h=1.52% rsi=0 align=mixed trWR=59% trCL=2"
+        }
+      ],
+      "top_good_skipped": [
+        {
+          "asset_class": "HIP-3",
+          "action": "add_long",
+          "ret_bps": 3104.55,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.63",
+          "feat_brief": "ret1h=0.2% ret24h=-2.0% dd24h=-7.9% atr1h=3.12% rsi=40 align=counter trWR=94% trCL=2"
+        },
+        {
+          "asset_class": "major",
+          "action": "open_long",
+          "ret_bps": 1679.24,
+          "exit_reason": "window_end",
+          "info": "shield:consec_loss_14",
+          "feat_brief": "ret1h=0.0% ret24h=-6.4% dd24h=-6.5% atr1h=1.50% rsi=16 align=mixed trWR=56% trCL=14"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": 1366.38,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.39",
+          "feat_brief": "ret1h=0.0% ret24h=-7.4% dd24h=-7.7% atr1h=1.49% rsi=34 align=mixed trWR=56% trCL=6"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": 1275.37,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.45",
+          "feat_brief": "ret1h=0.0% ret24h=-9.3% dd24h=-9.9% atr1h=1.96% rsi=13 align=counter trWR=56% trCL=6"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": 1087.91,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=2.74",
+          "feat_brief": "ret1h=0.0% ret24h=0.0% dd24h=0.0% atr1h=0.00% rsi=50 align=mixed trWR=37% trCL=3"
+        }
+      ],
+      "top_saved_by_skip": [
+        {
+          "asset_class": "altcoin",
+          "action": "add_long",
+          "ret_bps": -740.42,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=2.63",
+          "feat_brief": "ret1h=0.0% ret24h=0.0% dd24h=0.0% atr1h=0.00% rsi=50 align=mixed trWR=37% trCL=0"
+        },
+        {
+          "asset_class": "major",
+          "action": "add_short",
+          "ret_bps": -513.64,
+          "exit_reason": "trader_close",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.38",
+          "feat_brief": "ret1h=0.0% ret24h=-0.7% dd24h=-2.7% atr1h=1.23% rsi=29 align=mixed trWR=34% trCL=0"
+        },
+        {
+          "asset_class": "major",
+          "action": "open_short",
+          "ret_bps": -511.1,
+          "exit_reason": "stop_loss",
+          "info": "shield:consec_loss_17",
+          "feat_brief": "ret1h=0.0% ret24h=-3.4% dd24h=-3.6% atr1h=1.50% rsi=30 align=mixed trWR=63% trCL=17"
+        },
+        {
+          "asset_class": "altcoin",
+          "action": "add_short",
+          "ret_bps": -511.1,
+          "exit_reason": "stop_loss",
+          "info": "add_risk_cap:noul=0.50 veto=0.00 risk=3.41",
+          "feat_brief": "ret1h=0.0% ret24h=1.5% dd24h=-2.0% atr1h=1.70% rsi=66 align=mixed trWR=64% trCL=0"
+        },
+        {
+          "asset_class": "major",
+          "action": "add_short",
+          "ret_bps": -511.1,
+          "exit_reason": "stop_loss",
+          "info": "shield:consec_loss_26",
+          "feat_brief": "ret1h=0.0% ret24h=-3.2% dd24h=-3.5% atr1h=1.17% rsi=22 align=aligned trWR=34% trCL=26"
+        }
+      ],
+      "answer_quantiles": {
+        "tail_loss_risk": {
+          "count": 218,
+          "min": 0.4812,
+          "p10": 1.2521,
+          "p25": 1.7522,
+          "p50": 2.3575,
+          "p75": 3.1571,
+          "p90": 3.5015,
+          "max": 3.6806,
+          "mean": 2.3782
+        }
+      }
+    }
+  },
+  "beat_blind_count": 1,
+  "total_cases": 3,
+  "zero_liq_ai_count": 1,
+  "avg_alpha_pct": -0.669,
+  "avg_spread_bps": -20.27,
+  "best_auc": 0.6293
+}

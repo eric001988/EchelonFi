@@ -36,6 +36,10 @@ func DefaultRuleset() FilterRuleset {
 			MinWinRateFloor:          0.35,
 			MaxProfitFactorCap:       DefaultMaxProfitFactorCap,
 			PriorLossTradesSmoothing: 1.0,
+			MaxOpenToCloseRatio:      4.0,
+			MaxLossAsymmetryRatio:    5.0,
+			MinLossesForReliableEdge: 3,
+			RequirePositiveTakerEdge: true,
 		},
 		CopyabilityWeights: CopyabilityWeights{
 			WinRate:      0.25,
@@ -247,6 +251,8 @@ func EvaluateTrader(
 		washFlipCount  int
 		addCount       int
 		martingaleAdds int
+		pureOpenCount  int
+		maxLossAbs     float64
 		lastFillByCoin = make(map[string]TraderFill)
 	)
 
@@ -296,7 +302,11 @@ func EvaluateTrader(
 				grossProfit += f.ClosedPnL
 			} else {
 				lossCount++
-				grossLossAbs += math.Abs(f.ClosedPnL)
+				absLoss := math.Abs(f.ClosedPnL)
+				grossLossAbs += absLoss
+				if absLoss > maxLossAbs {
+					maxLossAbs = absLoss
+				}
 			}
 			equity += f.ClosedPnL
 			if equity > peakEquity {
@@ -305,6 +315,8 @@ func EvaluateTrader(
 			if dd := peakEquity - equity; dd > maxDrawdownAbs {
 				maxDrawdownAbs = dd
 			}
+		} else if isPositionIncreasing(f) {
+			pureOpenCount++
 		}
 	}
 
@@ -461,6 +473,48 @@ func EvaluateTrader(
 		reasons = append(reasons, "deep_floating_loss")
 	}
 
+	// 反扛单强化门禁（消除“S 级高胜率扛单幻觉”与 VIP 费率假盈利）：
+	openToCloseRatio := 0.0
+	if closedTrades > 0 {
+		openToCloseRatio = finiteSanitize(float64(pureOpenCount) / float64(closedTrades))
+	}
+	lossAsymmetryRatio := 0.0
+	if winCount > 0 && grossProfit > 0 {
+		avgWin := grossProfit / float64(winCount)
+		if avgWin > 0 {
+			lossAsymmetryRatio = finiteSanitize(maxLossAbs / avgWin)
+		}
+	}
+	// 普通跟单者承受双边 13 bps（4.5 taker + 2.0 slip 每边）真实摩擦
+	takerFeeAdjustedEdgeBps := 0.0
+	if totalNotional > 0 {
+		takerFeeAdjustedEdgeBps = finiteClamp((realizedPnL/totalNotional)*10000.0-6.5, -5000, 5000)
+	}
+	if rs.AntiCheatThresholds.MaxOpenToCloseRatio > 0 && closedTrades >= 10 && openToCloseRatio > rs.AntiCheatThresholds.MaxOpenToCloseRatio {
+		if antiCheatStatus == AntiCheatPassed {
+			antiCheatStatus = AntiCheatRejectedFloatingLoss
+		}
+		reasons = append(reasons, "high_open_to_close_bagholder")
+	}
+	if rs.AntiCheatThresholds.MaxLossAsymmetryRatio > 0 && lossCount > 0 && winCount >= 5 && lossAsymmetryRatio > rs.AntiCheatThresholds.MaxLossAsymmetryRatio {
+		if antiCheatStatus == AntiCheatPassed {
+			antiCheatStatus = AntiCheatRejectedFloatingLoss
+		}
+		reasons = append(reasons, "severe_loss_asymmetry_bagholder")
+	}
+	if rs.AntiCheatThresholds.MinLossesForReliableEdge > 0 && closedTrades >= 20 && lossCount < rs.AntiCheatThresholds.MinLossesForReliableEdge {
+		if antiCheatStatus == AntiCheatPassed {
+			antiCheatStatus = AntiCheatRejectedLuckySparse
+		}
+		reasons = append(reasons, "insufficient_loss_samples_unverified")
+	}
+	if rs.AntiCheatThresholds.RequirePositiveTakerEdge && totalNotional > 0 && closedTrades >= 10 && takerFeeAdjustedEdgeBps <= 0 {
+		if antiCheatStatus == AntiCheatPassed {
+			antiCheatStatus = AntiCheatRejectedMM
+		}
+		reasons = append(reasons, "non_positive_taker_adjusted_edge")
+	}
+
 	// 计算综合评分与可跟单评分（均严格归一化到 [0, 100]）
 	pfNorm := finiteClamp(profitFactor/rs.AntiCheatThresholds.MaxProfitFactorCap, 0, 1)
 	ddNorm := finiteClamp(1.0-maxDrawdown, 0, 1)
@@ -520,8 +574,11 @@ func EvaluateTrader(
 		"retention_rate_60s":     retentionRate,
 		"wash_flip_ratio":        washFlipRatio,
 		"funding_dominance":      fundingDominance,
-		"martingale_add_ratio":   martingaleAddRatio,
-		"min_unrealized_ratio":   finiteSanitize(minUnrealizedRatio),
+		"martingale_add_ratio":       martingaleAddRatio,
+		"open_to_close_ratio":        openToCloseRatio,
+		"loss_asymmetry_ratio":       lossAsymmetryRatio,
+		"taker_fee_adjusted_edge_bps": takerFeeAdjustedEdgeBps,
+		"min_unrealized_ratio":       finiteSanitize(minUnrealizedRatio),
 		"distinct_coins":         len(distinctCoins),
 		"style_tag":              styleTag,
 		"anti_cheat_reasons":     reasons,

@@ -283,18 +283,14 @@ func TestGeminiHTTPClientUsesHeaderAndCompactsJSON(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"candidates": []any{
-				map[string]any{
-					"content": map[string]any{
-						"parts": []any{
-							map[string]any{
-								"text": `{"slippage_band":"strict_50bps","size_multiplier":0.7,"risk_score_1_to_5":2,"reasoning":"trend ok"}`,
-							},
-						},
-					},
+			"answers": map[string]any{
+				"tail_loss_risk": map[string]any{
+					"type":       "score",
+					"score":      2.3,
+					"confidence": 0.82,
 				},
 			},
-			"usageMetadata": map[string]int{"totalTokenCount": 42},
+			"usage": map[string]int{"total_tokens": 227, "total_output_tokens": 0},
 		})
 	}))
 	defer srv.Close()
@@ -313,7 +309,7 @@ func TestGeminiHTTPClientUsesHeaderAndCompactsJSON(t *testing.T) {
 	if seenKey != "test-secret-placeholder" {
 		t.Fatalf("expected x-goog-api-key header, got %q", seenKey)
 	}
-	if seenPath != "/v1beta/models/"+DefaultModelName+":generateContent" {
+	if seenPath != "/v1beta/decisions" {
 		t.Fatalf("unexpected endpoint path: %s", seenPath)
 	}
 	if len(resp.ResponseJSON) == 0 {

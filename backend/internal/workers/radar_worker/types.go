@@ -111,6 +111,10 @@ type AntiCheatThresholds struct {
 	MinWinRateFloor          float64 `json:"min_win_rate_floor"`
 	MaxProfitFactorCap       float64 `json:"max_profit_factor_cap"`
 	PriorLossTradesSmoothing float64 `json:"prior_loss_trades_smoothing"`
+	MaxOpenToCloseRatio      float64 `json:"max_open_to_close_ratio,omitempty"`
+	MaxLossAsymmetryRatio    float64 `json:"max_loss_asymmetry_ratio,omitempty"`
+	MinLossesForReliableEdge int     `json:"min_losses_for_reliable_edge,omitempty"`
+	RequirePositiveTakerEdge bool    `json:"require_positive_taker_edge,omitempty"`
 }
 
 // CopyabilityWeights 定义可跟单综合评分权重。

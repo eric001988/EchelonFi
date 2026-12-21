@@ -11,7 +11,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,12 +27,15 @@ import (
 
 const (
 	maxGeminiResponseBytes = 2 * 1024 * 1024
+	decisionsAPIPath       = "/v1beta/decisions"
 
 	slippageBandStrict50  = "strict_50bps"
 	slippageBandNormal100 = "normal_100bps"
 	slippageBandLoose150  = "loose_150bps"
 	slippageBandReject    = "reject"
 )
+
+var retryInDelayRe = regexp.MustCompile(`retry in ([0-9]+(?:\.[0-9]+)?)s`)
 
 // DecisionQuestion 描述结构化问题定义（规范化 JSON 计算 questions_hash）。
 type DecisionQuestion struct {
@@ -563,46 +568,21 @@ func NewGeminiHTTPClient(cfg Config, httpClient *http.Client) *GeminiHTTPClient 
 	}
 }
 
-type geminiGenerateRequest struct {
-	Contents         []geminiContent        `json:"contents"`
-	GenerationConfig geminiGenerationConfig `json:"generationConfig"`
+type geminiDecisionsRequest struct {
+	Model     string         `json:"model"`
+	Input     string         `json:"input"`
+	Questions map[string]any `json:"questions"`
 }
 
-type geminiContent struct {
-	Role  string       `json:"role"`
-	Parts []geminiPart `json:"parts"`
+type geminiDecisionAnswer struct {
+	Type       string   `json:"type"`
+	Score      *float64 `json:"score,omitempty"`
+	Confidence *float64 `json:"confidence,omitempty"`
 }
 
-type geminiPart struct {
-	Text string `json:"text"`
-}
-
-type geminiGenerationConfig struct {
-	Temperature      float64              `json:"temperature"`
-	ResponseMimeType string               `json:"responseMimeType"`
-	ResponseSchema   geminiResponseSchema `json:"responseSchema"`
-}
-
-type geminiResponseSchema struct {
-	Type       string                      `json:"type"`
-	Properties map[string]geminiSchemaProp `json:"properties"`
-	Required   []string                    `json:"required"`
-}
-
-type geminiSchemaProp struct {
-	Type string   `json:"type"`
-	Enum []string `json:"enum,omitempty"`
-}
-
-type geminiGenerateResponse struct {
-	Candidates []struct {
-		Content struct {
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		} `json:"content"`
-	} `json:"candidates"`
-	UsageMetadata json.RawMessage `json:"usageMetadata"`
+type geminiDecisionsResponse struct {
+	Answers map[string]geminiDecisionAnswer `json:"answers"`
+	Usage   json.RawMessage                 `json:"usage"`
 }
 
 type compactCachePayload struct {
@@ -610,7 +590,23 @@ type compactCachePayload struct {
 	Usage   json.RawMessage `json:"usage,omitempty"`
 }
 
-// Evaluate 调用 Gemini REST 接口返回精简缓存 JSON（仅 answers + usage）。
+func championDecisionsQuestions() map[string]any {
+	return map[string]any{
+		"tail_loss_risk": map[string]any{
+			"type":         "score",
+			"instructions": "Tail-loss risk 0-4. Heavily penalize add/martingale positions, extreme ATR volatility, and adverse 24h extensions; favor fresh low-volatility maker entries.",
+			"criteria": []string{
+				"0: fresh open, maker, low volatility, favorable funding, low avg loss",
+				"1: fresh open, low-to-mid volatility, controlled avg loss, steady recent win rate",
+				"2: fresh open with high volatility or taker/crowded funding, or calm low-vol add",
+				"3: regular/adverse/crowded/taker add or fresh extreme volatility",
+				"4: adverse martingale add with high wick/volume spike or extreme cascade risk",
+			},
+		},
+	}
+}
+
+// Evaluate 调用 Gemini Decisions API（POST /v1beta/decisions）返回精简缓存 JSON（仅 answers + usage）。
 func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req DecisionRequest) (DecisionResponse, error) {
 	if c.apiKey.Len() == 0 {
 		return DecisionResponse{}, ErrEmptyAPIKey
@@ -620,42 +616,22 @@ func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req DecisionRequest) (D
 		modelName = c.modelName
 	}
 
-	payload := geminiGenerateRequest{
-		Contents: []geminiContent{
-			{
-				Role:  "user",
-				Parts: []geminiPart{{Text: req.Prompt}},
-			},
-		},
-		GenerationConfig: geminiGenerationConfig{
-			Temperature:      0,
-			ResponseMimeType: "application/json",
-			ResponseSchema: geminiResponseSchema{
-				Type: "OBJECT",
-				Properties: map[string]geminiSchemaProp{
-					"slippage_band": {
-						Type: "STRING",
-						Enum: []string{slippageBandStrict50, slippageBandNormal100, slippageBandLoose150, slippageBandReject},
-					},
-					"size_multiplier":   {Type: "NUMBER"},
-					"risk_score_1_to_5": {Type: "INTEGER"},
-					"reasoning":         {Type: "STRING"},
-				},
-				Required: []string{"slippage_band", "size_multiplier", "reasoning"},
-			},
-		},
+	payload := geminiDecisionsRequest{
+		Model:     modelName,
+		Input:     req.Prompt,
+		Questions: championDecisionsQuestions(),
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return DecisionResponse{}, fmt.Errorf("marshal gemini request: %w", err)
+		return DecisionResponse{}, fmt.Errorf("marshal gemini decisions request: %w", err)
 	}
 
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", c.baseURL, modelName)
+	endpoint := c.baseURL + decisionsAPIPath
 	start := time.Now()
 	attempts := 1 + c.maxRetries
 	var lastErr error
 	for attempt := range attempts {
-		resp, callErr := c.doOnce(ctx, endpoint, bodyBytes)
+		resp, retryHint, callErr := c.doOnce(ctx, endpoint, bodyBytes)
 		if callErr == nil {
 			resp.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
 			return resp, nil
@@ -665,6 +641,9 @@ func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req DecisionRequest) (D
 			break
 		}
 		delay := c.retryBaseDelay * time.Duration(1<<attempt)
+		if retryHint > delay {
+			delay = retryHint
+		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -676,25 +655,25 @@ func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req DecisionRequest) (D
 	return DecisionResponse{}, fmt.Errorf("gemini request failed after %d attempts: %w", attempts, lastErr)
 }
 
-func (c *GeminiHTTPClient) doOnce(ctx context.Context, endpoint string, bodyBytes []byte) (res DecisionResponse, retErr error) {
+func (c *GeminiHTTPClient) doOnce(ctx context.Context, endpoint string, bodyBytes []byte) (res DecisionResponse, retryHint time.Duration, retErr error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return DecisionResponse{}, fmt.Errorf("build gemini http request: %w", err)
+		return DecisionResponse{}, 0, fmt.Errorf("build gemini http request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if revealErr := c.apiKey.Reveal(func(b []byte) error {
 		httpReq.Header.Set("x-goog-api-key", string(b))
 		return nil
 	}); revealErr != nil {
-		return DecisionResponse{}, fmt.Errorf("set gemini auth header: %w", revealErr)
+		return DecisionResponse{}, 0, fmt.Errorf("set gemini auth header: %w", revealErr)
 	}
 
 	httpResp, err := c.httpClient.Do(httpReq) //nolint:gosec // 端点由服务端受控配置注入，且请求已带 ctx 超时
 	if err != nil {
 		if ctx.Err() != nil {
-			return DecisionResponse{}, fmt.Errorf("gemini http context done: %w", ctx.Err())
+			return DecisionResponse{}, 0, fmt.Errorf("gemini http context done: %w", ctx.Err())
 		}
-		return DecisionResponse{}, fmt.Errorf("%w: transport error: %w", ErrRetryableGemini, err)
+		return DecisionResponse{}, 0, fmt.Errorf("%w: transport error: %w", ErrRetryableGemini, err)
 	}
 	defer func() {
 		if closeErr := httpResp.Body.Close(); closeErr != nil && retErr == nil {
@@ -704,41 +683,79 @@ func (c *GeminiHTTPClient) doOnce(ctx context.Context, endpoint string, bodyByte
 
 	rawBody, err := io.ReadAll(io.LimitReader(httpResp.Body, maxGeminiResponseBytes))
 	if err != nil {
-		return DecisionResponse{}, fmt.Errorf("%w: read gemini response body: %w", ErrRetryableGemini, err)
+		return DecisionResponse{}, 0, fmt.Errorf("%w: read gemini response body: %w", ErrRetryableGemini, err)
 	}
 	if httpResp.StatusCode == http.StatusTooManyRequests || httpResp.StatusCode >= http.StatusInternalServerError {
-		return DecisionResponse{}, fmt.Errorf("%w: status=%d body=%s", ErrRetryableGemini, httpResp.StatusCode, truncateError(rawBody))
+		if m := retryInDelayRe.FindStringSubmatch(string(rawBody)); len(m) == 2 {
+			if sec, pErr := strconv.ParseFloat(m[1], 64); pErr == nil && sec > 0 && sec <= 120 {
+				retryHint = time.Duration((sec + 1.0) * float64(time.Second))
+			}
+		}
+		return DecisionResponse{}, retryHint, fmt.Errorf("%w: status=%d body=%s", ErrRetryableGemini, httpResp.StatusCode, truncateError(rawBody))
 	}
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return DecisionResponse{}, fmt.Errorf("gemini rejected request: status=%d body=%s", httpResp.StatusCode, truncateError(rawBody))
+		return DecisionResponse{}, 0, fmt.Errorf("gemini rejected request: status=%d body=%s", httpResp.StatusCode, truncateError(rawBody))
 	}
 
-	var envelope geminiGenerateResponse
+	var envelope geminiDecisionsResponse
 	if unmarshalErr := json.Unmarshal(rawBody, &envelope); unmarshalErr != nil {
-		return DecisionResponse{}, fmt.Errorf("unmarshal gemini response envelope: %w", unmarshalErr)
+		return DecisionResponse{}, 0, fmt.Errorf("unmarshal gemini decisions envelope: %w", unmarshalErr)
 	}
-	if len(envelope.Candidates) == 0 || len(envelope.Candidates[0].Content.Parts) == 0 {
-		return DecisionResponse{}, errors.New("gemini response contained no candidate content")
+	ans, ok := envelope.Answers["tail_loss_risk"]
+	if !ok || ans.Score == nil {
+		return DecisionResponse{}, 0, errors.New("gemini decisions response missing tail_loss_risk score")
 	}
-	text := strings.TrimSpace(envelope.Candidates[0].Content.Parts[0].Text)
-	if text == "" || !json.Valid([]byte(text)) {
-		return DecisionResponse{}, fmt.Errorf("gemini candidate text is not valid json: %s", truncateError([]byte(text)))
+	risk := *ans.Score
+	if risk < 0 {
+		risk = 0
+	}
+	if risk > 4 {
+		risk = 4
+	}
+	risk1To5 := int(math.Round(risk + 1.0))
+	if risk1To5 < 1 {
+		risk1To5 = 1
+	}
+	if risk1To5 > 5 {
+		risk1To5 = 5
+	}
+	var band string
+	var mult float64
+	switch {
+	case risk >= 3.1:
+		band, mult = slippageBandReject, 0
+	case risk >= 2.2:
+		band, mult = slippageBandStrict50, math.Round((0.65-0.30*(risk-2.2)/0.9)*100)/100
+	case risk >= 1.2:
+		band, mult = slippageBandNormal100, math.Round((0.95-0.30*(risk-1.2))*100)/100
+	default:
+		band, mult = slippageBandLoose150, 1.0
+	}
+	stdBytes, err := json.Marshal(map[string]any{
+		"slippage_band":     band,
+		"size_multiplier":   mult,
+		"risk_score_1_to_5": risk1To5,
+		"tail_loss_risk":    math.Round(risk*10000) / 10000,
+		"reasoning":         fmt.Sprintf("decisions tail_loss_risk=%.3f (0-4) -> %s mult=%.2f", risk, band, mult),
+	})
+	if err != nil {
+		return DecisionResponse{}, 0, fmt.Errorf("marshal mapped decision json: %w", err)
 	}
 
 	compact := compactCachePayload{
-		Answers: json.RawMessage(text),
+		Answers: json.RawMessage(stdBytes),
 	}
-	if len(envelope.UsageMetadata) > 0 && string(envelope.UsageMetadata) != "null" {
-		compact.Usage = envelope.UsageMetadata
+	if len(envelope.Usage) > 0 && string(envelope.Usage) != "null" {
+		compact.Usage = envelope.Usage
 	}
 	compactBytes, err := json.Marshal(compact)
 	if err != nil {
-		return DecisionResponse{}, fmt.Errorf("marshal compact gemini cache payload: %w", err)
+		return DecisionResponse{}, 0, fmt.Errorf("marshal compact gemini cache payload: %w", err)
 	}
 	return DecisionResponse{
-		RawText:      text,
+		RawText:      string(stdBytes),
 		ResponseJSON: compactBytes,
-	}, nil
+	}, 0, nil
 }
 
 func truncateError(raw []byte) string {

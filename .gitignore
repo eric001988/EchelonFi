@@ -1,32 +1,42 @@
-# 构建产物与依赖
-node_modules
-**/node_modules
-dist
-**/dist
-apps/panel/dist
-*.tsbuildinfo
-
-# 环境变量与密钥凭证
+# 环境变量与本地密钥（严禁提交）
 env
 .env
 .env.*
+!.env.example
+.tmp-dev-builder.json
 *.pem
-**/*.pem
 *.key
-**/*.key
 
-# 临时文件与测试产物
-.tmp*
-**/.tmp*
+# 待导库历史参考缓存（严禁提交）
+docs/legacy-data-ref/
+
+# 运行时日志、临时二进制与缓存
+.tmp-logs/
+.tmp-bin/
+.cache/
 *.log
-.DS_Store
+*.pid
 
-# 工具与编辑器缓存
-.cache
-**/.cache
-PRODUCT.md
-.vite-https
-.vscode
-.idea
-.impeccable
-.codegraph
+# Go 构建与测试产物
+backend/bin/
+coverage.out
+*.test
+
+# Node.js / Yarn v4 / Turborepo / Vite
+node_modules/
+dist/
+.turbo/
+.yarn/cache/
+.yarn/unplugged/
+.yarn/install-state.gz
+
+# Playwright E2E 产物
+e2e/test-results/
+e2e/playwright-report/
+playwright-report/
+test-results/
+
+# 系统与编辑器文件
+.DS_Store
+.idea/
+.vscode/

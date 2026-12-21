@@ -3,8 +3,6 @@ package backtest
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ import (
 	"echelonfi/internal/model/pg"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/pkg/copymath"
+	"echelonfi/pkg/decisionproto"
 	"github.com/shopspring/decimal"
 )
 
@@ -29,83 +29,42 @@ const (
 	maxGeminiResponseBytes = 2 * 1024 * 1024
 	decisionsAPIPath       = "/v1beta/decisions"
 
-	slippageBandStrict50  = "strict_50bps"
-	slippageBandNormal100 = "normal_100bps"
-	slippageBandLoose150  = "loose_150bps"
-	slippageBandReject    = "reject"
+	slippageBandStrict50  = decisionproto.SlippageBandStrict50
+	slippageBandNormal100 = decisionproto.SlippageBandNormal100
+	slippageBandLoose150  = decisionproto.SlippageBandLoose150
+	slippageBandReject    = decisionproto.SlippageBandReject
 )
 
 var retryInDelayRe = regexp.MustCompile(`retry in ([0-9]+(?:\.[0-9]+)?)s`)
 
-// DecisionQuestion 描述结构化问题定义（规范化 JSON 计算 questions_hash）。
-type DecisionQuestion struct {
-	Key    string   `json:"key"`
-	Prompt string   `json:"prompt"`
-	Enum   []string `json:"enum,omitempty"`
+// DefaultQuestions 返回统一共享包中的单问尾险评估定义（零业务版本号）。
+func DefaultQuestions() map[string]any {
+	return decisionproto.DefaultQuestions()
 }
 
-// DefaultQuestions 返回固定顺序的回测决策问题集（零业务版本号，由 SHA-256 摘要标识）。
-func DefaultQuestions() []DecisionQuestion {
-	return []DecisionQuestion{
-		{
-			Key:    "slippage_band",
-			Prompt: "Select max acceptable open slippage band or reject this trade.",
-			Enum:   []string{slippageBandStrict50, slippageBandNormal100, slippageBandLoose150, slippageBandReject},
-		},
-		{
-			Key:    "size_multiplier",
-			Prompt: "Return position size multiplier in [0.0, 1.5].",
-		},
-		{
-			Key:    "risk_score_1_to_5",
-			Prompt: "Rate trade risk from 1 (low) to 5 (extreme).",
-		},
-		{
-			Key:    "reasoning",
-			Prompt: "Provide concise reasoning.",
-		},
-	}
-}
-
-// CanonicalQuestions 计算规范化问题集 JSON 与 SHA-256 hex 摘要。
+// CanonicalQuestions 计算统一规范化问题集 JSON 与 SHA-256 hex 摘要（回测与实盘共享缓存键）。
 func CanonicalQuestions() (canonicalJSON, questionsHash string) {
-	raw, err := json.Marshal(DefaultQuestions())
-	if err != nil {
-		raw = []byte("[]")
-	}
-	sum := sha256.Sum256(raw)
-	return string(raw), hex.EncodeToString(sum[:])
+	return decisionproto.CanonicalQuestions()
 }
 
-// PITFeatures 封装决策时刻 t 严格仅依赖 <= t 历史切片的确定性特征。
+// PITFeatures 封装决策时刻 t 严格仅依赖 <= t 历史切片的确定性匿名特征与摘要指标。
 type PITFeatures struct {
-	AsOfMs             int64  `json:"as_of_ms"`
-	Network            string `json:"network"`
-	TraderAddress      string `json:"trader_address"`
-	Coin               string `json:"coin"`
-	Side               string `json:"side"`
-	Dir                string `json:"dir"`
-	SignalPx           string `json:"signal_px"`
-	SignalSz           string `json:"signal_sz"`
-	SignalNotionalUSD  string `json:"signal_notional_usd"`
-	Crossed            uint8  `json:"crossed"`
-	WhaleHistoryCount  int    `json:"whale_history_count"`
-	WhaleClosedPnlSum  string `json:"whale_closed_pnl_sum"`
-	WhaleWinRate       string `json:"whale_win_rate"`
-	CandleCount        int    `json:"candle_count"`
-	LastClosedCandlePx string `json:"last_closed_candle_px"`
-	CandleReturnPct    string `json:"candle_return_pct"`
-	CandleHighPx       string `json:"candle_high_px"`
-	CandleLowPx        string `json:"candle_low_px"`
-	IntelCount         int    `json:"intel_count"`
-	IntelMaxSeverity   uint8  `json:"intel_max_severity"`
-	IntelAvgSentiment  string `json:"intel_avg_sentiment"`
-	RulesetHash        string `json:"ruleset_hash"`
-	SkillDigests       string `json:"skill_digests"`
+	Proto decisionproto.PITInput `json:"proto"`
+
+	// 兼容既有调试/审计字段（全部严格 PIT，不直接进入匿名 Prompt）。
+	AsOfMs            int64  `json:"as_of_ms"`
+	Network           string `json:"network"`
+	WhaleHistoryCount int    `json:"whale_history_count"`
+	WhaleWinRate      string `json:"whale_win_rate"`
+	CandleCount       int    `json:"candle_count"`
+	IntelCount        int    `json:"intel_count"`
+	IntelMaxSeverity  uint8  `json:"intel_max_severity"`
+	RulesetHash       string `json:"ruleset_hash"`
+	SkillDigests      string `json:"skill_digests"`
 }
 
-// BuildPITFeatures 基于已严格按 cutoffMs 过滤的历史数据构造确定性特征。
-// 内部再次执行双时间戳硬过滤防御，确保即使调用方误传未来数据也绝不泄漏。
+// BuildPITFeatures 基于严格 <= cutoffMs 的同交易者历史成交、已去重 K 线与双时间戳情报构造匿名 PIT 特征。
+// 内部再次执行双时间戳硬过滤防御（含同毫秒 f.Tid >= signal.Tid 剔除），确保零未来泄漏。
 func BuildPITFeatures(
 	cutoffMs int64,
 	network string,
@@ -116,75 +75,247 @@ func BuildPITFeatures(
 	rulesetHash string,
 	skillDigests []string,
 ) PITFeatures {
-	var closedPnlSum decimal.Decimal
-	var wins, closedTrades, histCount int
+	return BuildPITFeaturesMulti(cutoffMs, network, signal, priorFills, candles, nil, intel, rulesetHash, skillDigests)
+}
+
+// BuildPITFeaturesMulti 支持同时传入 1h 与 15m 已收盘 K 线（自动去重并严格过滤 <= cutoffMs）。
+func BuildPITFeaturesMulti(
+	cutoffMs int64,
+	network string,
+	signal ch.TraderFillRow,
+	priorFills []ch.TraderFillRow,
+	candles1h []ch.MarketCandleRow,
+	candles15m []ch.MarketCandleRow,
+	intel []ch.AnonymizedIntelRow,
+	rulesetHash string,
+	skillDigests []string,
+) PITFeatures {
+	sigTrader := strings.ToLower(strings.TrimSpace(signal.TraderAddress))
+	isBuy := isBuySide(signal.Side)
+	startPosF, _ := signal.StartPosition.Float64()
+	isAdd := (isBuy && startPosF > 0) || (!isBuy && startPosF < 0)
+	dirLower := strings.ToLower(strings.TrimSpace(signal.Dir))
+	isFlip := strings.Contains(dirLower, ">")
+	action := "open_long"
+	if !isBuy {
+		action = "open_short"
+	}
+	if isFlip {
+		if isBuy {
+			action = "flip_open_long"
+		} else {
+			action = "flip_open_short"
+		}
+	} else if isAdd {
+		if isBuy {
+			action = "add_long"
+		} else {
+			action = "add_short"
+		}
+	}
+	sideStr := "LONG"
+	if !isBuy {
+		sideStr = "SHORT"
+	}
+
+	sec := cutoffMs / 1000
+	if sec < 0 {
+		sec = 0
+	}
+	hod := int((sec % 86400) / 3600)
+
+	// 1. 严格同交易者 PIT 画像（fill_time_ms < cutoffMs，或同毫秒 tid < signal.Tid）。
+	cut24h := cutoffMs - 24*3600*1000
+	cut7d := cutoffMs - 7*24*3600*1000
+	var (
+		histCount, fills24h, fills7d          int
+		closedTrades, wins, losses, takers    int
+		coinClosed, coinWins, adverseAddCount int
+		grossP, grossL, eq, peakEq, maxDDAbs  float64
+		coinPnlSum, winBpsSum, lossBpsSum     float64
+		lastSameCoinPx                        float64
+		lastSameCoinSide                      string
+		lastFillMs                            int64
+		sizes                                 []float64
+		recentClosed                          []bool
+		lastSameSidePx                        float64
+		hasLastSameSide                       bool
+	)
 	for _, f := range priorFills {
+		if strings.ToLower(strings.TrimSpace(f.TraderAddress)) != sigTrader {
+			continue
+		}
 		if f.FillTimeMs > cutoffMs {
 			continue
 		}
-		if f.FillTimeMs == signal.FillTimeMs && f.Tid > signal.Tid {
+		if f.FillTimeMs == signal.FillTimeMs && f.Tid >= signal.Tid {
 			continue
 		}
 		histCount++
-		closedPnlSum = closedPnlSum.Add(f.ClosedPnl)
-		if !f.ClosedPnl.IsZero() {
+		if f.FillTimeMs >= cut24h {
+			fills24h++
+		}
+		if f.FillTimeMs >= cut7d {
+			fills7d++
+		}
+		if f.Crossed == 1 {
+			takers++
+		}
+		notionalF, _ := f.NotionalUSD.Abs().Float64()
+		if notionalF > 0 {
+			sizes = append(sizes, notionalF)
+		}
+		if f.FillTimeMs > lastFillMs {
+			lastFillMs = f.FillTimeMs
+		}
+		pxF, _ := f.Px.Float64()
+		if f.Coin == signal.Coin {
+			fDirLower := strings.ToLower(strings.TrimSpace(f.Dir))
+			fOpenOrAdd := !strings.Contains(fDirLower, "close") && fDirLower != "sell"
+			if lastSameCoinSide == f.Side && fOpenOrAdd && lastSameCoinPx > 0 && pxF > 0 {
+				if (f.Side == "B" && pxF < lastSameCoinPx*0.995) || (f.Side == "A" && pxF > lastSameCoinPx*1.005) {
+					adverseAddCount++
+				}
+			}
+			lastSameCoinPx = pxF
+			lastSameCoinSide = f.Side
+			if f.Side == signal.Side && pxF > 0 {
+				lastSameSidePx = pxF
+				hasLastSameSide = true
+			}
+		}
+
+		pnlF, _ := f.ClosedPnl.Float64()
+		if pnlF != 0 {
 			closedTrades++
-			if f.ClosedPnl.IsPositive() {
+			isWin := pnlF > 0
+			recentClosed = append(recentClosed, isWin)
+			if isWin {
 				wins++
+				grossP += pnlF
+				if notionalF > 0 {
+					winBpsSum += (pnlF / notionalF) * 10000
+				}
+			} else {
+				losses++
+				grossL += math.Abs(pnlF)
+				if notionalF > 0 {
+					lossBpsSum += (math.Abs(pnlF) / notionalF) * 10000
+				}
+			}
+			eq += pnlF
+			if eq > peakEq {
+				peakEq = eq
+			}
+			if dd := peakEq - eq; dd > maxDDAbs {
+				maxDDAbs = dd
+			}
+			if f.Coin == signal.Coin {
+				coinClosed++
+				coinPnlSum += pnlF
+				if isWin {
+					coinWins++
+				}
 			}
 		}
 	}
-	winRate := "0.0000"
+
+	sigPxF, _ := signal.Px.Float64()
+	isAdvAdd := false
+	if isAdd && hasLastSameSide && sigPxF > 0 {
+		if (isBuy && sigPxF < lastSameSidePx*0.995) || (!isBuy && sigPxF > lastSameSidePx*1.005) {
+			isAdvAdd = true
+		}
+	}
+
+	var takerRatio, tradesPerDay, sinceLastMin, winRate, avgWinBps, avgLossBps, pf, coinWR, coinPnlSig float64
+	pf = 1.0
+	if histCount > 0 {
+		takerRatio = float64(takers) / float64(histCount)
+		tradesPerDay = float64(fills7d) / 7.0
+		sinceLastMin = math.Max(0, float64(cutoffMs-lastFillMs)/60000.0)
+	}
 	if closedTrades > 0 {
-		winRate = decimal.NewFromInt(int64(wins)).
-			Div(decimal.NewFromInt(int64(closedTrades))).
-			StringFixed(4)
+		winRate = float64(wins) / float64(closedTrades)
 	}
-
-	validCandles := make([]ch.MarketCandleRow, 0, len(candles))
-	for _, c := range candles {
-		if c.IsClosed != 1 || c.CloseTimeMs > cutoffMs {
-			continue
-		}
-		validCandles = append(validCandles, c)
+	if wins > 0 {
+		avgWinBps = decisionproto.ClampFloat(winBpsSum/float64(wins), 0, 2000)
 	}
-	slices.SortFunc(validCandles, func(a, b ch.MarketCandleRow) int {
-		if a.CloseTimeMs < b.CloseTimeMs {
-			return -1
+	if losses > 0 {
+		avgLossBps = decisionproto.ClampFloat(lossBpsSum/float64(losses), 0, 2000)
+	}
+	if grossL > 0 {
+		pf = decisionproto.ClampFloat(grossP/grossL, 0, 10.0)
+	} else if wins > 0 {
+		pf = 10.0
+	}
+	if coinClosed > 0 {
+		coinWR = float64(coinWins) / float64(coinClosed)
+		if coinPnlSum > 0 {
+			coinPnlSig = 1
+		} else if coinPnlSum < 0 {
+			coinPnlSig = -1
 		}
-		if a.CloseTimeMs > b.CloseTimeMs {
-			return 1
-		}
-		return strings.Compare(a.Coin, b.Coin)
-	})
+	}
+	ddDenom := max(peakEq, math.Abs(eq), 1.0)
+	ddPct := decisionproto.ClampFloat((maxDDAbs/ddDenom)*100.0, 0, 100)
 
-	lastClose := decimal.Zero
-	firstOpen := decimal.Zero
-	highPx := decimal.Zero
-	lowPx := decimal.Zero
-	for i, c := range validCandles {
-		if i == 0 {
-			firstOpen = c.Open
-			highPx = c.High
-			lowPx = c.Low
-		} else {
-			if c.High.GreaterThan(highPx) {
-				highPx = c.High
-			}
-			if lowPx.IsZero() || c.Low.LessThan(lowPx) {
-				lowPx = c.Low
+	var rec10WR, rec30WR float64
+	var consecWins, consecLosses int
+	if n := len(recentClosed); n > 0 {
+		w10, c10 := 0, min(10, n)
+		for i := n - c10; i < n; i++ {
+			if recentClosed[i] {
+				w10++
 			}
 		}
-		lastClose = c.Close
-	}
-	retPct := "0.0000"
-	if firstOpen.IsPositive() && lastClose.IsPositive() {
-		retPct = lastClose.Sub(firstOpen).Div(firstOpen).Mul(decimal.NewFromInt(100)).StringFixed(4)
+		rec10WR = float64(w10) / float64(c10)
+		w30, c30 := 0, min(30, n)
+		for i := n - c30; i < n; i++ {
+			if recentClosed[i] {
+				w30++
+			}
+		}
+		rec30WR = float64(w30) / float64(c30)
+		for i := n - 1; i >= 0; i-- {
+			if !recentClosed[i] {
+				consecLosses++
+			} else {
+				break
+			}
+		}
+		for i := n - 1; i >= 0; i-- {
+			if recentClosed[i] {
+				consecWins++
+			} else {
+				break
+			}
+		}
 	}
 
+	relSize := 1.0
+	sigNotionalF, _ := signal.NotionalUSD.Abs().Float64()
+	if len(sizes) > 0 && sigNotionalF > 0 {
+		tail := sizes
+		if len(tail) > 100 {
+			tail = tail[len(tail)-100:]
+		}
+		cp := make([]float64, len(tail))
+		copy(cp, tail)
+		sort.Float64s(cp)
+		if med := cp[len(cp)/2]; med > 0 {
+			relSize = decisionproto.ClampFloat(sigNotionalF/med, 0.01, 20.0)
+		}
+	}
+
+	// 2. K 线严格已收盘 <= cutoffMs 并按 CloseTimeMs 去重排序。
+	c1h := toProtoCandlesPIT(candles1h, signal.Coin, cutoffMs, 80)
+	c15m := toProtoCandlesPIT(candles15m, signal.Coin, cutoffMs, 32)
+	ind := decisionproto.ComputeCandleIndicators(c1h, c15m)
+
+	// 3. 情报严格双时间戳统计（不泄露明文）。
 	var intelCount int
 	var maxSeverity uint8
-	var sentSum float64
 	for _, item := range intel {
 		if item.PublishedAtMs > cutoffMs || item.EffectiveAvailableAtMs > cutoffMs {
 			continue
@@ -193,58 +324,104 @@ func BuildPITFeatures(
 		if item.SeverityLevel > maxSeverity {
 			maxSeverity = item.SeverityLevel
 		}
-		sentSum += float64(item.SentimentScore)
-	}
-	avgSent := "0.0000"
-	if intelCount > 0 {
-		avgSent = fmt.Sprintf("%.4f", sentSum/float64(intelCount))
 	}
 
 	digestsSorted := slices.Clone(skillDigests)
 	slices.Sort(digestsSorted)
 
 	return PITFeatures{
-		AsOfMs:             cutoffMs,
-		Network:            network,
-		TraderAddress:      strings.ToLower(strings.TrimSpace(signal.TraderAddress)),
-		Coin:               signal.Coin,
-		Side:               signal.Side,
-		Dir:                signal.Dir,
-		SignalPx:           signal.Px.StringFixed(6),
-		SignalSz:           signal.Sz.StringFixed(6),
-		SignalNotionalUSD:  signal.NotionalUSD.StringFixed(2),
-		Crossed:            signal.Crossed,
-		WhaleHistoryCount:  histCount,
-		WhaleClosedPnlSum:  closedPnlSum.StringFixed(2),
-		WhaleWinRate:       winRate,
-		CandleCount:        len(validCandles),
-		LastClosedCandlePx: lastClose.StringFixed(6),
-		CandleReturnPct:    retPct,
-		CandleHighPx:       highPx.StringFixed(6),
-		CandleLowPx:        lowPx.StringFixed(6),
-		IntelCount:         intelCount,
-		IntelMaxSeverity:   maxSeverity,
-		IntelAvgSentiment:  avgSent,
-		RulesetHash:        rulesetHash,
-		SkillDigests:       strings.Join(digestsSorted, ","),
+		Proto: decisionproto.PITInput{
+			AssetClass:         decisionproto.ClassifyAssetClass(signal.Coin),
+			Action:             action,
+			Side:               sideStr,
+			IsAdd:              isAdd,
+			IsAdvAdd:           isAdvAdd,
+			IsTaker:            signal.Crossed == 1,
+			TrRelSize:          relSize,
+			HourOfDayUTC:       hod,
+			TrFillsTotal:       histCount,
+			TrFills24h:         fills24h,
+			TrTradesPerDay:     tradesPerDay,
+			TrClosedCount:      closedTrades,
+			TrWinRate:          winRate,
+			TrProfitFactor:     pf,
+			TrAvgWinBps:        avgWinBps,
+			TrAvgLossBps:       avgLossBps,
+			TrTakerRatio:       takerRatio,
+			TrDrawdownPct:      ddPct,
+			TrRecent10WR:       rec10WR,
+			TrRecent30WR:       rec30WR,
+			TrConsecWins:       consecWins,
+			TrConsecLosses:     consecLosses,
+			TrCoinClosedCount:  coinClosed,
+			TrCoinWinRate:      coinWR,
+			TrCoinRecentPnLSig: coinPnlSig,
+			TrAdverseAddCount:  adverseAddCount,
+			TrSinceLastMin:     sinceLastMin,
+			ATR14_15mPct:       ind.ATR14_15mPct,
+			ATR14_1hPct:        ind.ATR14_1hPct,
+			Vol1hAnnPct:        ind.Vol1hAnnPct,
+			RSI14_1h:           ind.RSI14_1h,
+			ZScore20_1h:        ind.ZScore20_1h,
+			VolRatio1h:         ind.VolRatio1h,
+			Range24hPos:        ind.Range24hPos,
+			DDFrom24hHigh:      ind.DDFrom24hHigh,
+			RunFrom24hLow:      ind.RunFrom24hLow,
+			WickRatio15m:       ind.WickRatio15m,
+			FundingAligned:     "neutral",
+		},
+		AsOfMs:            cutoffMs,
+		Network:           network,
+		WhaleHistoryCount: histCount,
+		WhaleWinRate:      fmt.Sprintf("%.4f", winRate),
+		CandleCount:       len(c1h),
+		IntelCount:        intelCount,
+		IntelMaxSeverity:  maxSeverity,
+		RulesetHash:       rulesetHash,
+		SkillDigests:      strings.Join(digestsSorted, ","),
 	}
 }
 
-// AssemblePrompt 生成确定性英文 Prompt 原文与其 SHA-256 哈希。
-func AssemblePrompt(f PITFeatures, questionsJSON string) (promptText, promptHash string) {
-	featuresBytes, err := json.Marshal(f)
-	if err != nil {
-		featuresBytes = []byte("{}")
+func toProtoCandlesPIT(all []ch.MarketCandleRow, coin string, cutoffMs int64, maxCount int) []decisionproto.Candle {
+	if len(all) == 0 {
+		return nil
 	}
-	promptText = strings.Join([]string{
-		"You are EchelonFi fast copy-trade risk evaluator.",
-		"Use ONLY the point-in-time snapshot below. No external assumptions.",
-		"FEATURES_JSON=" + string(featuresBytes),
-		"QUESTIONS_JSON=" + questionsJSON,
-		"Respond strictly as JSON with keys: slippage_band, size_multiplier, risk_score_1_to_5, reasoning.",
-	}, "\n")
-	sum := sha256.Sum256([]byte(promptText))
-	return promptText, hex.EncodeToString(sum[:])
+	raw := make([]decisionproto.Candle, 0, min(len(all), maxCount*2))
+	for _, c := range all {
+		if c.Coin != coin || c.IsClosed != 1 || c.CloseTimeMs <= 0 || c.CloseTimeMs > cutoffMs {
+			continue
+		}
+		o, _ := c.Open.Float64()
+		h, _ := c.High.Float64()
+		l, _ := c.Low.Float64()
+		cl, _ := c.Close.Float64()
+		v, _ := c.Volume.Float64()
+		raw = append(raw, decisionproto.Candle{
+			OpenMs:  c.OpenTimeMs,
+			CloseMs: c.CloseTimeMs,
+			Open:    o,
+			High:    h,
+			Low:     l,
+			Close:   cl,
+			Volume:  v,
+		})
+	}
+	dedup := decisionproto.DedupSortedCandles(raw)
+	if len(dedup) > maxCount {
+		dedup = dedup[len(dedup)-maxCount:]
+	}
+	return dedup
+}
+
+// AssemblePrompt 使用共享 decisionproto 生成确定性匿名英文 Prompt 原文与其 SHA-256 哈希。
+func AssemblePrompt(f PITFeatures, _ string) (promptText, promptHash string) {
+	return AssemblePromptWithMode(f, false)
+}
+
+// AssemblePromptWithMode 支持按开关渲染强化锚点行（默认 false）。
+func AssemblePromptWithMode(f PITFeatures, enhanced bool) (promptText, promptHash string) {
+	promptText = decisionproto.FormatAnonymousPrompt(f.Proto, enhanced)
+	return promptText, decisionproto.HashText(promptText)
 }
 
 // ParsedDecision 描述解析后的模型决策输出。
@@ -254,11 +431,14 @@ type ParsedDecision struct {
 	MaxSlippageBps uint32
 	SizeMultiplier decimal.Decimal
 	RiskScore      uint8
+	TailLossRisk   float64
+	HasTailRisk    bool
 	Reasoning      string
 	Degraded       bool
 }
 
 // ParseModelResponse 解析单一精简响应 JSON（{"answers": {...}, "usage": {...}}）或裸 answers JSON。
+// size_multiplier 硬上限严锁 decisionproto.MaxSizeMultiplierHardCap (1.0)。
 func ParseModelResponse(raw []byte, defaultMaxSlippageBps uint32) (ParsedDecision, error) {
 	var envelope struct {
 		Answers json.RawMessage `json:"answers"`
@@ -269,13 +449,21 @@ func ParseModelResponse(raw []byte, defaultMaxSlippageBps uint32) (ParsedDecisio
 	}
 
 	var ans struct {
-		SlippageBand   string  `json:"slippage_band"`
-		SizeMultiplier float64 `json:"size_multiplier"`
-		RiskScore      int     `json:"risk_score_1_to_5"`
-		Reasoning      string  `json:"reasoning"`
+		SlippageBand   string   `json:"slippage_band"`
+		SizeMultiplier float64  `json:"size_multiplier"`
+		RiskScore      int      `json:"risk_score_1_to_5"`
+		TailLossRisk   *float64 `json:"tail_loss_risk"`
+		Reasoning      string   `json:"reasoning"`
 	}
 	if err := json.Unmarshal(candidate, &ans); err != nil {
 		return ParsedDecision{}, fmt.Errorf("parse model answer json: %w", err)
+	}
+
+	tailRisk := 0.0
+	hasTailRisk := false
+	if ans.TailLossRisk != nil && !math.IsNaN(*ans.TailLossRisk) && !math.IsInf(*ans.TailLossRisk, 0) {
+		tailRisk = decisionproto.ClampFloat(*ans.TailLossRisk, 0, 4)
+		hasTailRisk = true
 	}
 
 	band := strings.TrimSpace(ans.SlippageBand)
@@ -289,6 +477,8 @@ func ParseModelResponse(raw []byte, defaultMaxSlippageBps uint32) (ParsedDecisio
 			MaxSlippageBps: 0,
 			SizeMultiplier: decimal.Zero,
 			RiskScore:      clampRiskScore(ans.RiskScore),
+			TailLossRisk:   tailRisk,
+			HasTailRisk:    hasTailRisk,
 			Reasoning:      ans.Reasoning,
 		}, nil
 	}
@@ -301,6 +491,8 @@ func ParseModelResponse(raw []byte, defaultMaxSlippageBps uint32) (ParsedDecisio
 				SlippageBand:   slippageBandReject,
 				SizeMultiplier: decimal.Zero,
 				RiskScore:      clampRiskScore(ans.RiskScore),
+				TailLossRisk:   tailRisk,
+				HasTailRisk:    hasTailRisk,
 				Reasoning:      ans.Reasoning,
 			}, nil
 		}
@@ -314,13 +506,7 @@ func ParseModelResponse(raw []byte, defaultMaxSlippageBps uint32) (ParsedDecisio
 		validated = fallback
 	}
 
-	mult := ans.SizeMultiplier
-	if math.IsNaN(mult) || math.IsInf(mult, 0) || mult < 0 {
-		mult = 0
-	}
-	if mult > 1.5 {
-		mult = 1.5
-	}
+	mult := decisionproto.ClampFloat(ans.SizeMultiplier, 0, decisionproto.MaxSizeMultiplierHardCap)
 	if mult == 0 {
 		return ParsedDecision{
 			Action:         "skip",
@@ -328,6 +514,8 @@ func ParseModelResponse(raw []byte, defaultMaxSlippageBps uint32) (ParsedDecisio
 			MaxSlippageBps: validated.Uint32(),
 			SizeMultiplier: decimal.Zero,
 			RiskScore:      clampRiskScore(ans.RiskScore),
+			TailLossRisk:   tailRisk,
+			HasTailRisk:    hasTailRisk,
 			Reasoning:      ans.Reasoning,
 		}, nil
 	}
@@ -338,6 +526,8 @@ func ParseModelResponse(raw []byte, defaultMaxSlippageBps uint32) (ParsedDecisio
 		MaxSlippageBps: validated.Uint32(),
 		SizeMultiplier: decimal.NewFromFloat(mult).Round(4),
 		RiskScore:      clampRiskScore(ans.RiskScore),
+		TailLossRisk:   tailRisk,
+		HasTailRisk:    hasTailRisk,
 		Reasoning:      ans.Reasoning,
 	}, nil
 }
@@ -421,7 +611,6 @@ func (e *CachedDecisionEvaluator) Evaluate(
 		QuestionsHash: questionsHash,
 	}
 
-	// 1. 优先查询 decision.prompt_cache：命中则零重复计费且不扣 Valkey 配额。
 	if e.cache != nil {
 		cached, err := e.cache.GetPromptCache(ctx, promptHash, e.modelName, questionsHash)
 		if err == nil {
@@ -441,14 +630,12 @@ func (e *CachedDecisionEvaluator) Evaluate(
 		}
 	}
 
-	// 2. 若未接入真实模型或未配置密钥，明确降级规则层并标记 degraded=true。
 	if e.model == nil {
 		base.Decision = ruleLayerFallback(defaultMaxSlippageBps, "model unavailable, degraded to rule layer")
 		base.RawResponse = `{"answers":{"slippage_band":"normal_100bps","size_multiplier":1,"risk_score_1_to_5":3,"reasoning":"degraded to rule layer"}}`
 		return base, nil
 	}
 
-	// 3. 受控并发槽位。
 	select {
 	case e.sem <- struct{}{}:
 		defer func() { <-e.sem }()
@@ -456,7 +643,6 @@ func (e *CachedDecisionEvaluator) Evaluate(
 		return base, fmt.Errorf("wait decision concurrency slot: %w", ctx.Err())
 	}
 
-	// 4. 扣减用户当日 Gemini UTC 自然日配额（cacheHit=false）。
 	utcNow := e.now().UTC()
 	quotaCharged := false
 	if e.quota != nil {
@@ -470,7 +656,6 @@ func (e *CachedDecisionEvaluator) Evaluate(
 		quotaCharged = true
 	}
 
-	// 5. 调用真实决策模型。
 	resp, err := e.model.Evaluate(ctx, DecisionRequest{
 		Prompt:        promptText,
 		PromptHash:    promptHash,
@@ -501,7 +686,6 @@ func (e *CachedDecisionEvaluator) Evaluate(
 		return base, parseErr
 	}
 
-	// 6. 写回 decision.prompt_cache（幂等 DO NOTHING）。
 	if e.cache != nil {
 		e.mu.Lock()
 		_, cacheErr := e.cache.InsertPromptCacheDoNothing(ctx, pg.InsertPromptCacheParams{
@@ -540,7 +724,7 @@ func ruleLayerFallback(defaultMaxSlippageBps uint32, reason string) ParsedDecisi
 	}
 }
 
-// GeminiHTTPClient 通过 x-goog-api-key 请求头调用 Gemini generateContent REST API。
+// GeminiHTTPClient 通过 x-goog-api-key 请求头调用 Gemini Decisions API（POST /v1beta/decisions）。
 // 密钥永不出现在 URL、日志或错误信息中。
 type GeminiHTTPClient struct {
 	baseURL        string
@@ -590,22 +774,6 @@ type compactCachePayload struct {
 	Usage   json.RawMessage `json:"usage,omitempty"`
 }
 
-func championDecisionsQuestions() map[string]any {
-	return map[string]any{
-		"tail_loss_risk": map[string]any{
-			"type":         "score",
-			"instructions": "Tail-loss risk 0-4. Heavily penalize add/martingale positions, extreme ATR volatility, and adverse 24h extensions; favor fresh low-volatility maker entries.",
-			"criteria": []string{
-				"0: fresh open, maker, low volatility, favorable funding, low avg loss",
-				"1: fresh open, low-to-mid volatility, controlled avg loss, steady recent win rate",
-				"2: fresh open with high volatility or taker/crowded funding, or calm low-vol add",
-				"3: regular/adverse/crowded/taker add or fresh extreme volatility",
-				"4: adverse martingale add with high wick/volume spike or extreme cascade risk",
-			},
-		},
-	}
-}
-
 // Evaluate 调用 Gemini Decisions API（POST /v1beta/decisions）返回精简缓存 JSON（仅 answers + usage）。
 func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req DecisionRequest) (DecisionResponse, error) {
 	if c.apiKey.Len() == 0 {
@@ -616,10 +784,20 @@ func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req DecisionRequest) (D
 		modelName = c.modelName
 	}
 
+	questions := decisionproto.DefaultQuestions()
+	if trimmed := strings.TrimSpace(req.QuestionsJSON); trimmed != "" && trimmed != "{}" {
+		var custom map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &custom); err == nil {
+			if _, hasTail := custom[decisionproto.RiskKeyTailLoss]; hasTail {
+				questions = custom
+			}
+		}
+	}
+
 	payload := geminiDecisionsRequest{
 		Model:     modelName,
 		Input:     req.Prompt,
-		Questions: championDecisionsQuestions(),
+		Questions: questions,
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -701,43 +879,15 @@ func (c *GeminiHTTPClient) doOnce(ctx context.Context, endpoint string, bodyByte
 	if unmarshalErr := json.Unmarshal(rawBody, &envelope); unmarshalErr != nil {
 		return DecisionResponse{}, 0, fmt.Errorf("unmarshal gemini decisions envelope: %w", unmarshalErr)
 	}
-	ans, ok := envelope.Answers["tail_loss_risk"]
+	ans, ok := envelope.Answers[decisionproto.RiskKeyTailLoss]
 	if !ok || ans.Score == nil {
 		return DecisionResponse{}, 0, errors.New("gemini decisions response missing tail_loss_risk score")
 	}
-	risk := *ans.Score
-	if risk < 0 {
-		risk = 0
+	conf := 0.5
+	if ans.Confidence != nil {
+		conf = *ans.Confidence
 	}
-	if risk > 4 {
-		risk = 4
-	}
-	risk1To5 := int(math.Round(risk + 1.0))
-	if risk1To5 < 1 {
-		risk1To5 = 1
-	}
-	if risk1To5 > 5 {
-		risk1To5 = 5
-	}
-	var band string
-	var mult float64
-	switch {
-	case risk >= 3.1:
-		band, mult = slippageBandReject, 0
-	case risk >= 2.2:
-		band, mult = slippageBandStrict50, math.Round((0.65-0.30*(risk-2.2)/0.9)*100)/100
-	case risk >= 1.2:
-		band, mult = slippageBandNormal100, math.Round((0.95-0.30*(risk-1.2))*100)/100
-	default:
-		band, mult = slippageBandLoose150, 1.0
-	}
-	stdBytes, err := json.Marshal(map[string]any{
-		"slippage_band":     band,
-		"size_multiplier":   mult,
-		"risk_score_1_to_5": risk1To5,
-		"tail_loss_risk":    math.Round(risk*10000) / 10000,
-		"reasoning":         fmt.Sprintf("decisions tail_loss_risk=%.3f (0-4) -> %s mult=%.2f", risk, band, mult),
-	})
+	stdBytes, err := decisionproto.MapScoreToStandardJSON(*ans.Score, conf)
 	if err != nil {
 		return DecisionResponse{}, 0, fmt.Errorf("marshal mapped decision json: %w", err)
 	}

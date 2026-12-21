@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"echelonfi/pkg/copymath"
+	"echelonfi/pkg/decisionproto"
 )
 
 const promptTemplateSignature = "echelonfi-decision-prompt-slippage-4band-pit"
@@ -206,125 +207,100 @@ type canonicalQuestions struct {
 	OutputFields    []string             `json:"output_fields"`
 }
 
-// CanonicalQuestionsJSON 返回强约束 4 档追价容忍选项的规范化 JSON 与 SHA-256 hash。
+// CanonicalQuestionsJSON 返回与回测共享的单问尾险评估规范化 JSON 与 SHA-256 hash。
 func CanonicalQuestionsJSON() (jsonStr string, hashHex string) {
-	spec := canonicalQuestions{
-		SlippageOptions: []questionOptionSpec{
-			{Option: SlippageOptionA, Band: SlippageBandStrict50, MaxBps: 50, Description: "<0.5%"},
-			{Option: SlippageOptionB, Band: SlippageBandNormal100, MaxBps: 100, Description: "<1.0%"},
-			{Option: SlippageOptionC, Band: SlippageBandLoose150, MaxBps: 150, Description: "<1.5%"},
-			{Option: SlippageOptionD, Band: SlippageBandReject, MaxBps: 0, Description: "任何情况都不跟进"},
-		},
-		OutputFields: []string{"confidence", "reasoning", "risk_score_1_to_5", "size_multiplier", "slippage_band", "slippage_option"},
-	}
-	raw, err := json.Marshal(spec)
-	if err != nil {
-		raw = []byte("{}")
-	}
-	sum := sha256.Sum256(raw)
-	return string(raw), hex.EncodeToString(sum[:])
+	return decisionproto.CanonicalQuestions()
 }
 
-// BuildDecisionPrompt 组装包含市场/锦鲤/K线/情报/用户风控/活跃 Skill 及 4 档追价选项的确定性提示词。
+// BuildDecisionPrompt 使用共享 decisionproto 组装严格 PIT 且 100% 匿名化的提示词与哈希。
 func BuildDecisionPrompt(req EvalRequest, features PITFeatures, skills []PromptSkill) AssembledPrompt {
 	matched := MatchSkills(req, skills)
 	matchedIDs := make([]string, 0, len(matched))
 	skillDigests := make([]string, 0, len(matched))
-
-	var b strings.Builder
-	b.WriteString("You are a disciplined crypto copy-trading risk decision engine.\n")
-	b.WriteString("Evaluate strictly using ONLY the Point-In-Time facts provided below.\n\n")
-
-	b.WriteString("[SIGNAL]\n")
-	fmt.Fprintf(&b, "coin=%s\n", strings.TrimSpace(req.Coin))
-	fmt.Fprintf(&b, "asset_class=%s\n", strings.TrimSpace(req.AssetClass))
-	fmt.Fprintf(&b, "side=%s\n", req.Side)
-	fmt.Fprintf(&b, "action=%s\n", req.SignalAction)
-	fmt.Fprintf(&b, "current_price=%s\n", req.CurrentPx.String())
-	if req.WhalePx.IsPositive() {
-		fmt.Fprintf(&b, "whale_fill_price=%s\n", req.WhalePx.String())
+	for _, s := range matched {
+		matchedIDs = append(matchedIDs, s.SkillID)
+		skillDigests = append(skillDigests, s.SkillDigest)
 	}
-	if req.WhaleSz.IsPositive() {
-		fmt.Fprintf(&b, "whale_fill_size=%s\n", req.WhaleSz.String())
-	}
-	fmt.Fprintf(&b, "signal_network=%s\n", req.SignalNetwork)
-	fmt.Fprintf(&b, "signal_time_ms=%d\n\n", req.SignalTimeMs)
 
-	b.WriteString("[USER_RISK_PROFILE]\n")
-	fmt.Fprintf(&b, "risk_preference=%s\n", req.RiskPreference)
-	fmt.Fprintf(&b, "max_leverage=%d\n", req.MaxLeverage)
-	fmt.Fprintf(&b, "user_max_open_slippage_bps=%d\n", req.UserMaxOpenSlippageBps)
-	antiKnife := req.AntiKnifeFloorBps
-	if antiKnife == 0 {
-		antiKnife = DefaultAntiKnifeFloorBps
+	protoCandles := make([]decisionproto.Candle, 0, len(features.Candles))
+	for _, c := range features.Candles {
+		if !c.IsClosed || c.CloseTimeMs <= 0 || c.CloseTimeMs > req.SignalTimeMs {
+			continue
+		}
+		o, _ := c.Open.Float64()
+		h, _ := c.High.Float64()
+		l, _ := c.Low.Float64()
+		cl, _ := c.Close.Float64()
+		v, _ := c.Volume.Float64()
+		protoCandles = append(protoCandles, decisionproto.Candle{
+			OpenMs:  c.OpenTimeMs,
+			CloseMs: c.CloseTimeMs,
+			Open:    o,
+			High:    h,
+			Low:     l,
+			Close:   cl,
+			Volume:  v,
+		})
 	}
-	fmt.Fprintf(&b, "anti_knife_floor_bps=%d\n\n", antiKnife)
+	dedupCandles := decisionproto.DedupSortedCandles(protoCandles)
+	ind := decisionproto.ComputeCandleIndicators(dedupCandles, nil)
 
-	b.WriteString("[WHALE_PIT_FEATURES]\n")
+	sideStr := "LONG"
+	actionStr := "open_long"
+	isAdd := strings.EqualFold(req.SignalAction, "add")
+	isFlip := strings.EqualFold(req.SignalAction, "flip_open")
+	if strings.EqualFold(req.Side, "short") || strings.EqualFold(req.Side, "A") || strings.EqualFold(req.Side, "sell") {
+		sideStr = "SHORT"
+		if isFlip {
+			actionStr = "flip_open_short"
+		} else if isAdd {
+			actionStr = "add_short"
+		} else {
+			actionStr = "open_short"
+		}
+	} else if isFlip {
+		actionStr = "flip_open_long"
+	} else if isAdd {
+		actionStr = "add_long"
+	}
+
 	ws := features.WhaleStats
-	fmt.Fprintf(&b, "total_fills=%d closing_fills=%d win_rate=%.4f taker_ratio=%.4f total_notional_usd=%s total_closed_pnl_usd=%s total_fees_usd=%s same_coin_fills=%d latest_fill_ms=%d\n\n",
-		ws.TotalFills, ws.ClosingFills, ws.WinRate, ws.TakerRatio,
-		ws.TotalNotional.String(), ws.TotalClosedPnl.String(), ws.TotalFees.String(),
-		ws.SameCoinFills, ws.LatestFillMs,
-	)
-
-	b.WriteString("[CLOSED_CANDLES_PIT]\n")
-	cs := features.CandleSummary
-	if cs.Count == 0 {
-		b.WriteString("none\n")
-	} else {
-		fmt.Fprintf(&b, "count=%d last_close=%s period_high=%s period_low=%s period_return_pct=%.4f avg_range_pct=%.4f latest_close_ms=%d\n",
-			cs.Count, cs.LastClose.String(), cs.PeriodHigh.String(), cs.PeriodLow.String(),
-			cs.PeriodReturnPct, cs.AvgRangePct, cs.LatestCloseMs,
-		)
-		for _, c := range features.Candles {
-			fmt.Fprintf(&b, "  close_ms=%d o=%s h=%s l=%s c=%s v=%s\n",
-				c.CloseTimeMs, c.Open.String(), c.High.String(), c.Low.String(), c.Close.String(), c.Volume.String(),
-			)
-		}
+	sec := req.SignalTimeMs / 1000
+	if sec < 0 {
+		sec = 0
 	}
-	b.WriteString("\n")
-
-	b.WriteString("[ANONYMIZED_INTEL_PIT]\n")
-	if len(features.IntelEvents) == 0 && len(features.MacroIndices) == 0 {
-		b.WriteString("none\n")
-	} else {
-		for _, m := range features.MacroIndices {
-			fmt.Fprintf(&b, "  macro index=%s value=%.2f class=%s avail_ms=%d\n",
-				m.IndexName, m.ValueNum, m.Classification, m.EffectiveAvailableAtMs,
-			)
-		}
-		for _, item := range features.IntelEvents {
-			fmt.Fprintf(&b, "  event category=%s scope=%s asset=%s severity=%d sentiment=%.3f avail_ms=%d\n",
-				item.EventCategory, item.ImpactScope, item.PrimaryAsset, item.SeverityLevel, item.SentimentScore, item.EffectiveAvailableAtMs,
-			)
-		}
+	sinceMin := 0.0
+	if ws.LatestFillMs > 0 && req.SignalTimeMs > ws.LatestFillMs {
+		sinceMin = float64(req.SignalTimeMs-ws.LatestFillMs) / 60000.0
 	}
-	b.WriteString("\n")
-
-	if len(matched) > 0 {
-		b.WriteString("[ACTIVE_SKILLS]\n")
-		for _, s := range matched {
-			matchedIDs = append(matchedIDs, s.SkillID)
-			skillDigests = append(skillDigests, s.SkillDigest)
-			fmt.Fprintf(&b, "### Skill %s (%s)\n%s\n", s.SkillID, s.Category, strings.TrimSpace(s.PromptBlockEn))
-			if strings.TrimSpace(s.CounterExamplesEn) != "" {
-				fmt.Fprintf(&b, "Counter-examples:\n%s\n", strings.TrimSpace(s.CounterExamplesEn))
-			}
-			b.WriteString("\n")
-		}
+	protoIn := decisionproto.PITInput{
+		AssetClass:        decisionproto.ClassifyAssetClass(req.Coin),
+		Action:            actionStr,
+		Side:              sideStr,
+		IsAdd:             isAdd,
+		TrRelSize:         1.0,
+		HourOfDayUTC:      int((sec % 86400) / 3600),
+		TrFillsTotal:      ws.TotalFills,
+		TrTradesPerDay:    float64(ws.TotalFills) / 7.0,
+		TrClosedCount:     ws.ClosingFills,
+		TrWinRate:         ws.WinRate,
+		TrProfitFactor:    1.0,
+		TrTakerRatio:      ws.TakerRatio,
+		TrCoinClosedCount: ws.SameCoinFills,
+		TrSinceLastMin:    sinceMin,
+		ATR14_1hPct:       ind.ATR14_1hPct,
+		Vol1hAnnPct:       ind.Vol1hAnnPct,
+		RSI14_1h:          ind.RSI14_1h,
+		ZScore20_1h:       ind.ZScore20_1h,
+		VolRatio1h:        ind.VolRatio1h,
+		Range24hPos:       ind.Range24hPos,
+		DDFrom24hHigh:     ind.DDFrom24hHigh,
+		RunFrom24hLow:     ind.RunFrom24hLow,
+		FundingAligned:    "neutral",
 	}
 
-	b.WriteString("[REQUIRED_SLIPPAGE_OPTIONS]\n")
-	b.WriteString("You MUST choose exactly ONE option for chase-price slippage tolerance:\n")
-	b.WriteString("- A: <0.5% (strict_50bps) - follow only if adverse drift is strictly below 0.5%\n")
-	b.WriteString("- B: <1.0% (normal_100bps) - follow only if adverse drift is strictly below 1.0%\n")
-	b.WriteString("- C: <1.5% (loose_150bps) - follow only if adverse drift is strictly below 1.5%\n")
-	b.WriteString("- D: 任何情况都不跟进 (reject) - do not follow under any price\n\n")
-	b.WriteString("Respond strictly in JSON with keys: slippage_option (\"A\"|\"B\"|\"C\"|\"D\"), slippage_band (\"strict_50bps\"|\"normal_100bps\"|\"loose_150bps\"|\"reject\"), size_multiplier (number in [0, 1.25]), confidence (number in [0, 1]), risk_score_1_to_5 (integer 1..5), reasoning (string).\n")
-
-	promptText := normalizePrompt(b.String())
-	promptHashSum := sha256.Sum256([]byte(promptText))
+	promptText := decisionproto.FormatAnonymousPrompt(protoIn, false)
+	promptHash := decisionproto.HashText(promptText)
 	questionsJSON, questionsHash := CanonicalQuestionsJSON()
 	assemblerSum := sha256.Sum256([]byte(promptTemplateSignature))
 
@@ -335,7 +311,7 @@ func BuildDecisionPrompt(req EvalRequest, features PITFeatures, skills []PromptS
 
 	return AssembledPrompt{
 		PromptText:      promptText,
-		PromptHash:      hex.EncodeToString(promptHashSum[:]),
+		PromptHash:      promptHash,
 		QuestionsJSON:   questionsJSON,
 		QuestionsHash:   questionsHash,
 		AssemblerHash:   hex.EncodeToString(assemblerSum[:8]),
@@ -426,8 +402,8 @@ func ApplyUserSlippageCap(rawOption, rawBand string, sizeMultiplier float64, use
 	if sizeMultiplier < 0 {
 		sizeMultiplier = 0
 	}
-	if sizeMultiplier > 1.25 {
-		sizeMultiplier = 1.25
+	if sizeMultiplier > decisionproto.MaxSizeMultiplierHardCap {
+		sizeMultiplier = decisionproto.MaxSizeMultiplierHardCap
 	}
 	finalAction := ActionFollow
 	if sizeMultiplier == 0 {
@@ -598,7 +574,7 @@ func parseTierMultiplier(choice string) float64 {
 	case "100%":
 		return 1.0
 	case "125%":
-		return 1.25
+		return decisionproto.MaxSizeMultiplierHardCap
 	default:
 		return 1.0
 	}

@@ -14,30 +14,47 @@ import (
 
 	"echelonfi/internal/model/ch"
 	"echelonfi/pkg/copymath"
+	"echelonfi/pkg/decisionproto"
 	"github.com/shopspring/decimal"
+)
+
+const (
+	defaultSingleCoinMarginRatio = "0.1400"
+	defaultTotalMarginRatio      = "0.7000"
+	defaultMaxConcurrentPos      = 8
+	defaultStopLossPctStr        = "0.0600"
+	defaultRiskPreference        = "balanced"
+	candle1hLookbackMs           = int64(80 * 60 * 60 * 1000)
 )
 
 // JobConfig 描述回测任务冻结的 config_snapshot 参数。
 type JobConfig struct {
-	WhaleAddresses       []string        `json:"whale_addresses"`
-	Coins                []string        `json:"coins,omitempty"`
-	CandleInterval       string          `json:"candle_interval,omitempty"`
-	InitialEquityUSDC    decimal.Decimal `json:"initial_equity_usdc"`
-	Leverage             decimal.Decimal `json:"leverage"`
-	SizingMode           string          `json:"sizing_mode,omitempty"`
-	FixedMarginUSDC      decimal.Decimal `json:"fixed_margin_usdc,omitempty"`
-	WhaleEquityUSDC      decimal.Decimal `json:"whale_equity_usdc,omitempty"`
-	ScaleFactor          decimal.Decimal `json:"scale_factor,omitempty"`
-	MaxSingleMarginRatio decimal.Decimal `json:"max_single_margin_ratio"`
-	UserMaxSlippageBps   uint32          `json:"user_max_slippage_bps,omitempty"`
-	AntiKnifeFloorBps    uint32          `json:"anti_knife_floor_bps,omitempty"`
-	TakerFeeBps          decimal.Decimal `json:"taker_fee_bps,omitempty"`
-	BuilderFeeBps        decimal.Decimal `json:"builder_fee_bps,omitempty"`
-	SimSlippageBps       decimal.Decimal `json:"sim_slippage_bps,omitempty"`
-	SzDecimals           int32           `json:"sz_decimals,omitempty"`
-	RulesetHash          string          `json:"ruleset_hash,omitempty"`
-	SkillDigests         []string        `json:"skill_digests,omitempty"`
-	UseModel             *bool           `json:"use_model,omitempty"`
+	WhaleAddresses         []string        `json:"whale_addresses"`
+	Coins                  []string        `json:"coins,omitempty"`
+	CandleInterval         string          `json:"candle_interval,omitempty"`
+	InitialEquityUSDC      decimal.Decimal `json:"initial_equity_usdc"`
+	Leverage               decimal.Decimal `json:"leverage"`
+	SizingMode             string          `json:"sizing_mode,omitempty"`
+	FixedMarginUSDC        decimal.Decimal `json:"fixed_margin_usdc,omitempty"`
+	EquityPct              decimal.Decimal `json:"equity_pct,omitempty"`
+	WhaleEquityUSDC        decimal.Decimal `json:"whale_equity_usdc,omitempty"`
+	ScaleFactor            decimal.Decimal `json:"scale_factor,omitempty"`
+	MaxSingleMarginRatio   decimal.Decimal `json:"max_single_margin_ratio"`
+	MaxTotalMarginRatio    decimal.Decimal `json:"max_total_margin_ratio,omitempty"`
+	MaxConcurrentPositions int             `json:"max_concurrent_positions,omitempty"`
+	AddCooldownMs          int64           `json:"add_cooldown_ms,omitempty"`
+	StopLossPct            decimal.Decimal `json:"stop_loss_pct,omitempty"`
+	RiskPreference         string          `json:"risk_preference,omitempty"`
+	UserMaxSlippageBps     uint32          `json:"user_max_slippage_bps,omitempty"`
+	AntiKnifeFloorBps      uint32          `json:"anti_knife_floor_bps,omitempty"`
+	TakerFeeBps            decimal.Decimal `json:"taker_fee_bps,omitempty"`
+	BuilderFeeBps          decimal.Decimal `json:"builder_fee_bps,omitempty"`
+	SimSlippageBps         decimal.Decimal `json:"sim_slippage_bps,omitempty"`
+	SzDecimals             int32           `json:"sz_decimals,omitempty"`
+	RulesetHash            string          `json:"ruleset_hash,omitempty"`
+	SkillDigests           []string        `json:"skill_digests,omitempty"`
+	UseModel               *bool           `json:"use_model,omitempty"`
+	EnableEnhancedPrompt   bool            `json:"enable_enhanced_prompt,omitempty"`
 }
 
 // ParseJobConfig 解析并校验冻结的 config_snapshot JSON（入口校验一次，内部直接流转）。
@@ -78,13 +95,13 @@ func ParseJobConfig(raw []byte) (JobConfig, error) {
 		cfg.InitialEquityUSDC = decimal.NewFromInt(10_000)
 	}
 	if cfg.Leverage.LessThanOrEqual(decimal.Zero) {
-		cfg.Leverage = decimal.NewFromInt(2)
+		cfg.Leverage = decimal.NewFromInt(5)
 	}
 	if cfg.SizingMode == "" {
 		cfg.SizingMode = string(copymath.SizingModeFixedMargin)
 	}
-	if cfg.SizingMode == string(copymath.SizingModeFixedMargin) && cfg.FixedMarginUSDC.LessThanOrEqual(decimal.Zero) {
-		cfg.FixedMarginUSDC = cfg.InitialEquityUSDC.Mul(decimal.RequireFromString("0.1"))
+	if cfg.SizingMode == string(copymath.SizingModeFixedMargin) && cfg.FixedMarginUSDC.LessThanOrEqual(decimal.Zero) && cfg.EquityPct.LessThanOrEqual(decimal.Zero) {
+		cfg.FixedMarginUSDC = cfg.InitialEquityUSDC.Mul(decimal.RequireFromString("0.05"))
 	}
 	if cfg.WhaleEquityUSDC.LessThanOrEqual(decimal.Zero) {
 		cfg.WhaleEquityUSDC = decimal.NewFromInt(100_000)
@@ -94,10 +111,25 @@ func ParseJobConfig(raw []byte) (JobConfig, error) {
 	}
 	hardCap := decimal.RequireFromString(copymath.MaxSingleMarginRatioHardCap)
 	if cfg.MaxSingleMarginRatio.LessThanOrEqual(decimal.Zero) {
-		cfg.MaxSingleMarginRatio = decimal.RequireFromString("0.2000")
+		cfg.MaxSingleMarginRatio = decimal.RequireFromString(defaultSingleCoinMarginRatio)
 	}
 	if cfg.MaxSingleMarginRatio.GreaterThan(hardCap) {
 		return JobConfig{}, fmt.Errorf("%w: max_single_margin_ratio %s exceeds hard cap %s", ErrInvalidConfig, cfg.MaxSingleMarginRatio.String(), copymath.MaxSingleMarginRatioHardCap)
+	}
+	if cfg.MaxTotalMarginRatio.LessThanOrEqual(decimal.Zero) || cfg.MaxTotalMarginRatio.GreaterThan(decimal.NewFromInt(1)) {
+		cfg.MaxTotalMarginRatio = decimal.RequireFromString(defaultTotalMarginRatio)
+	}
+	if cfg.MaxConcurrentPositions < 0 {
+		cfg.MaxConcurrentPositions = 0
+	}
+	if cfg.StopLossPct.IsZero() {
+		cfg.StopLossPct = decimal.RequireFromString(defaultStopLossPctStr)
+	}
+	if cfg.StopLossPct.IsNegative() || cfg.StopLossPct.GreaterThanOrEqual(decimal.NewFromInt(1)) {
+		return JobConfig{}, fmt.Errorf("%w: stop_loss_pct must be in [0, 1)", ErrInvalidConfig)
+	}
+	if strings.TrimSpace(cfg.RiskPreference) == "" {
+		cfg.RiskPreference = defaultRiskPreference
 	}
 	if cfg.UserMaxSlippageBps == 0 {
 		cfg.UserMaxSlippageBps = copymath.SlippageBpsWide
@@ -136,36 +168,65 @@ func (c JobConfig) modelEnabled() bool {
 	return *c.UseModel
 }
 
-// Position 为单币种永续模拟持仓（纯 decimal 精确账本）。
+// Position 为单锦鲤+单币种永续模拟持仓（纯 decimal 精确账本）。
 type Position struct {
-	Coin       string          `json:"coin"`
-	IsLong     bool            `json:"is_long"`
-	Size       decimal.Decimal `json:"size"`
-	EntryPx    decimal.Decimal `json:"entry_px"`
-	MarginUsed decimal.Decimal `json:"margin_used"`
-	LastMarkPx decimal.Decimal `json:"last_mark_px"`
+	TraderAddress string          `json:"trader_address,omitempty"`
+	Coin          string          `json:"coin"`
+	IsLong        bool            `json:"is_long"`
+	Size          decimal.Decimal `json:"size"`
+	EntryPx       decimal.Decimal `json:"entry_px"`
+	MarginUsed    decimal.Decimal `json:"margin_used"`
+	LastMarkPx    decimal.Decimal `json:"last_mark_px"`
+	StopLossPx    decimal.Decimal `json:"stop_loss_px,omitempty"`
+	LiqPx         decimal.Decimal `json:"liq_px,omitempty"`
 }
 
 // LedgerState 记录单条模拟账户（blind 或 model）的完整可序列化状态。
 type LedgerState struct {
-	CashUSDC        decimal.Decimal     `json:"cash_usdc"`
-	RealizedPnlUSDC decimal.Decimal     `json:"realized_pnl_usdc"`
-	TotalFeesUSDC   decimal.Decimal     `json:"total_fees_usdc"`
-	TotalSlipUSDC   decimal.Decimal     `json:"total_slip_usdc"`
-	PeakEquityUSDC  decimal.Decimal     `json:"peak_equity_usdc"`
-	MaxDrawdownPct  decimal.Decimal     `json:"max_drawdown_pct"`
-	TradeCount      int64               `json:"trade_count"`
-	SkipCount       int64               `json:"skip_count"`
-	WinCount        int64               `json:"win_count"`
-	Positions       map[string]Position `json:"positions"`
+	CashUSDC         decimal.Decimal     `json:"cash_usdc"`
+	RealizedPnlUSDC  decimal.Decimal     `json:"realized_pnl_usdc"`
+	TotalFeesUSDC    decimal.Decimal     `json:"total_fees_usdc"`
+	TotalSlipUSDC    decimal.Decimal     `json:"total_slip_usdc"`
+	PeakEquityUSDC   decimal.Decimal     `json:"peak_equity_usdc"`
+	MaxDrawdownPct   decimal.Decimal     `json:"max_drawdown_pct"`
+	TradeCount       int64               `json:"trade_count"`
+	SkipCount        int64               `json:"skip_count"`
+	WinCount         int64               `json:"win_count"`
+	LiquidationCount int64               `json:"liquidation_count"`
+	StopLossCount    int64               `json:"stop_loss_count"`
+	LastAddMs        map[string]int64    `json:"last_add_ms,omitempty"`
+	Positions        map[string]Position `json:"positions"`
 }
 
 func newLedgerState(initialEquity decimal.Decimal) LedgerState {
 	return LedgerState{
 		CashUSDC:       initialEquity,
 		PeakEquityUSDC: initialEquity,
+		LastAddMs:      make(map[string]int64),
 		Positions:      make(map[string]Position),
 	}
+}
+
+func positionKey(trader, coin string) string {
+	return strings.ToLower(strings.TrimSpace(trader)) + ":" + coin
+}
+
+func (l *LedgerState) coinMarginUsed(coin string) decimal.Decimal {
+	total := decimal.Zero
+	for _, pos := range l.Positions {
+		if pos.Coin == coin {
+			total = total.Add(pos.MarginUsed)
+		}
+	}
+	return total
+}
+
+func (l *LedgerState) totalMarginUsed() decimal.Decimal {
+	total := decimal.Zero
+	for _, pos := range l.Positions {
+		total = total.Add(pos.MarginUsed)
+	}
+	return total
 }
 
 // Equity 计算当前市值重估总权益 = 现金 + 占用保证金 + 未实现盈亏。
@@ -255,22 +316,25 @@ type LedgerSummary struct {
 	TradeCount        int64           `json:"trade_count"`
 	SkipCount         int64           `json:"skip_count"`
 	WinCount          int64           `json:"win_count"`
+	LiquidationCount  int64           `json:"liquidation_count"`
+	StopLossCount     int64           `json:"stop_loss_count"`
 }
 
 // SimulationSummary 为回测完成后的双轨对照汇总指标（纯 decimal）。
 type SimulationSummary struct {
-	Network         string        `json:"network"`
-	WindowStartMs   int64         `json:"window_start_ms"`
-	WindowEndMs     int64         `json:"window_end_ms"`
-	ProcessedEvents int64         `json:"processed_events"`
-	Blind           LedgerSummary `json:"blind"`
-	Model           LedgerSummary `json:"model"`
-	AlphaEquityUSDC decimal.Decimal `json:"alpha_equity_usdc"`
-	AlphaReturnPct  decimal.Decimal `json:"alpha_return_pct"`
-	CacheHits       int64         `json:"cache_hits"`
-	ModelCalls      int64         `json:"model_calls"`
-	DegradedCalls   int64         `json:"degraded_calls"`
-	BackfilledFills int64         `json:"backfilled_fills"`
+	Network              string        `json:"network"`
+	WindowStartMs        int64         `json:"window_start_ms"`
+	WindowEndMs          int64         `json:"window_end_ms"`
+	ProcessedEvents      int64         `json:"processed_events"`
+	ResumedFromProcessed int64         `json:"resumed_from_processed,omitempty"`
+	Blind                LedgerSummary `json:"blind"`
+	Model                LedgerSummary `json:"model"`
+	AlphaEquityUSDC      decimal.Decimal `json:"alpha_equity_usdc"`
+	AlphaReturnPct       decimal.Decimal `json:"alpha_return_pct"`
+	CacheHits            int64         `json:"cache_hits"`
+	ModelCalls           int64         `json:"model_calls"`
+	DegradedCalls        int64         `json:"degraded_calls"`
+	BackfilledFills      int64         `json:"backfilled_fills"`
 }
 
 // EngineSnapshot 描述引擎向外汇报断点与事件的回调入参。
@@ -337,13 +401,23 @@ func NewEngine(market MarketStore, backfiller HistoryBackfiller, evaluator *Cach
 	}
 }
 
-// LoadWindowData 加载指定窗口内全部锦鲤历史成交（缺失时自动在线补拉并回写 CH）、K 线与脱敏情报。
+// LoadWindowData 加载指定窗口内全部非现货锦鲤历史成交、已去重 K 线与脱敏情报。
 func (e *Engine) LoadWindowData(
 	ctx context.Context,
 	network string,
 	windowStartMs, windowEndMs int64,
 	cfg JobConfig,
 ) (signals []ch.TraderFillRow, candles []ch.MarketCandleRow, intel []ch.AnonymizedIntelRow, backfilledCount int64, err error) {
+	signals, candles, _, intel, backfilledCount, err = e.loadWindowDataMulti(ctx, network, windowStartMs, windowEndMs, cfg)
+	return signals, candles, intel, backfilledCount, err
+}
+
+func (e *Engine) loadWindowDataMulti(
+	ctx context.Context,
+	network string,
+	windowStartMs, windowEndMs int64,
+	cfg JobConfig,
+) (signals []ch.TraderFillRow, candles1h []ch.MarketCandleRow, candles15m []ch.MarketCandleRow, intel []ch.AnonymizedIntelRow, backfilledCount int64, err error) {
 	netName := normalizeNetwork(network)
 	signals = make([]ch.TraderFillRow, 0)
 	coinSet := make(map[string]struct{}, len(cfg.Coins))
@@ -362,7 +436,7 @@ func (e *Engine) LoadWindowData(
 			Limit:         50000,
 		})
 		if readErr != nil {
-			return nil, nil, nil, 0, fmt.Errorf("read whale fills for %s: %w", trader, readErr)
+			return nil, nil, nil, nil, 0, fmt.Errorf("read whale fills for %s: %w", trader, readErr)
 		}
 		if len(rows) == 0 && e.backfiller != nil {
 			filled, slicesToWrite, bfErr := e.backfiller.BackfillWhaleFills(ctx, netName, trader, windowStartMs, windowEndMs)
@@ -375,7 +449,7 @@ func (e *Engine) LoadWindowData(
 			} else if len(filled) > 0 {
 				if len(slicesToWrite) > 0 {
 					if writeErr := e.market.WriteMarketTradesSlice(ctx, slicesToWrite); writeErr != nil {
-						return nil, nil, nil, 0, fmt.Errorf("persist backfilled market trade slices for %s: %w", trader, writeErr)
+						return nil, nil, nil, nil, 0, fmt.Errorf("persist backfilled market trade slices for %s: %w", trader, writeErr)
 					}
 				}
 				rows = filled
@@ -384,6 +458,10 @@ func (e *Engine) LoadWindowData(
 		}
 		for _, r := range rows {
 			if r.FillTimeMs < windowStartMs || r.FillTimeMs > windowEndMs {
+				continue
+			}
+			// 过滤纯现货成交（如 @151 / @156），避免按永续杠杆开多。
+			if isSpotCoin(r.Coin) || strings.EqualFold(r.MarketType, "spot") {
 				continue
 			}
 			if len(coinSet) > 0 {
@@ -395,7 +473,6 @@ func (e *Engine) LoadWindowData(
 		}
 	}
 
-	// 按时间升序、地址升序、tid 升序确保完全确定性顺序。
 	slices.SortFunc(signals, func(a, b ch.TraderFillRow) int {
 		if a.FillTimeMs != b.FillTimeMs {
 			if a.FillTimeMs < b.FillTimeMs {
@@ -428,37 +505,22 @@ func (e *Engine) LoadWindowData(
 		slices.Sort(activeCoins)
 	}
 
-	candleFrom := max(windowStartMs-DefaultCandleLookbackMs, 0)
-	candles, err = e.market.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
-		Network:  netName,
-		Interval: cfg.CandleInterval,
-		FromMs:   candleFrom,
-		CutoffMs: windowEndMs,
-		Coins:    activeCoins,
-		Limit:    50000,
-	})
-	if err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("read market candles pit: %w", err)
+	candleFrom := max(windowStartMs-candle1hLookbackMs, 0)
+	primaryInterval := cfg.CandleInterval
+	primary, readErr := e.readAndBackfillCandles(ctx, netName, primaryInterval, candleFrom, windowEndMs, activeCoins)
+	if readErr != nil {
+		return nil, nil, nil, nil, 0, readErr
 	}
-	if len(candles) == 0 && e.backfiller != nil && len(activeCoins) > 0 {
-		candleWriter, canWrite := e.market.(CandleWriter)
-		for _, coin := range activeCoins {
-			fetched, bfErr := e.backfiller.BackfillCandles(ctx, netName, coin, cfg.CandleInterval, candleFrom, windowEndMs)
-			if bfErr != nil {
-				e.logger.Warn("backfill candles failed",
-					slog.String("coin", coin),
-					slog.String("error", bfErr.Error()),
-				)
-				continue
-			}
-			if len(fetched) > 0 {
-				if canWrite {
-					if writeErr := candleWriter.WriteMarketCandles(ctx, fetched); writeErr != nil {
-						return nil, nil, nil, 0, fmt.Errorf("persist backfilled candles for %s: %w", coin, writeErr)
-					}
-				}
-				candles = append(candles, fetched...)
-			}
+	if primaryInterval == "1h" {
+		candles1h = dedupMarketCandles(primary)
+		candles15m, _ = e.readCandlesOptional(ctx, netName, "15m", max(windowStartMs-DefaultCandleLookbackMs, 0), windowEndMs, activeCoins)
+	} else {
+		candles15m = dedupMarketCandles(primary)
+		raw1h, err1h := e.readAndBackfillCandles(ctx, netName, "1h", candleFrom, windowEndMs, activeCoins)
+		if err1h == nil {
+			candles1h = dedupMarketCandles(raw1h)
+		} else {
+			candles1h = candles15m
 		}
 	}
 
@@ -469,14 +531,98 @@ func (e *Engine) LoadWindowData(
 		Limit:    5000,
 	})
 	if err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("read anonymized intel pit: %w", err)
+		return nil, nil, nil, nil, 0, fmt.Errorf("read anonymized intel pit: %w", err)
 	}
-	return signals, candles, intel, backfilledCount, nil
+	return signals, candles1h, candles15m, intel, backfilledCount, nil
+}
+
+func (e *Engine) readAndBackfillCandles(ctx context.Context, network, interval string, fromMs, cutoffMs int64, coins []string) ([]ch.MarketCandleRow, error) {
+	rows, err := e.market.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
+		Network:  network,
+		Interval: interval,
+		FromMs:   fromMs,
+		CutoffMs: cutoffMs,
+		Coins:    coins,
+		Limit:    50000,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read market candles (%s) pit: %w", interval, err)
+	}
+	if len(rows) == 0 && e.backfiller != nil && len(coins) > 0 {
+		candleWriter, canWrite := e.market.(CandleWriter)
+		for _, coin := range coins {
+			fetched, bfErr := e.backfiller.BackfillCandles(ctx, network, coin, interval, fromMs, cutoffMs)
+			if bfErr != nil {
+				e.logger.Warn("backfill candles failed", slog.String("coin", coin), slog.String("interval", interval), slog.String("error", bfErr.Error()))
+				continue
+			}
+			if len(fetched) > 0 {
+				if canWrite {
+					if writeErr := candleWriter.WriteMarketCandles(ctx, fetched); writeErr != nil {
+						return nil, fmt.Errorf("persist backfilled candles for %s: %w", coin, writeErr)
+					}
+				}
+				rows = append(rows, fetched...)
+			}
+		}
+	}
+	return rows, nil
+}
+
+func (e *Engine) readCandlesOptional(ctx context.Context, network, interval string, fromMs, cutoffMs int64, coins []string) ([]ch.MarketCandleRow, error) {
+	rows, err := e.market.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
+		Network:  network,
+		Interval: interval,
+		FromMs:   fromMs,
+		CutoffMs: cutoffMs,
+		Coins:    coins,
+		Limit:    50000,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dedupMarketCandles(rows), nil
+}
+
+func dedupMarketCandles(rows []ch.MarketCandleRow) []ch.MarketCandleRow {
+	if len(rows) == 0 {
+		return nil
+	}
+	cp := make([]ch.MarketCandleRow, len(rows))
+	copy(cp, rows)
+	slices.SortFunc(cp, func(a, b ch.MarketCandleRow) int {
+		if a.Coin != b.Coin {
+			return strings.Compare(a.Coin, b.Coin)
+		}
+		if a.CloseTimeMs < b.CloseTimeMs {
+			return -1
+		}
+		if a.CloseTimeMs > b.CloseTimeMs {
+			return 1
+		}
+		return 0
+	})
+	out := make([]ch.MarketCandleRow, 0, len(cp))
+	for _, c := range cp {
+		if c.IsClosed != 1 || c.CloseTimeMs <= 0 {
+			continue
+		}
+		if n := len(out); n > 0 && out[n-1].Coin == c.Coin && out[n-1].CloseTimeMs == c.CloseTimeMs {
+			out[n-1] = c
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func isSpotCoin(coin string) bool {
+	return strings.HasPrefix(strings.TrimSpace(coin), "@")
 }
 
 // Run 执行严格 PIT 组合回测并返回双轨对照结果与逐笔事件。
 func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (EngineResult, error) {
-	signals, candles, intel, backfilledCount, err := e.LoadWindowData(ctx, in.Network, in.WindowStartMs, in.WindowEndMs, in.Config)
+	signals, candles1h, candles15m, intel, backfilledCount, err := e.loadWindowDataMulti(ctx, in.Network, in.WindowStartMs, in.WindowEndMs, in.Config)
 	if err != nil {
 		return EngineResult{}, err
 	}
@@ -486,6 +632,7 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 	var cursorTimeMs int64
 	var cursorSignalID string
 	var processed int64
+	var resumedFrom int64
 
 	if in.Resume != nil {
 		portfolio = in.Resume.Portfolio
@@ -495,10 +642,17 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 		if portfolio.Model.Positions == nil {
 			portfolio.Model.Positions = make(map[string]Position)
 		}
+		if portfolio.Blind.LastAddMs == nil {
+			portfolio.Blind.LastAddMs = make(map[string]int64)
+		}
+		if portfolio.Model.LastAddMs == nil {
+			portfolio.Model.LastAddMs = make(map[string]int64)
+		}
 		metrics = in.Resume.Metrics
 		cursorTimeMs = in.Resume.CursorTimeMs
 		cursorSignalID = in.Resume.CursorSignalID
 		processed = in.Resume.ProcessedEvents
+		resumedFrom = processed
 	} else {
 		portfolio = PortfolioCheckpoint{
 			Blind: newLedgerState(in.Config.InitialEquityUSDC),
@@ -507,21 +661,31 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 		metrics.BackfilledFills = backfilledCount
 	}
 
-	questionsJSON, questionsHash := CanonicalQuestions()
+	policy := decisionproto.DefaultPolicyConfig()
+	policy.EnableEnhancedLine = in.Config.EnableEnhancedPrompt
+	questionsJSON, questionsHash := decisionproto.CanonicalQuestionsFor(policy.EnableEnhancedLine)
+	healthMon := decisionproto.NewScoreHealthMonitor(100, policy.MaxRiskBalanced)
+
+	// 准备按币种分组的极值扫描 K 线索引（15m 优先，缺失时回退 1h）。
+	scanBarsByCoin := buildScanBarsByCoin(candles15m, candles1h)
+	lastScanMs := int64(0)
+	if in.Resume != nil && cursorTimeMs > 0 {
+		lastScanMs = cursorTimeMs
+	}
+
 	events := make([]TradeEventRecord, 0, len(signals))
 	totalEvents := int64(len(signals))
 	netName := normalizeNetwork(in.Network)
-	priorFills := make([]ch.TraderFillRow, 0, len(signals))
+	priorByTrader := make(map[string][]ch.TraderFillRow, len(in.Config.WhaleAddresses))
 
 	for i := range signals {
 		sig := signals[i]
+		sigTrader := strings.ToLower(strings.TrimSpace(sig.TraderAddress))
 		sigID := makeSignalID(sig)
 		t := sig.FillTimeMs
 
-		// 记录历史切片（严格 <= t）用于后续信号特征。
-		// 已处理过的断点之前信号仍加入 priorFills，确保断点续跑特征 100% 与全量运行一致。
 		if in.Resume != nil && (t < cursorTimeMs || (t == cursorTimeMs && sigID <= cursorSignalID)) {
-			priorFills = append(priorFills, sig)
+			priorByTrader[sigTrader] = append(priorByTrader[sigTrader], sig)
 			continue
 		}
 
@@ -542,97 +706,153 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 			return EngineResult{}, fmt.Errorf("engine canceled: %w", err)
 		}
 
-		// 严格 PIT 双时间戳裁剪：
-		// - 成交特征仅取 fill_time_ms <= t 的历史记录；
-		// - K 线仅取 close_time_ms <= t 且 is_closed == 1 且属于 [t-lookback, t]；
-		// - 情报仅取 published_at_ms <= t 且 effective_available_at_ms <= t。
-		pitCandles := filterCandlesPIT(candles, sig.Coin, max(t-DefaultCandleLookbackMs, 0), t)
-		pitIntel := filterIntelPIT(intel, max(t-DefaultIntelLookbackMs, 0), t)
-		features := BuildPITFeatures(t, netName, sig, priorFills, pitCandles, pitIntel, in.Config.RulesetHash, in.Config.SkillDigests)
-		promptText, promptHash := AssemblePrompt(features, questionsJSON)
-
-		// 更新双方现有持仓市值（使用严格 <= t 的最新价：信号价或已收盘 K 线）。
-		markPx := sig.Px
-		markPosition(&portfolio.Blind, sig.Coin, markPx)
-		markPosition(&portfolio.Model, sig.Coin, markPx)
-
-		// 1) 无模型盲跟轨迹
-		blindExecSz, blindExecPx, blindPnl := executeSignal(&portfolio.Blind, sig, in.Config, decimal.NewFromInt(1), in.Config.UserMaxSlippageBps, markPx)
-		portfolio.Blind.updateDrawdown()
-
-		// 2) 带快速决策模型轨迹
-		var evalRes DecisionEvalResult
-		var evalErr error
-		if in.Config.modelEnabled() && e.evaluator != nil {
-			evalRes, evalErr = e.evaluator.Evaluate(ctx, in.UserID, promptText, promptHash, questionsJSON, questionsHash, in.Config.UserMaxSlippageBps)
-			if evalErr != nil {
-				return EngineResult{}, fmt.Errorf("evaluate decision for signal %s: %w", sigID, evalErr)
-			}
-			if evalRes.CacheHit {
-				metrics.CacheHits++
-			} else if evalRes.Decision.Degraded {
-				metrics.DegradedCalls++
-			} else {
-				metrics.ModelCalls++
-			}
-		} else {
-			evalRes = DecisionEvalResult{
-				PromptText:    promptText,
-				PromptHash:    promptHash,
-				QuestionsHash: questionsHash,
-				RawResponse:   "",
-				Decision: ParsedDecision{
-					Action:         "follow",
-					SlippageBand:   slippageBandNormal100,
-					MaxSlippageBps: in.Config.UserMaxSlippageBps,
-					SizeMultiplier: decimal.NewFromInt(1),
-					RiskScore:      3,
-					Reasoning:      "model disabled",
-				},
-			}
+		// 在推进到时刻 t 前，使用 (lastScanMs, t] 内已收盘 K 线极值执行物理止损与强平检测。
+		if lastScanMs > 0 && t > lastScanMs {
+			scanExtremaProtection(&portfolio.Blind, scanBarsByCoin, lastScanMs, t, in.Config)
+			scanExtremaProtection(&portfolio.Model, scanBarsByCoin, lastScanMs, t, in.Config)
+		}
+		if t > lastScanMs {
+			lastScanMs = t
 		}
 
+		// 更新双方现有持仓市值（严格 <= t 的最新信号价，仅更新当前锦鲤该币种与同币种参考）。
+		markPx := sig.Px
+		markCoinPositions(&portfolio.Blind, sig.Coin, markPx)
+		markCoinPositions(&portfolio.Model, sig.Coin, markPx)
+
+		// 识别平/减仓与反手单。
+		isBuy := isBuySide(sig.Side)
+		dirLower := strings.ToLower(strings.TrimSpace(sig.Dir))
+		posKey := positionKey(sigTrader, sig.Coin)
+		isExplicitClose := strings.Contains(dirLower, "close") || dirLower == "sell"
+		isFlip := strings.Contains(dirLower, ">")
+
+		// 1) 无模型盲跟轨迹
+		blindExecSz, blindExecPx, blindPnl := executeSignal(&portfolio.Blind, sig, in.Config, decimal.NewFromInt(1), decimal.Zero, markPx, isExplicitClose, isFlip)
+		portfolio.Blind.updateDrawdown()
+
+		// 2) 带快速决策模型轨迹：平/减仓 100% 豁免模型与开仓滑点护栏；反手单拆为旧仓全平直通 + 新开腿过模型。
 		var modelExecSz, modelExecPx, modelPnl decimal.Decimal
-		modelReason := evalRes.Decision.Reasoning
-		if evalRes.Decision.Action == "skip" || evalRes.Decision.SizeMultiplier.LessThanOrEqual(decimal.Zero) {
-			portfolio.Model.SkipCount++
-			if modelReason == "" {
-				modelReason = "model rejected signal"
-			}
+		var evalRes DecisionEvalResult
+		modelReason := ""
+		evalRes.QuestionsHash = questionsHash
+
+		if isExplicitClose {
+			modelExecSz, modelExecPx, modelPnl = executeCloseOnly(&portfolio.Model, sig, in.Config, markPx)
+			evalRes.Decision = ParsedDecision{Action: "close_exempt", Reasoning: "close/reduce exempt from model"}
+			modelReason = "close_exempt"
 		} else {
-			var slipCap copymath.ValidatedSlippageBps
-			var capErr error
-			if evalRes.Decision.MaxSlippageBps > 0 {
-				userCap, uErr := copymath.NewValidatedSlippageBps(in.Config.UserMaxSlippageBps)
-				modelCap, mErr := copymath.NewValidatedSlippageBps(evalRes.Decision.MaxSlippageBps)
-				if uErr == nil && mErr == nil {
-					slipCap = copymath.EffectiveOpenSlippageBps(modelCap, userCap)
-				} else {
-					capErr = errors.Join(uErr, mErr)
+			if isFlip {
+				// 先豁免直通全平旧仓，再将新开反向腿送交模型。
+				if existing, hasPos := findPosition(&portfolio.Model, posKey, sig.Coin); hasPos && existing.IsLong != isBuy {
+					_, _, closePnl := closePositionFull(&portfolio.Model, posKey, sig.Coin, sig, in.Config, markPx)
+					modelPnl = modelPnl.Add(closePnl)
 				}
-			} else {
-				slipCap, capErr = copymath.NewValidatedSlippageBps(in.Config.UserMaxSlippageBps)
 			}
-			if capErr != nil {
+
+			// 严格 PIT 匿名特征（仅使用该锦鲤 <= t 且 TID < sig.TID 的历史）。
+			pit1h := filterCandlesPIT(candles1h, sig.Coin, max(t-candle1hLookbackMs, 0), t)
+			pit15m := filterCandlesPIT(candles15m, sig.Coin, max(t-DefaultCandleLookbackMs, 0), t)
+			pitIntel := filterIntelPIT(intel, max(t-DefaultIntelLookbackMs, 0), t)
+			features := BuildPITFeaturesMulti(t, netName, sig, priorByTrader[sigTrader], pit1h, pit15m, pitIntel, in.Config.RulesetHash, in.Config.SkillDigests)
+			promptText, promptHash := AssemblePromptWithMode(features, policy.EnableEnhancedLine)
+
+			// 冷却检查：若同一锦鲤+币种在 AddCooldownMs 内刚加过仓，跳过避免连环拆单耗尽现金。
+			cooledDown := false
+			if in.Config.AddCooldownMs > 0 && features.Proto.IsAdd {
+				if lastMs, ok := portfolio.Model.LastAddMs[posKey]; ok && t-lastMs < in.Config.AddCooldownMs {
+					cooledDown = true
+				}
+			}
+
+			if cooledDown {
 				portfolio.Model.SkipCount++
-				modelReason = "invalid slippage cap"
-			} else {
-				guard, gErr := copymath.EvaluateOpenSlippageGuard(sig.Px, markPx, isBuySide(sig.Side), slipCap, in.Config.AntiKnifeFloorBps)
-				if gErr != nil || !guard.Allowed {
-					portfolio.Model.SkipCount++
-					if gErr != nil {
-						modelReason = gErr.Error()
+				evalRes = DecisionEvalResult{
+					PromptText:    promptText,
+					PromptHash:    promptHash,
+					QuestionsHash: questionsHash,
+					Decision:      ParsedDecision{Action: "skip", SlippageBand: slippageBandReject, Reasoning: "add_cooldown"},
+				}
+				modelReason = "add_cooldown"
+			} else if in.Config.modelEnabled() && e.evaluator != nil {
+				var evalErr error
+				evalRes, evalErr = e.evaluator.Evaluate(ctx, in.UserID, promptText, promptHash, questionsJSON, questionsHash, in.Config.UserMaxSlippageBps)
+				if evalErr != nil {
+					return EngineResult{}, fmt.Errorf("evaluate decision for signal %s: %w", sigID, evalErr)
+				}
+				if evalRes.CacheHit {
+					metrics.CacheHits++
+				} else if evalRes.Decision.Degraded {
+					metrics.DegradedCalls++
+				} else {
+					metrics.ModelCalls++
+				}
+				if evalRes.Decision.HasTailRisk {
+					if st := healthMon.Record(evalRes.Decision.TailLossRisk); !st.Healthy {
+						e.logger.Warn("decision score distribution health alert",
+							slog.String("reason", st.AlertReason),
+							slog.Int("samples", st.SampleCount),
+							slog.Float64("stddev", st.StdDev),
+							slog.Float64("iqr", st.IQR),
+							slog.Float64("reject_rate", st.RejectRate),
+						)
+					}
+					pol := policy.EvaluatePolicy(in.Config.RiskPreference, evalRes.Decision.TailLossRisk, features.Proto)
+					if pol.Skip {
+						portfolio.Model.SkipCount++
+						evalRes.Decision.Action = "skip"
+						evalRes.Decision.SlippageBand = pol.SlippageBand
+						evalRes.Decision.SizeMultiplier = decimal.Zero
+						modelReason = pol.Reason
 					} else {
-						modelReason = string(guard.Reason)
+						tightSL := decimal.Zero
+						if pol.TightStopLossPct > 0 {
+							tightSL = decimal.NewFromFloat(pol.TightStopLossPct)
+						}
+						evalRes.Decision.Action = "follow"
+						evalRes.Decision.SlippageBand = pol.SlippageBand
+						evalRes.Decision.SizeMultiplier = decimal.NewFromFloat(pol.SizeMultiplier).Round(4)
+						modelReason = pol.Reason
+						execSz, execPx, openPnl := executeOpenOrAdd(&portfolio.Model, sig, in.Config, evalRes.Decision.SizeMultiplier, tightSL, markPx, features.Proto.IsAdd)
+						modelExecSz, modelExecPx, modelPnl = execSz, execPx, modelPnl.Add(openPnl)
+					}
+				} else if evalRes.Decision.Action == "skip" || evalRes.Decision.SizeMultiplier.LessThanOrEqual(decimal.Zero) {
+					portfolio.Model.SkipCount++
+					modelReason = evalRes.Decision.Reasoning
+					if modelReason == "" {
+						modelReason = "model rejected signal"
 					}
 				} else {
-					modelExecSz, modelExecPx, modelPnl = executeSignal(&portfolio.Model, sig, in.Config, evalRes.Decision.SizeMultiplier, slipCap.Uint32(), markPx)
+					mult := evalRes.Decision.SizeMultiplier
+					if mult.GreaterThan(decimal.NewFromInt(1)) {
+						mult = decimal.NewFromInt(1)
+					}
+					execSz, execPx, openPnl := executeOpenOrAdd(&portfolio.Model, sig, in.Config, mult, decimal.Zero, markPx, features.Proto.IsAdd)
+					modelExecSz, modelExecPx, modelPnl = execSz, execPx, modelPnl.Add(openPnl)
+					modelReason = evalRes.Decision.Reasoning
 				}
+			} else {
+				evalRes = DecisionEvalResult{
+					PromptText:    promptText,
+					PromptHash:    promptHash,
+					QuestionsHash: questionsHash,
+					Decision: ParsedDecision{
+						Action:         "follow",
+						SlippageBand:   slippageBandNormal100,
+						MaxSlippageBps: in.Config.UserMaxSlippageBps,
+						SizeMultiplier: decimal.NewFromInt(1),
+						RiskScore:      3,
+						Reasoning:      "model disabled",
+					},
+				}
+				execSz, execPx, openPnl := executeOpenOrAdd(&portfolio.Model, sig, in.Config, decimal.NewFromInt(1), decimal.Zero, markPx, features.Proto.IsAdd)
+				modelExecSz, modelExecPx, modelPnl = execSz, execPx, modelPnl.Add(openPnl)
+				modelReason = "model disabled"
 			}
 		}
 		portfolio.Model.updateDrawdown()
 
-		priorFills = append(priorFills, sig)
+		priorByTrader[sigTrader] = append(priorByTrader[sigTrader], sig)
 		cursorTimeMs = t
 		cursorSignalID = sigID
 		processed++
@@ -640,7 +860,7 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 		ev := TradeEventRecord{
 			SignalID:        sigID,
 			TimestampMs:     t,
-			TraderAddress:   strings.ToLower(sig.TraderAddress),
+			TraderAddress:   sigTrader,
 			Coin:            sig.Coin,
 			Side:            sig.Side,
 			Dir:             sig.Dir,
@@ -656,11 +876,11 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 			ModelSizeMult:   evalRes.Decision.SizeMultiplier,
 			ModelPositionSz: modelExecSz,
 			ModelExecPx:     modelExecPx,
-			ModelTradePnl:   modelPnl,
+			ModelTradePnl:   modelPnl.Round(6),
 			ModelEquity:     portfolio.Model.Equity().Round(6),
 			BlindPositionSz: blindExecSz,
 			BlindExecPx:     blindExecPx,
-			BlindTradePnl:   blindPnl,
+			BlindTradePnl:   blindPnl.Round(6),
 			BlindEquity:     portfolio.Blind.Equity().Round(6),
 			Reason:          modelReason,
 		}
@@ -686,6 +906,16 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 		}
 	}
 
+	// 窗尾补扫至 WindowEndMs 并用最后一根已收盘 K 线统一盯市，避免陈旧信号价掩盖穿仓/浮亏。
+	if lastScanMs > 0 && in.WindowEndMs > lastScanMs {
+		scanExtremaProtection(&portfolio.Blind, scanBarsByCoin, lastScanMs, in.WindowEndMs, in.Config)
+		scanExtremaProtection(&portfolio.Model, scanBarsByCoin, lastScanMs, in.WindowEndMs, in.Config)
+	}
+	markPositionsAtWindowEnd(&portfolio.Blind, scanBarsByCoin, in.WindowEndMs)
+	markPositionsAtWindowEnd(&portfolio.Model, scanBarsByCoin, in.WindowEndMs)
+	portfolio.Blind.updateDrawdown()
+	portfolio.Model.updateDrawdown()
+
 	finalSnap := EngineSnapshot{
 		CursorTimeMs:    cursorTimeMs,
 		CursorSignalID:  cursorSignalID,
@@ -703,24 +933,165 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 	blindSum := buildLedgerSummary(in.Config.InitialEquityUSDC, &portfolio.Blind)
 	modelSum := buildLedgerSummary(in.Config.InitialEquityUSDC, &portfolio.Model)
 	summary := SimulationSummary{
-		Network:         netName,
-		WindowStartMs:   in.WindowStartMs,
-		WindowEndMs:     in.WindowEndMs,
-		ProcessedEvents: processed,
-		Blind:           blindSum,
-		Model:           modelSum,
-		AlphaEquityUSDC: modelSum.FinalEquityUSDC.Sub(blindSum.FinalEquityUSDC).Round(6),
-		AlphaReturnPct:  modelSum.TotalReturnPct.Sub(blindSum.TotalReturnPct).Round(4),
-		CacheHits:       metrics.CacheHits,
-		ModelCalls:      metrics.ModelCalls,
-		DegradedCalls:   metrics.DegradedCalls,
-		BackfilledFills: metrics.BackfilledFills,
+		Network:              netName,
+		WindowStartMs:        in.WindowStartMs,
+		WindowEndMs:          in.WindowEndMs,
+		ProcessedEvents:      processed,
+		ResumedFromProcessed: resumedFrom,
+		Blind:                blindSum,
+		Model:                modelSum,
+		AlphaEquityUSDC:      modelSum.FinalEquityUSDC.Sub(blindSum.FinalEquityUSDC).Round(6),
+		AlphaReturnPct:       modelSum.TotalReturnPct.Sub(blindSum.TotalReturnPct).Round(4),
+		CacheHits:            metrics.CacheHits,
+		ModelCalls:           metrics.ModelCalls,
+		DegradedCalls:        metrics.DegradedCalls,
+		BackfilledFills:      metrics.BackfilledFills,
 	}
 	return EngineResult{
 		Summary: summary,
 		Events:  events,
 		Final:   finalSnap,
 	}, nil
+}
+
+func buildScanBarsByCoin(candles15m, candles1h []ch.MarketCandleRow) map[string][]ch.MarketCandleRow {
+	out := make(map[string][]ch.MarketCandleRow)
+	has15m := make(map[string]bool)
+	for _, c := range candles15m {
+		out[c.Coin] = append(out[c.Coin], c)
+		has15m[c.Coin] = true
+	}
+	for _, c := range candles1h {
+		if !has15m[c.Coin] {
+			out[c.Coin] = append(out[c.Coin], c)
+		}
+	}
+	return out
+}
+
+func computeMMR(leverage decimal.Decimal) decimal.Decimal {
+	half := decimal.RequireFromString("0.5")
+	floor := decimal.RequireFromString("0.005")
+	if leverage.LessThanOrEqual(decimal.Zero) {
+		return floor
+	}
+	mmr := half.Div(leverage)
+	if mmr.LessThan(floor) {
+		return floor
+	}
+	return mmr
+}
+
+func computeLiqPrice(entryPx, leverage decimal.Decimal, isLong bool) decimal.Decimal {
+	mmr := computeMMR(leverage)
+	invLev := decimal.NewFromInt(1).Div(leverage)
+	denom := decimal.NewFromInt(1)
+	if isLong {
+		denom = denom.Sub(mmr)
+		if denom.LessThanOrEqual(decimal.Zero) {
+			return decimal.Zero
+		}
+		return entryPx.Mul(decimal.NewFromInt(1).Sub(invLev)).Div(denom)
+	}
+	denom = denom.Add(mmr)
+	return entryPx.Mul(decimal.NewFromInt(1).Add(invLev)).Div(denom)
+}
+
+func computeProtectedStopPrice(entryPx, stopPct, leverage decimal.Decimal, isLong bool) decimal.Decimal {
+	if stopPct.LessThanOrEqual(decimal.Zero) || entryPx.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero
+	}
+	// 物理护栏：止损距离不得超过 0.8 * 强平距离，防高杠杆固定宽止损失效。
+	mmr := computeMMR(leverage)
+	invLev := decimal.NewFromInt(1).Div(leverage)
+	liqDist := invLev.Sub(mmr).Abs()
+	maxStop := liqDist.Mul(decimal.RequireFromString("0.8"))
+	effStop := stopPct
+	if maxStop.IsPositive() && effStop.GreaterThan(maxStop) {
+		effStop = maxStop
+	}
+	px, err := copymath.ComputeStopLossTriggerPx(entryPx, effStop, isLong)
+	if err != nil {
+		return decimal.Zero
+	}
+	return px
+}
+
+func scanExtremaProtection(l *LedgerState, barsByCoin map[string][]ch.MarketCandleRow, fromMs, toMs int64, cfg JobConfig) {
+	if len(l.Positions) == 0 {
+		return
+	}
+	bpsDenom := decimal.NewFromInt(10_000)
+	feeRatio := cfg.TakerFeeBps.Add(cfg.BuilderFeeBps).Div(bpsDenom)
+
+	keys := make([]string, 0, len(l.Positions))
+	for k := range l.Positions {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	for _, k := range keys {
+		pos := l.Positions[k]
+		bars := barsByCoin[pos.Coin]
+		for _, bar := range bars {
+			if bar.CloseTimeMs <= fromMs || bar.CloseTimeMs > toMs {
+				continue
+			}
+			// 优先检测强平，再检测物理止损（同一 bar 内以最保守顺序结算）。
+			if pos.LiqPx.IsPositive() {
+				liqHit := (pos.IsLong && bar.Low.LessThanOrEqual(pos.LiqPx)) || (!pos.IsLong && bar.High.GreaterThanOrEqual(pos.LiqPx))
+				if liqHit {
+					loss := pos.MarginUsed
+					l.RealizedPnlUSDC = l.RealizedPnlUSDC.Sub(loss)
+					l.LiquidationCount++
+					l.TradeCount++
+					delete(l.Positions, k)
+					break
+				}
+			}
+			if pos.StopLossPx.IsPositive() {
+				slHit := (pos.IsLong && bar.Low.LessThanOrEqual(pos.StopLossPx)) || (!pos.IsLong && bar.High.GreaterThanOrEqual(pos.StopLossPx))
+				if slHit {
+					exitPx := pos.StopLossPx
+					var grossPnl decimal.Decimal
+					if pos.IsLong {
+						grossPnl = exitPx.Sub(pos.EntryPx).Mul(pos.Size)
+					} else {
+						grossPnl = pos.EntryPx.Sub(exitPx).Mul(pos.Size)
+					}
+					closeFee := pos.Size.Mul(exitPx).Mul(feeRatio)
+					netPnl := grossPnl.Sub(closeFee)
+					l.CashUSDC = l.CashUSDC.Add(pos.MarginUsed).Add(netPnl)
+					if l.CashUSDC.IsNegative() {
+						l.CashUSDC = decimal.Zero
+					}
+					l.RealizedPnlUSDC = l.RealizedPnlUSDC.Add(netPnl)
+					l.TotalFeesUSDC = l.TotalFeesUSDC.Add(closeFee)
+					l.StopLossCount++
+					l.TradeCount++
+					delete(l.Positions, k)
+					break
+				}
+			}
+		}
+	}
+}
+
+func markPositionsAtWindowEnd(l *LedgerState, barsByCoin map[string][]ch.MarketCandleRow, windowEndMs int64) {
+	for k, pos := range l.Positions {
+		bars := barsByCoin[pos.Coin]
+		var latestClose decimal.Decimal
+		for i := len(bars) - 1; i >= 0; i-- {
+			if bars[i].CloseTimeMs <= windowEndMs && bars[i].Close.IsPositive() {
+				latestClose = bars[i].Close
+				break
+			}
+		}
+		if latestClose.IsPositive() {
+			pos.LastMarkPx = latestClose
+			l.Positions[k] = pos
+		}
+	}
 }
 
 func buildLedgerSummary(initial decimal.Decimal, l *LedgerState) LedgerSummary {
@@ -740,6 +1111,8 @@ func buildLedgerSummary(initial decimal.Decimal, l *LedgerState) LedgerSummary {
 		TradeCount:        l.TradeCount,
 		SkipCount:         l.SkipCount,
 		WinCount:          l.WinCount,
+		LiquidationCount:  l.LiquidationCount,
+		StopLossCount:     l.StopLossCount,
 	}
 }
 
@@ -751,14 +1124,35 @@ func isBuySide(side string) bool {
 	return strings.EqualFold(strings.TrimSpace(side), "B")
 }
 
-func markPosition(l *LedgerState, coin string, px decimal.Decimal) {
+func markCoinPositions(l *LedgerState, coin string, px decimal.Decimal) {
 	if px.LessThanOrEqual(decimal.Zero) {
 		return
 	}
-	if pos, ok := l.Positions[coin]; ok {
-		pos.LastMarkPx = px
-		l.Positions[coin] = pos
+	for k, pos := range l.Positions {
+		if pos.Coin == coin {
+			pos.LastMarkPx = px
+			l.Positions[k] = pos
+		}
 	}
+}
+
+func findPosition(l *LedgerState, posKey, coin string) (Position, bool) {
+	if pos, ok := l.Positions[posKey]; ok {
+		return pos, true
+	}
+	// 兼容旧 checkpoint 按 coin 为键的仓位
+	if pos, ok := l.Positions[coin]; ok {
+		return pos, true
+	}
+	return Position{}, false
+}
+
+func deletePosition(l *LedgerState, posKey, coin string) {
+	if _, ok := l.Positions[posKey]; ok {
+		delete(l.Positions, posKey)
+		return
+	}
+	delete(l.Positions, coin)
 }
 
 func filterCandlesPIT(all []ch.MarketCandleRow, coin string, fromMs, cutoffMs int64) []ch.MarketCandleRow {
@@ -789,97 +1183,209 @@ func filterIntelPIT(all []ch.AnonymizedIntelRow, fromMs, cutoffMs int64) []ch.An
 	return out
 }
 
-// executeSignal 使用纯 decimal 与 copymath 统一口径模拟单笔开仓/加仓/平仓/反手。
+func simExecPrice(refPx decimal.Decimal, isBuy bool, slipBps decimal.Decimal) decimal.Decimal {
+	ratio := slipBps.Div(decimal.NewFromInt(10_000))
+	var px decimal.Decimal
+	if isBuy {
+		px = refPx.Mul(decimal.NewFromInt(1).Add(ratio))
+	} else {
+		px = refPx.Mul(decimal.NewFromInt(1).Sub(ratio))
+	}
+	if px.LessThanOrEqual(decimal.Zero) {
+		return refPx
+	}
+	return px
+}
+
 func executeSignal(
 	l *LedgerState,
 	sig ch.TraderFillRow,
 	cfg JobConfig,
 	sizeMult decimal.Decimal,
-	effectiveSlipBps uint32,
+	tightStopPct decimal.Decimal,
 	refPx decimal.Decimal,
+	isExplicitClose bool,
+	isFlip bool,
 ) (execSize, execPx, realizedDelta decimal.Decimal) {
+	if isExplicitClose {
+		return executeCloseOnly(l, sig, cfg, refPx)
+	}
+	posKey := positionKey(sig.TraderAddress, sig.Coin)
+	isBuy := isBuySide(sig.Side)
+	if isFlip {
+		if existing, hasPos := findPosition(l, posKey, sig.Coin); hasPos && existing.IsLong != isBuy {
+			_, _, closePnl := closePositionFull(l, posKey, sig.Coin, sig, cfg, refPx)
+			realizedDelta = realizedDelta.Add(closePnl)
+		}
+	}
+	startPosF, _ := sig.StartPosition.Float64()
+	isAdd := (isBuy && startPosF > 0) || (!isBuy && startPosF < 0)
+	sz, px, pnl := executeOpenOrAdd(l, sig, cfg, sizeMult, tightStopPct, refPx, isAdd)
+	return sz, px, realizedDelta.Add(pnl).Round(6)
+}
+
+func executeCloseOnly(l *LedgerState, sig ch.TraderFillRow, cfg JobConfig, refPx decimal.Decimal) (execSize, execPx, realizedDelta decimal.Decimal) {
 	if refPx.LessThanOrEqual(decimal.Zero) {
 		return decimal.Zero, decimal.Zero, decimal.Zero
 	}
-	isBuy := isBuySide(sig.Side)
-	bpsDenom := decimal.NewFromInt(10_000)
-
-	// 按配置的仿真滑点（不超过生效滑点上限）计算不利成交价。
-	slipBps := cfg.SimSlippageBps
-	maxSlip := decimal.NewFromInt(int64(effectiveSlipBps))
-	if slipBps.GreaterThan(maxSlip) {
-		slipBps = maxSlip
-	}
-	slipRatio := slipBps.Div(bpsDenom)
-	if isBuy {
-		execPx = refPx.Mul(decimal.NewFromInt(1).Add(slipRatio))
-	} else {
-		execPx = refPx.Mul(decimal.NewFromInt(1).Sub(slipRatio))
-	}
-	if execPx.LessThanOrEqual(decimal.Zero) {
-		execPx = refPx
-	}
-
-	feeRatio := cfg.TakerFeeBps.Add(cfg.BuilderFeeBps).Div(bpsDenom)
-	existing, hasPos := l.Positions[sig.Coin]
-
-	// 1) 若明确为平仓指令或与现有持仓反向，先平掉现有仓位结算盈亏。
-	dirLower := strings.ToLower(strings.TrimSpace(sig.Dir))
-	isCloseOnly := strings.Contains(dirLower, "close")
-	if hasPos && existing.IsLong != isBuy {
-		var grossPnl decimal.Decimal
-		if existing.IsLong {
-			grossPnl = execPx.Sub(existing.EntryPx).Mul(existing.Size)
-		} else {
-			grossPnl = existing.EntryPx.Sub(execPx).Mul(existing.Size)
-		}
-		closeNotional := existing.Size.Mul(execPx)
-		closeFee := closeNotional.Mul(feeRatio)
-		slipCost := existing.Size.Mul(execPx.Sub(refPx).Abs())
-		netPnl := grossPnl.Sub(closeFee)
-
-		l.CashUSDC = l.CashUSDC.Add(existing.MarginUsed).Add(netPnl)
-		l.RealizedPnlUSDC = l.RealizedPnlUSDC.Add(netPnl)
-		l.TotalFeesUSDC = l.TotalFeesUSDC.Add(closeFee)
-		l.TotalSlipUSDC = l.TotalSlipUSDC.Add(slipCost)
-		l.TradeCount++
-		if netPnl.IsPositive() {
-			l.WinCount++
-		}
-		delete(l.Positions, sig.Coin)
-		realizedDelta = netPnl
-		execSize = existing.Size
-		if isCloseOnly {
-			return execSize.Round(cfg.SzDecimals), execPx.Round(6), realizedDelta.Round(6)
-		}
-		hasPos = false
-	} else if isCloseOnly {
-		// 无持仓可平，跳过。
+	posKey := positionKey(sig.TraderAddress, sig.Coin)
+	_, hasPos := findPosition(l, posKey, sig.Coin)
+	if !hasPos {
 		return decimal.Zero, decimal.Zero, decimal.Zero
 	}
+	// 支持按 sig.Sz / |startPos| 比例减仓；无法判定时全平。
+	closeFrac := decimal.NewFromInt(1)
+	absStart := sig.StartPosition.Abs()
+	if absStart.IsPositive() && sig.Sz.IsPositive() && sig.Sz.LessThan(absStart) {
+		closeFrac = sig.Sz.Div(absStart)
+		if closeFrac.GreaterThan(decimal.NewFromInt(1)) {
+			closeFrac = decimal.NewFromInt(1)
+		}
+	}
+	return closePositionFraction(l, posKey, sig.Coin, sig, cfg, refPx, closeFrac)
+}
 
-	// 2) 开仓/加仓：复用 pkg/copymath.ComputePositionSize 确保实盘回测同口径。
+func closePositionFull(l *LedgerState, posKey, coin string, sig ch.TraderFillRow, cfg JobConfig, refPx decimal.Decimal) (decimal.Decimal, decimal.Decimal, decimal.Decimal) {
+	return closePositionFraction(l, posKey, coin, sig, cfg, refPx, decimal.NewFromInt(1))
+}
+
+func closePositionFraction(l *LedgerState, posKey, coin string, sig ch.TraderFillRow, cfg JobConfig, refPx, frac decimal.Decimal) (execSize, execPx, realizedDelta decimal.Decimal) {
+	existing, hasPos := findPosition(l, posKey, coin)
+	if !hasPos || refPx.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, decimal.Zero, decimal.Zero
+	}
+	closeSize := existing.Size.Mul(frac)
+	closeMargin := existing.MarginUsed.Mul(frac)
+	if frac.GreaterThanOrEqual(decimal.RequireFromString("0.999")) {
+		closeSize = existing.Size
+		closeMargin = existing.MarginUsed
+	}
+	execPx = simExecPrice(refPx, !existing.IsLong, cfg.SimSlippageBps)
+	bpsDenom := decimal.NewFromInt(10_000)
+	feeRatio := cfg.TakerFeeBps.Add(cfg.BuilderFeeBps).Div(bpsDenom)
+
+	var grossPnl decimal.Decimal
+	if existing.IsLong {
+		grossPnl = execPx.Sub(existing.EntryPx).Mul(closeSize)
+	} else {
+		grossPnl = existing.EntryPx.Sub(execPx).Mul(closeSize)
+	}
+	closeFee := closeSize.Mul(execPx).Mul(feeRatio)
+	slipCost := closeSize.Mul(execPx.Sub(refPx).Abs())
+	netPnl := grossPnl.Sub(closeFee)
+
+	l.CashUSDC = l.CashUSDC.Add(closeMargin).Add(netPnl)
+	if l.CashUSDC.IsNegative() {
+		l.CashUSDC = decimal.Zero
+	}
+	l.RealizedPnlUSDC = l.RealizedPnlUSDC.Add(netPnl)
+	l.TotalFeesUSDC = l.TotalFeesUSDC.Add(closeFee)
+	l.TotalSlipUSDC = l.TotalSlipUSDC.Add(slipCost)
+	l.TradeCount++
+	if netPnl.IsPositive() {
+		l.WinCount++
+	}
+
+	remSize := existing.Size.Sub(closeSize)
+	if remSize.LessThanOrEqual(decimal.RequireFromString("0.000001")) {
+		deletePosition(l, posKey, coin)
+	} else {
+		existing.Size = remSize
+		existing.MarginUsed = existing.MarginUsed.Sub(closeMargin)
+		existing.LastMarkPx = refPx
+		l.Positions[posKey] = existing
+	}
+	return closeSize.Round(cfg.SzDecimals), execPx.Round(6), netPnl.Round(6)
+}
+
+func executeOpenOrAdd(
+	l *LedgerState,
+	sig ch.TraderFillRow,
+	cfg JobConfig,
+	sizeMult decimal.Decimal,
+	tightStopPct decimal.Decimal,
+	refPx decimal.Decimal,
+	isAdd bool,
+) (execSize, execPx, realizedDelta decimal.Decimal) {
+	if refPx.LessThanOrEqual(decimal.Zero) || sizeMult.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, decimal.Zero, decimal.Zero
+	}
 	eq := l.Equity()
 	if eq.LessThanOrEqual(decimal.Zero) || l.CashUSDC.LessThanOrEqual(decimal.Zero) {
 		l.SkipCount++
+		return decimal.Zero, decimal.Zero, decimal.Zero
+	}
+	posKey := positionKey(sig.TraderAddress, sig.Coin)
+	existing, hasPos := findPosition(l, posKey, sig.Coin)
+	isBuy := isBuySide(sig.Side)
+
+	// 若未启用显式反手但同键反向，先全平旧仓。
+	if hasPos && existing.IsLong != isBuy {
+		_, _, closePnl := closePositionFull(l, posKey, sig.Coin, sig, cfg, refPx)
+		realizedDelta = realizedDelta.Add(closePnl)
+		hasPos = false
+		eq = l.Equity()
+	}
+
+	// 并发持仓数上限（仅限全新开仓）。
+	if !hasPos && cfg.MaxConcurrentPositions > 0 && len(l.Positions) >= cfg.MaxConcurrentPositions {
+		l.SkipCount++
 		return decimal.Zero, decimal.Zero, realizedDelta.Round(6)
 	}
-	scale := cfg.ScaleFactor.Mul(sizeMult)
+
+	// 单币种累计持仓封顶（per_coin，默认 14%）与总保证金占比封顶（默认 70%）。
+	coinUsed := l.coinMarginUsed(sig.Coin)
+	coinRemain := eq.Mul(cfg.MaxSingleMarginRatio).Sub(coinUsed)
+	if coinRemain.LessThanOrEqual(decimal.Zero) {
+		l.SkipCount++
+		return decimal.Zero, decimal.Zero, realizedDelta.Round(6)
+	}
+	totalRemain := eq.Mul(cfg.MaxTotalMarginRatio).Sub(l.totalMarginUsed())
+	if totalRemain.LessThanOrEqual(decimal.Zero) {
+		l.SkipCount++
+		return decimal.Zero, decimal.Zero, realizedDelta.Round(6)
+	}
+
+	execPx = simExecPrice(refPx, isBuy, cfg.SimSlippageBps)
+	bpsDenom := decimal.NewFromInt(10_000)
+	feeRatio := cfg.TakerFeeBps.Add(cfg.BuilderFeeBps).Div(bpsDenom)
+
+	// 计算现金不足扣费后的真实可用保证金：margin * (1 + lev*feeRatio) <= cash。
+	usableCash := l.CashUSDC.Div(decimal.NewFromInt(1).Add(cfg.Leverage.Mul(feeRatio)))
+	availMargin := usableCash
+	if coinRemain.LessThan(availMargin) {
+		availMargin = coinRemain
+	}
+	if totalRemain.LessThan(availMargin) {
+		availMargin = totalRemain
+	}
+	if availMargin.LessThanOrEqual(decimal.Zero) {
+		l.SkipCount++
+		return decimal.Zero, decimal.Zero, realizedDelta.Round(6)
+	}
+
+	desiredMargin := cfg.FixedMarginUSDC.Mul(sizeMult)
+	if cfg.EquityPct.IsPositive() {
+		desiredMargin = eq.Mul(cfg.EquityPct).Mul(sizeMult)
+	}
 	mode := copymath.SizingMode(cfg.SizingMode)
 	if mode != copymath.SizingModeProportional && mode != copymath.SizingModeFixedMargin {
+		mode = copymath.SizingModeFixedMargin
+	}
+	if cfg.EquityPct.IsPositive() {
 		mode = copymath.SizingModeFixedMargin
 	}
 	sizingInput := copymath.PositionSizeInput{
 		Mode:                 mode,
 		FollowerEquityUSDC:   eq,
-		AvailableMarginUSDC:  l.CashUSDC,
+		AvailableMarginUSDC:  availMargin,
 		Leverage:             cfg.Leverage,
 		ExecutionPx:          execPx,
 		MaxSingleMarginRatio: cfg.MaxSingleMarginRatio,
 		WhaleOrderMarginUSDC: sig.NotionalUSD.Div(cfg.Leverage),
 		WhaleEquityUSDC:      cfg.WhaleEquityUSDC,
-		ScaleFactor:          scale,
-		FixedMarginUSDC:      cfg.FixedMarginUSDC.Mul(sizeMult),
+		ScaleFactor:          cfg.ScaleFactor.Mul(sizeMult),
+		FixedMarginUSDC:      desiredMargin,
 		SzDecimals:           cfg.SzDecimals,
 	}
 	sizeRes, sizeErr := copymath.ComputePositionSize(sizingInput)
@@ -890,39 +1396,53 @@ func executeSignal(
 
 	openFee := sizeRes.NotionalUSDC.Mul(feeRatio)
 	slipCost := sizeRes.Size.Mul(execPx.Sub(refPx).Abs())
-	marginReq := sizeRes.CappedMarginUSDC
+	marginReq := sizeRes.NotionalUSDC.Div(cfg.Leverage)
 	if marginReq.Add(openFee).GreaterThan(l.CashUSDC) {
-		marginReq = l.CashUSDC.Sub(openFee)
-		if marginReq.LessThanOrEqual(decimal.Zero) {
-			l.SkipCount++
-			return decimal.Zero, decimal.Zero, realizedDelta.Round(6)
-		}
+		l.SkipCount++
+		return decimal.Zero, decimal.Zero, realizedDelta.Round(6)
 	}
 
 	l.CashUSDC = l.CashUSDC.Sub(marginReq).Sub(openFee)
 	l.TotalFeesUSDC = l.TotalFeesUSDC.Add(openFee)
 	l.TotalSlipUSDC = l.TotalSlipUSDC.Add(slipCost)
 	l.TradeCount++
+	if isAdd {
+		if l.LastAddMs == nil {
+			l.LastAddMs = make(map[string]int64)
+		}
+		l.LastAddMs[posKey] = sig.FillTimeMs
+	}
+
+	stopPct := cfg.StopLossPct
+	if tightStopPct.IsPositive() && (stopPct.IsZero() || tightStopPct.LessThan(stopPct)) {
+		stopPct = tightStopPct
+	}
 
 	if hasPos && existing.IsLong == isBuy {
 		newSize := existing.Size.Add(sizeRes.Size)
 		weightedEntry := existing.EntryPx.Mul(existing.Size).Add(execPx.Mul(sizeRes.Size)).Div(newSize)
-		l.Positions[sig.Coin] = Position{
-			Coin:       sig.Coin,
-			IsLong:     isBuy,
-			Size:       newSize,
-			EntryPx:    weightedEntry,
-			MarginUsed: existing.MarginUsed.Add(marginReq),
-			LastMarkPx: refPx,
+		l.Positions[posKey] = Position{
+			TraderAddress: strings.ToLower(sig.TraderAddress),
+			Coin:          sig.Coin,
+			IsLong:        isBuy,
+			Size:          newSize,
+			EntryPx:       weightedEntry,
+			MarginUsed:    existing.MarginUsed.Add(marginReq),
+			LastMarkPx:    refPx,
+			StopLossPx:    computeProtectedStopPrice(weightedEntry, stopPct, cfg.Leverage, isBuy),
+			LiqPx:         computeLiqPrice(weightedEntry, cfg.Leverage, isBuy),
 		}
 	} else {
-		l.Positions[sig.Coin] = Position{
-			Coin:       sig.Coin,
-			IsLong:     isBuy,
-			Size:       sizeRes.Size,
-			EntryPx:    execPx,
-			MarginUsed: marginReq,
-			LastMarkPx: refPx,
+		l.Positions[posKey] = Position{
+			TraderAddress: strings.ToLower(sig.TraderAddress),
+			Coin:          sig.Coin,
+			IsLong:        isBuy,
+			Size:          sizeRes.Size,
+			EntryPx:       execPx,
+			MarginUsed:    marginReq,
+			LastMarkPx:    refPx,
+			StopLossPx:    computeProtectedStopPrice(execPx, stopPct, cfg.Leverage, isBuy),
+			LiqPx:         computeLiqPrice(execPx, cfg.Leverage, isBuy),
 		}
 	}
 	return sizeRes.Size.Round(cfg.SzDecimals), execPx.Round(6), realizedDelta.Round(6)

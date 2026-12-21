@@ -149,6 +149,15 @@ func (a *PITFeatureAssembler) Assemble(ctx context.Context, req EvalRequest) (PI
 	sort.Slice(candles, func(i, j int) bool {
 		return candles[i].CloseTimeMs < candles[j].CloseTimeMs
 	})
+	dedup := make([]CandleFeature, 0, len(candles))
+	for _, c := range candles {
+		if n := len(dedup); n > 0 && dedup[n-1].CloseTimeMs == c.CloseTimeMs {
+			dedup[n-1] = c
+			continue
+		}
+		dedup = append(dedup, c)
+	}
+	candles = dedup
 	if len(candles) > a.candleLimit {
 		candles = candles[len(candles)-a.candleLimit:]
 	}

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"echelonfi/internal/platform/logging"
+	"echelonfi/pkg/decisionproto"
 )
 
 const (
@@ -77,21 +77,9 @@ type compactCachedResponse struct {
 	Usage   json.RawMessage `json:"usage,omitempty"`
 }
 
-// DefaultChampionQuestions 返回经 12 轮跨窗口实证演化选出的单问尾险评估结构（0-indexed 0..4）。
+// DefaultChampionQuestions 返回经跨多窗实证选出的共享单问尾险评估结构（0..4）。
 func DefaultChampionQuestions() map[string]any {
-	return map[string]any{
-		"tail_loss_risk": map[string]any{
-			"type":         "score",
-			"instructions": "Tail-loss risk 0-4. Heavily penalize add/martingale positions, extreme ATR volatility, and adverse 24h extensions; favor fresh low-volatility maker entries.",
-			"criteria": []string{
-				"0: fresh open, maker, low volatility, favorable funding, low avg loss",
-				"1: fresh open, low-to-mid volatility, controlled avg loss, steady recent win rate",
-				"2: fresh open with high volatility or taker/crowded funding, or calm low-vol add",
-				"3: regular/adverse/crowded/taker add or fresh extreme volatility",
-				"4: adverse martingale add with high wick/volume spike or extreme cascade risk",
-			},
-		},
-	}
+	return decisionproto.DefaultQuestions()
 }
 
 // Evaluate 调用 Gemini Decisions API（POST /v1beta/decisions）并返回标准化精简 JSON 与耗时。
@@ -244,50 +232,7 @@ func mapDecisionsAnswersToStandardJSON(answers map[string]geminiDecisionAnswer) 
 	if !hasRisk {
 		return nil, errors.New("gemini decisions response missing tail_loss_risk/risk_severity score")
 	}
-
-	if riskZeroBased < 0 {
-		riskZeroBased = 0
-	}
-	if riskZeroBased > 4 {
-		riskZeroBased = 4
-	}
-	risk1To5 := int(math.Round(riskZeroBased + 1.0))
-	if risk1To5 < 1 {
-		risk1To5 = 1
-	}
-	if risk1To5 > 5 {
-		risk1To5 = 5
-	}
-
-	var opt, band string
-	var mult float64
-	switch {
-	case riskZeroBased >= 3.1:
-		opt, band, mult = SlippageOptionD, SlippageBandReject, 0
-	case riskZeroBased >= 2.2:
-		opt, band, mult = SlippageOptionA, SlippageBandStrict50, math.Round((0.65-0.30*(riskZeroBased-2.2)/0.9)*100) / 100
-	case riskZeroBased >= 1.2:
-		opt, band, mult = SlippageOptionB, SlippageBandNormal100, math.Round((0.95-0.30*(riskZeroBased-1.2))*100) / 100
-	default:
-		opt, band, mult = SlippageOptionC, SlippageBandLoose150, 1.0
-	}
-	if mult < 0 {
-		mult = 0
-	}
-	if opt == SlippageOptionD {
-		mult = 0
-	}
-
-	std := map[string]any{
-		"slippage_option":   opt,
-		"slippage_band":     band,
-		"size_multiplier":   mult,
-		"confidence":        math.Round(conf*10000) / 10000,
-		"risk_score_1_to_5": risk1To5,
-		"tail_loss_risk":    math.Round(riskZeroBased*10000) / 10000,
-		"reasoning":         fmt.Sprintf("decisions tail_loss_risk=%.3f (0-4) -> %s mult=%.2f", riskZeroBased, band, mult),
-	}
-	return json.Marshal(std)
+	return decisionproto.MapScoreToStandardJSON(riskZeroBased, conf)
 }
 
 func sanitizeErrorBody(raw []byte) string {

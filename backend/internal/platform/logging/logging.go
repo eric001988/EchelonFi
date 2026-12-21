@@ -11,19 +11,33 @@ import (
 	"strings"
 )
 
-const redactedText = "[REDACTED]"
+const (
+	redactedText      = "[REDACTED]"
+	redactedHex64Text = "[REDACTED_HEX64]"
+	redactedJWTText   = "[REDACTED_JWT]"
+	redactedAESText   = "aes256gcm:[REDACTED]"
+)
 
-var hexSecretPattern = regexp.MustCompile(`0x[0-9a-fA-F]{64}`)
+var (
+	jwtPattern         = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+	aesEnvelopePattern = regexp.MustCompile(`aes256gcm:[^\s"']+`)
+	hexSecretPattern   = regexp.MustCompile(`(?i)\b0x[0-9a-f]{64}\b`)
+)
 
 var sensitiveKeyTokens = []string{
 	"secret",
 	"private",
 	"privkey",
+	"private_key",
+	"privy_key",
 	"password",
 	"passwd",
 	"token",
 	"authorization",
+	"cookie",
 	"signature",
+	"ciphertext",
+	"encrypted_private_key",
 	"mnemonic",
 	"seed",
 	"kek",
@@ -42,6 +56,14 @@ func NewSecretBytes(raw []byte) SecretBytes {
 	buf := make([]byte, len(raw))
 	copy(buf, raw)
 	return SecretBytes{data: buf}
+}
+
+// Reveal 在受控回调内暴露底层敏感字节，避免调用方随意持有长生命周期引用。
+func (s SecretBytes) Reveal(fn func(b []byte) error) error {
+	if fn == nil {
+		return nil
+	}
+	return fn(s.data)
 }
 
 // Bytes 返回底层字节切片（仅限加密/签名调用点读取）。
@@ -83,7 +105,7 @@ func (SecretBytes) LogValue() slog.Value {
 	return slog.StringValue(redactedText)
 }
 
-// RedactHandler 在委托给底层 slog.Handler 前执行敏感键名与十六进制私钥正则脱敏。
+// RedactHandler 在委托给底层 slog.Handler 前执行敏感键名与正则脱敏。
 type RedactHandler struct {
 	next slog.Handler
 }
@@ -161,7 +183,10 @@ func isSensitiveKey(key string) bool {
 }
 
 func redactString(val string) string {
-	return hexSecretPattern.ReplaceAllString(val, redactedText)
+	out := jwtPattern.ReplaceAllString(val, redactedJWTText)
+	out = aesEnvelopePattern.ReplaceAllString(out, redactedAESText)
+	out = hexSecretPattern.ReplaceAllString(out, redactedHex64Text)
+	return out
 }
 
 func redactAttr(attr slog.Attr) slog.Attr {
@@ -196,9 +221,7 @@ func redactValue(val slog.Value) slog.Value {
 		return slog.GroupValue(clean...)
 	case slog.KindAny:
 		switch typed := resolved.Any().(type) {
-		case SecretBytes:
-			return slog.StringValue(redactedText)
-		case *SecretBytes:
+		case SecretBytes, *SecretBytes:
 			return slog.StringValue(redactedText)
 		case error:
 			return slog.StringValue(redactString(typed.Error()))

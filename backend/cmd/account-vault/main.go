@@ -24,11 +24,26 @@ func main() {
 		os.Exit(1)
 	}
 	logger := logging.NewLogger(service, cfg.LogLevel)
+
+	rt, err := vault.BuildRuntimeFromEnv(logger, nil)
+	if err != nil {
+		logger.Error("account-vault startup security check failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer rt.Clear()
+
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
 
 	mux := http.NewServeMux()
+	// /metrics 与 /livez /readyz /health 探针保留免 HMAC；仅 ConnectRPC 路由套用 HMAC 鉴权。
 	mux.Handle("GET /metrics", reg.Handler())
+	rpcPath, err := vault.MountRoutes(mux, rt.Service, rt.HMACSecret(), time.Now)
+	if err != nil {
+		logger.Error("failed to mount vault internal rpc routes", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	logger.Info("mounted vault internal rpc handler", slog.String("path", rpcPath))
 
 	var wg sync.WaitGroup
 	runErr := lifecycle.Run(lifecycle.Options{
@@ -41,8 +56,8 @@ func main() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if sErr := vault.Run(ctx, logger); sErr != nil {
-					logger.Error("service worker stopped with error", slog.String("error", sErr.Error()))
+				if sErr := rt.Renewer.Run(ctx); sErr != nil {
+					logger.Error("agent renewer stopped with error", slog.String("error", sErr.Error()))
 				}
 			}()
 			return nil
@@ -55,8 +70,10 @@ func main() {
 			}()
 			select {
 			case <-done:
+				rt.Clear()
 				return nil
 			case <-ctx.Done():
+				rt.Clear()
 				return fmt.Errorf("wait service drain: %w", ctx.Err())
 			}
 		},

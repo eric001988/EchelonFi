@@ -2,6 +2,7 @@ package whale_ingest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"echelonfi/internal/model/envelope"
 	"echelonfi/pkg/hlsdk"
+	"github.com/shopspring/decimal"
 )
 
 type fakeWSConn struct {
@@ -290,4 +292,193 @@ func TestWorker_ReconcileFiltersBySignalNetwork(t *testing.T) {
 	if snap.TotalWhales != 1 || snap.Conns[0].Whales[0] != mainnetWhale {
 		t.Fatalf("expected only mainnet whale subscribed, got %+v", snap)
 	}
+}
+
+type failingUnsubWSConn struct {
+	fakeWSConn
+	failUnsub bool
+}
+
+func (c *failingUnsubWSConn) UnsubscribeUserFills(ctx context.Context, addr string) error {
+	if c.failUnsub {
+		return errors.New("unsub boom")
+	}
+	return c.fakeWSConn.UnsubscribeUserFills(ctx, addr)
+}
+
+type failingUnsubFactory struct {
+	conn *failingUnsubWSConn
+}
+
+func (f *failingUnsubFactory) Create(_ context.Context, _ Network, connID string, _ func(string, hlsdk.UserFill, bool, int64), _ func([]string)) (WSConn, error) {
+	f.conn = &failingUnsubWSConn{fakeWSConn: fakeWSConn{id: connID, subs: make(map[string]bool)}, failUnsub: true}
+	return f.conn, nil
+}
+
+type staticBackfillFetcher struct {
+	fills []hlsdk.UserFill
+}
+
+func (f *staticBackfillFetcher) FetchUserFills(_ context.Context, _ Network, _ string, _, _ int64) ([]hlsdk.UserFill, error) {
+	return f.fills, nil
+}
+
+func TestSignalPayloadContainsDeterministicSignalID(t *testing.T) {
+	fill := NormalizedWhaleFill{
+		SignalNetwork: NetworkMainnet,
+		WhaleAddress:  testAddr(7),
+		Coin:          "BTC",
+		SourceTID:     999,
+		LegSeq:        0,
+		SignalKind:    SignalKindOpen,
+		Side:          "buy",
+		Px:            mustDec("90000"),
+		Sz:            mustDec("0.5"),
+		SignalTimeMs:  1700000000000,
+		IngestedAtMs:  1700000000100,
+		IngestSource:  IngestSourceWS,
+	}
+	bundle, err := BuildSignalOutboxBundle(fill, "0123456789abcdef", "fedcba9876543210", 30_000, 1700000000500)
+	if err != nil {
+		t.Fatalf("BuildSignalOutboxBundle failed: %v", err)
+	}
+	envMsg, err := envelope.Unmarshal(bundle.OutboxRecords[0].PayloadPB)
+	if err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	var payload map[string]any
+	if err = json.Unmarshal(envMsg.GetPayload(), &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if got, _ := payload["signal_id"].(string); got == "" || got != DeterministicSignalID(fill) {
+		t.Fatalf("expected deterministic signal_id=%q, got %q", DeterministicSignalID(fill), got)
+	}
+	if got, _ := payload["contract_digest"].(string); got != "0123456789abcdef" {
+		t.Fatalf("expected contract_digest propagated, got %q", got)
+	}
+}
+
+func TestBackfiller_DedupAndContinueOnSinglePersistError(t *testing.T) {
+	store := newFakeSignalStore()
+	cfg := DefaultConfig()
+	cfg.SignalNetwork = NetworkMainnet
+	whale := testAddr(3)
+	key := WhaleKey{SignalNetwork: NetworkMainnet, WhaleAddress: whale}
+
+	var mu sync.Mutex
+	seen := make([]int64, 0, 2)
+	b := NewGapBackfiller(cfg, store, &staticBackfillFetcher{
+		fills: []hlsdk.UserFill{
+			{Coin: "BTC", Px: "bad-px", Sz: "1", Side: "B", Dir: "Open Long", Time: 1000, TID: 1}, // 归一化错误应被跳过不中断
+			{Coin: "BTC", Px: "90000", Sz: "1", Side: "B", Dir: "Open Long", Time: 2000, TID: 2},  // 模拟落库失败
+			{Coin: "BTC", Px: "90100", Sz: "1", Side: "B", Dir: "Open Long", Time: 3000, TID: 3},  // 后续 tid 必须继续处理
+		},
+	}, func(_ context.Context, fill NormalizedWhaleFill) error {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, fill.SourceTID)
+		if fill.SourceTID == 2 {
+			return errors.New("db transient")
+		}
+		return nil
+	}, slog.New(slog.DiscardHandler), func() time.Time { return time.UnixMilli(4000) })
+
+	// 入队去重合并时间窗口
+	if !b.Schedule(BackfillRequest{Key: key, FromTimeMs: 1000, ToTimeMs: 2000, Reason: "r1"}) {
+		t.Fatalf("first schedule should succeed")
+	}
+	if !b.Schedule(BackfillRequest{Key: key, FromTimeMs: 500, ToTimeMs: 3500, Reason: "r2"}) {
+		t.Fatalf("second schedule should merge")
+	}
+	if len(b.queue) != 1 || b.inflight[key].FromTimeMs != 500 || b.inflight[key].ToTimeMs != 3500 {
+		t.Fatalf("expected merged single inflight request, qlen=%d req=%+v", len(b.queue), b.inflight[key])
+	}
+
+	err := b.ProcessOne(context.Background(), b.inflight[key])
+	if err == nil {
+		t.Fatalf("expected error returned when tid=2 fails")
+	}
+	if len(seen) != 2 || seen[0] != 2 || seen[1] != 3 {
+		t.Fatalf("expected both tid=2 and tid=3 processed, got %v", seen)
+	}
+	if wm, ok, _ := store.LoadWatermark(context.Background(), key); ok && wm > 0 {
+		t.Fatalf("watermark must not advance past failed tid=2, got %d", wm)
+	}
+}
+
+func TestWorker_ShardFilterAndAsyncWSWriterAndUnsubRollback(t *testing.T) {
+	store := newFakeSignalStore()
+	for i := range 20 {
+		store.whales = append(store.whales, WhaleKey{SignalNetwork: NetworkMainnet, WhaleAddress: testAddr(i)})
+	}
+	cfg0 := DefaultConfig()
+	cfg0.SignalNetwork = NetworkMainnet
+	cfg0.ShardCount = 2
+	cfg0.ShardIndex = 0
+	cfg1 := cfg0
+	cfg1.ShardIndex = 1
+
+	w0, err := New(cfg0, Deps{Store: store, WSFactory: &fakeWSFactory{}}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New w0: %v", err)
+	}
+	w1, err := New(cfg1, Deps{Store: store, WSFactory: &fakeWSFactory{}}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New w1: %v", err)
+	}
+	if err = w0.ReconcileOnce(context.Background(), "shard"); err != nil {
+		t.Fatalf("w0 ReconcileOnce: %v", err)
+	}
+	if err = w1.ReconcileOnce(context.Background(), "shard"); err != nil {
+		t.Fatalf("w1 ReconcileOnce: %v", err)
+	}
+	s0, s1 := w0.pool.Snapshot(), w1.pool.Snapshot()
+	if s0.TotalWhales+s1.TotalWhales != 20 || s0.TotalWhales == 0 || s1.TotalWhales == 0 {
+		t.Fatalf("expected 20 whales partitioned across 2 shards, got s0=%d s1=%d", s0.TotalWhales, s1.TotalWhales)
+	}
+
+	// 验证退订失败时保留映射状态
+	unsubFactory := &failingUnsubFactory{}
+	pool := NewShardPoolManager(DefaultConfig(), unsubFactory, nil, nil, time.Now)
+	addr := testAddr(99)
+	if err = pool.ApplyDiff(context.Background(), []WhaleKey{{SignalNetwork: NetworkMainnet, WhaleAddress: addr}}, nil); err != nil {
+		t.Fatalf("subscribe failed: %v", err)
+	}
+	if err = pool.ApplyDiff(context.Background(), nil, []WhaleKey{{SignalNetwork: NetworkMainnet, WhaleAddress: addr}}); err == nil {
+		t.Fatalf("expected unsub failure")
+	}
+	if pool.Snapshot().TotalWhales != 1 {
+		t.Fatalf("expected whale kept in pool after unsub failure")
+	}
+
+	// 验证 handleWSFill 走有界异步队列且 Drain 完整排空
+	nowMs := time.Now().UnixMilli()
+	asyncStore := newFakeSignalStore()
+	asyncW, err := New(DefaultConfig(), Deps{Store: asyncStore, WSFactory: &fakeWSFactory{}}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New asyncW: %v", err)
+	}
+	asyncW.wg.Add(1)
+	go func() {
+		defer asyncW.wg.Done()
+		asyncW.runWSWriterLoop()
+	}()
+	asyncW.handleWSFill(addr, hlsdk.UserFill{Coin: "ETH", Px: "3200", Sz: "1", Side: "B", Dir: "Open Long", Time: nowMs, TID: 77}, false, nowMs-1000)
+	if err = asyncW.Drain(context.Background()); err != nil {
+		t.Fatalf("Drain failed: %v", err)
+	}
+	asyncStore.mu.Lock()
+	gotBundles := len(asyncStore.bundles)
+	asyncStore.mu.Unlock()
+	if gotBundles != 1 {
+		t.Fatalf("expected 1 async persisted bundle after drain, got %d", gotBundles)
+	}
+}
+
+func mustDec(s string) decimal.Decimal {
+	d, err := decimal.NewFromString(s)
+	if err != nil {
+		panic(err)
+	}
+	return d
 }

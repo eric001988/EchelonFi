@@ -313,6 +313,74 @@ type MidPriceProvider interface {
 	ResolveAsset(ctx context.Context, execNet Network, coin string) (hlsdk.ResolvedPerpAsset, bool, error)
 }
 
+// HLInfoPriceProvider 使用纯 Go hlsdk.InfoClient 提供主/测试网隔离的实时盘口与资产元数据查询。
+type HLInfoPriceProvider struct {
+	info map[Network]*hlsdk.InfoClient
+}
+
+// NewHLPriceProvider 构造纯 Go Hyperliquid 盘口价格与资产元数据提供器。
+func NewHLPriceProvider(cfg HLSignerConfig) MidPriceProvider {
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Second}
+	}
+	mainCfg := hlsdk.GetNetworkConfig(hlsdk.NetworkMainnet)
+	if u := strings.TrimSpace(cfg.MainnetAPIURL); u != "" {
+		mainCfg.APIURL = strings.TrimRight(u, "/")
+	}
+	testCfg := hlsdk.GetNetworkConfig(hlsdk.NetworkTestnet)
+	if u := strings.TrimSpace(cfg.TestnetAPIURL); u != "" {
+		testCfg.APIURL = strings.TrimRight(u, "/")
+	}
+	return &HLInfoPriceProvider{
+		info: map[Network]*hlsdk.InfoClient{
+			NetworkMainnet: hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: mainCfg.APIURL, HTTPClient: hc}),
+			NetworkTestnet: hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: testCfg.APIURL, HTTPClient: hc}),
+		},
+	}
+}
+
+func (p *HLInfoPriceProvider) MidPrice(ctx context.Context, execNet Network, coin string) (decimal.Decimal, bool, error) {
+	infoClient, ok := p.info[execNet]
+	if !ok {
+		return decimal.Zero, false, fmt.Errorf("%w: %q", ErrInvalidNetwork, execNet)
+	}
+	dex := ""
+	if idx := strings.Index(coin, ":"); idx > 0 {
+		dex = coin[:idx]
+	}
+	mids, err := infoClient.AllMids(ctx, dex)
+	if err != nil {
+		return decimal.Zero, false, fmt.Errorf("fetch allMids(%s): %w", execNet, err)
+	}
+	raw, found := mids[coin]
+	if !found {
+		return decimal.Zero, false, nil
+	}
+	px, err := decimal.NewFromString(strings.TrimSpace(raw))
+	if err != nil || !px.GreaterThan(decimal.Zero) {
+		return decimal.Zero, false, fmt.Errorf("invalid mid price for %s: %q", coin, raw)
+	}
+	return px, true, nil
+}
+
+func (p *HLInfoPriceProvider) ResolveAsset(ctx context.Context, execNet Network, coin string) (hlsdk.ResolvedPerpAsset, bool, error) {
+	infoClient, ok := p.info[execNet]
+	if !ok {
+		return hlsdk.ResolvedPerpAsset{}, false, fmt.Errorf("%w: %q", ErrInvalidNetwork, execNet)
+	}
+	assets, err := infoClient.ResolveAllPerpAssets(ctx)
+	if err != nil {
+		return hlsdk.ResolvedPerpAsset{}, false, fmt.Errorf("resolve perp assets(%s): %w", execNet, err)
+	}
+	for _, a := range assets {
+		if a.Coin == coin && !a.IsDelisted {
+			return a, true, nil
+		}
+	}
+	return hlsdk.ResolvedPerpAsset{}, false, nil
+}
+
 // HLSignerConfig 配置纯 Go 本地 Agent 直签客户端。
 type HLSignerConfig struct {
 	MainnetAPIURL string
@@ -390,6 +458,9 @@ func (c *HLSignerClient) loadAndDecryptKey(ctx context.Context, execNet Network,
 	now := c.nowFn()
 	var selected *AgentKeyRecord
 	for i := range records {
+		if records[i].Network != execNet {
+			continue
+		}
 		if !records[i].ValidUntil.After(now) {
 			continue
 		}
@@ -527,7 +598,15 @@ func (c *HLSignerClient) postExchangeOrder(ctx context.Context, url string, payl
 		return HLPlaceResponse{}, fmt.Errorf("read exchange response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return HLPlaceResponse{Accepted: false, ErrorMsg: fmt.Sprintf("http %d", resp.StatusCode)}, nil
+		snippet := strings.TrimSpace(string(respBytes))
+		if len(snippet) > 256 {
+			snippet = snippet[:256]
+		}
+		msg := fmt.Sprintf("http %d", resp.StatusCode)
+		if snippet != "" {
+			msg = fmt.Sprintf("http %d: %s", resp.StatusCode, snippet)
+		}
+		return HLPlaceResponse{Accepted: false, ErrorMsg: msg}, nil
 	}
 	return parseExchangeOrderResponse(respBytes), nil
 }
@@ -552,15 +631,31 @@ func parseExchangeOrderResponse(raw []byte) HLPlaceResponse {
 		return HLPlaceResponse{Accepted: false, ErrorMsg: string(env.Response)}
 	}
 	var ordResp exchangeOrderData
-	if err := json.Unmarshal(env.Response, &ordResp); err != nil || len(ordResp.Data.Statuses) == 0 {
-		return HLPlaceResponse{Accepted: true}
+	if err := json.Unmarshal(env.Response, &ordResp); err != nil {
+		return HLPlaceResponse{Accepted: false, ErrorMsg: "invalid exchange order data json"}
+	}
+	if len(ordResp.Data.Statuses) == 0 {
+		return HLPlaceResponse{Accepted: false, ErrorMsg: "empty exchange order statuses"}
 	}
 	var statusObj map[string]json.RawMessage
 	if err := json.Unmarshal(ordResp.Data.Statuses[0], &statusObj); err != nil {
-		return HLPlaceResponse{Accepted: true}
+		var statusStr string
+		if sErr := json.Unmarshal(ordResp.Data.Statuses[0], &statusStr); sErr == nil {
+			low := strings.ToLower(strings.TrimSpace(statusStr))
+			if strings.Contains(low, "cancel") {
+				return HLPlaceResponse{Accepted: true, Canceled: true, ErrorMsg: statusStr}
+			}
+			if low == "waitingforfill" || low == "waitingfortrigger" {
+				return HLPlaceResponse{Accepted: true}
+			}
+		}
+		return HLPlaceResponse{Accepted: false, ErrorMsg: "unrecognized exchange order status entry"}
 	}
 	if errRaw, hasErr := statusObj["error"]; hasErr {
 		return HLPlaceResponse{Accepted: false, ErrorMsg: strings.Trim(string(errRaw), `"`)}
+	}
+	if canceledRaw, hasCanceled := statusObj["canceled"]; hasCanceled {
+		return HLPlaceResponse{Accepted: true, Canceled: true, ErrorMsg: strings.Trim(string(canceledRaw), `"`)}
 	}
 	if filledRaw, hasFilled := statusObj["filled"]; hasFilled {
 		var f struct {
@@ -587,6 +682,31 @@ func parseExchangeOrderResponse(raw []byte) HLPlaceResponse {
 			}
 		}
 	}
+	if partialRaw, hasPartial := statusObj["partial"]; hasPartial {
+		var p struct {
+			TotalSz string `json:"totalSz"`
+			AvgPx   string `json:"avgPx"`
+			OID     int64  `json:"oid"`
+		}
+		if err := json.Unmarshal(partialRaw, &p); err == nil {
+			sz, szErr := decimal.NewFromString(p.TotalSz)
+			if szErr != nil {
+				sz = decimal.Zero
+			}
+			oid := p.OID
+			var avgPtr *decimal.Decimal
+			if avg, avgErr := decimal.NewFromString(p.AvgPx); avgErr == nil && avg.GreaterThan(decimal.Zero) {
+				avgPtr = &avg
+			}
+			return HLPlaceResponse{
+				Accepted:  true,
+				Partial:   true,
+				HLOid:     &oid,
+				FilledSz:  sz,
+				AvgFillPx: avgPtr,
+			}
+		}
+	}
 	if restingRaw, hasResting := statusObj["resting"]; hasResting {
 		var r struct {
 			OID int64 `json:"oid"`
@@ -596,7 +716,7 @@ func parseExchangeOrderResponse(raw []byte) HLPlaceResponse {
 			return HLPlaceResponse{Accepted: true, HLOid: &oid}
 		}
 	}
-	return HLPlaceResponse{Accepted: true}
+	return HLPlaceResponse{Accepted: false, ErrorMsg: "unsupported exchange order status"}
 }
 
 // QueryOrderStatus 通过 Hyperliquid /info orderStatus(accountAddr, cloid) 查询链上状态。
@@ -620,6 +740,7 @@ func mapHLOrderStatus(resp hlsdk.OrderStatusResponse) HLOrderStatus {
 			Sz     string `json:"sz"`
 			OrigSz string `json:"origSz"`
 			Limit  string `json:"limitPx"`
+			AvgPx  string `json:"avgPx"`
 		} `json:"order"`
 	}
 	if len(resp.Order) > 0 {
@@ -648,8 +769,9 @@ func mapHLOrderStatus(resp hlsdk.OrderStatusResponse) HLOrderStatus {
 	if filledSz.IsNegative() {
 		filledSz = decimal.Zero
 	}
+	// orderStatus 仅返回挂单 limitPx 而非真实成交均价，避免误记为 AvgFillPx。
 	var avgPx *decimal.Decimal
-	if p, err := decimal.NewFromString(parsed.Order.Limit); err == nil && p.GreaterThan(decimal.Zero) {
+	if p, err := decimal.NewFromString(parsed.Order.AvgPx); err == nil && p.GreaterThan(decimal.Zero) {
 		avgPx = &p
 	}
 
@@ -737,8 +859,28 @@ func (c *HLSignerClient) CancelByCloid(ctx context.Context, execNet Network, acc
 			retErr = fmt.Errorf("close cancel response: %w", closeErr)
 		}
 	}()
+	respBytes, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		return fmt.Errorf("read cancel response: %w", readErr)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("cancel by cloid returned http %d", resp.StatusCode)
+	}
+	var env exchangeAPIEnvelope
+	if err = json.Unmarshal(respBytes, &env); err != nil {
+		return fmt.Errorf("parse cancel response json: %w", err)
+	}
+	if !strings.EqualFold(env.Status, "ok") {
+		return fmt.Errorf("cancel by cloid rejected: %s", string(env.Response))
+	}
+	var cancelData exchangeOrderData
+	if err = json.Unmarshal(env.Response, &cancelData); err == nil && len(cancelData.Data.Statuses) > 0 {
+		var statusObj map[string]json.RawMessage
+		if json.Unmarshal(cancelData.Data.Statuses[0], &statusObj) == nil {
+			if errRaw, hasErr := statusObj["error"]; hasErr {
+				return fmt.Errorf("cancel by cloid failed: %s", strings.Trim(string(errRaw), `"`))
+			}
+		}
 	}
 	return nil
 }

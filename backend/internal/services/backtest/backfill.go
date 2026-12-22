@@ -336,7 +336,6 @@ func (b *HLHistoryBackfiller) BackfillCandles(
 
 	nowMs := time.Now().UTC().UnixMilli()
 	hlRows := make([]ch.MarketCandleRow, 0, len(rawCandles))
-	var earliestHL int64
 	if hlErr == nil {
 		for _, c := range rawCandles {
 			o, oErr := decimal.NewFromString(c.O)
@@ -354,9 +353,6 @@ func (b *HLHistoryBackfiller) BackfillCandles(
 			closeMs := c.TClose
 			if durMs > 0 {
 				closeMs = c.T + durMs
-			}
-			if earliestHL == 0 || c.T < earliestHL {
-				earliestHL = c.T
 			}
 			hlRows = append(hlRows, ch.MarketCandleRow{
 				Network:      netName,
@@ -382,24 +378,50 @@ func (b *HLHistoryBackfiller) BackfillCandles(
 	canFallback := netName == "mainnet" && fb != nil && fb.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
 	var extRows []marketcandles.Candle
 	if canFallback {
-		needFallback := false
-		missingEnd := toMs
+		type timeRange struct{ from, to int64 }
+		var gaps []timeRange
 		if hlErr != nil || len(hlRows) == 0 {
-			needFallback = true
-		} else if earliestHL > fromMs+2*durMs {
-			needFallback = true
-			missingEnd = earliestHL
+			gaps = append(gaps, timeRange{from: fromMs, to: toMs})
+		} else {
+			slices.SortFunc(hlRows, func(a, b ch.MarketCandleRow) int {
+				if a.OpenTimeMs < b.OpenTimeMs {
+					return -1
+				}
+				if a.OpenTimeMs > b.OpenTimeMs {
+					return 1
+				}
+				return 0
+			})
+			if hlRows[0].OpenTimeMs > fromMs+2*durMs {
+				gaps = append(gaps, timeRange{from: fromMs, to: hlRows[0].OpenTimeMs})
+			}
+			for i := 1; i < len(hlRows); i++ {
+				if hlRows[i].OpenTimeMs-hlRows[i-1].OpenTimeMs > 2*durMs {
+					gaps = append(gaps, timeRange{from: hlRows[i-1].OpenTimeMs + durMs, to: hlRows[i].OpenTimeMs})
+				}
+			}
+			if last := hlRows[len(hlRows)-1]; last.OpenTimeMs+2*durMs < toMs {
+				gaps = append(gaps, timeRange{from: last.OpenTimeMs + durMs, to: toMs})
+			}
 		}
-		if needFallback && fromMs < missingEnd {
+		if len(gaps) > 0 {
 			anchor := b.buildCandleAnchor(ctx, cli, coin, interval, hlRows, nowMs)
-			var fbErr error
-			extRows, fbErr = fb.FetchCandles(ctx, coin, interval, fromMs, missingEnd, anchor)
-			if fbErr != nil && len(extRows) == 0 {
-				b.logger.Warn("backtest fallback candles failed",
-					slog.String("coin", coin),
-					slog.String("interval", interval),
-					slog.String("error", fbErr.Error()),
-				)
+			for _, g := range gaps {
+				if g.from >= g.to {
+					continue
+				}
+				part, fbErr := fb.FetchCandles(ctx, coin, interval, g.from, g.to, anchor)
+				if fbErr != nil && len(part) == 0 {
+					b.logger.Warn("backtest fallback candles failed",
+						slog.String("coin", coin),
+						slog.String("interval", interval),
+						slog.Int64("gap_from", g.from),
+						slog.Int64("gap_to", g.to),
+						slog.String("error", fbErr.Error()),
+					)
+					continue
+				}
+				extRows = append(extRows, part...)
 			}
 		}
 	}

@@ -2,12 +2,20 @@ import { Button } from "@echelonfi/ui";
 import { CheckCircle2, LogOut, ShieldCheck, Sparkles, Wallet, X } from "lucide-react";
 import { useState } from "react";
 import { formatUsd, shortenAddress } from "../lib/format.js";
-import type { FundingAccountState, WalletSession } from "../types/terminal.js";
+import type {
+  ExecutionNetwork,
+  FundingAccountState,
+  HlPortfolioState,
+  WalletSession,
+} from "../types/terminal.js";
 
 export interface WalletModalProps {
   readonly open: boolean;
+  readonly network?: ExecutionNetwork;
   readonly session: WalletSession | null;
   readonly fundingAccount: FundingAccountState | null;
+  readonly primaryCopyAccount?: FundingAccountState | null;
+  readonly portfolio?: HlPortfolioState | null;
   readonly gatewayOnline: boolean;
   readonly busy: boolean;
   readonly errorMessage: string | null;
@@ -21,8 +29,11 @@ export interface WalletModalProps {
 
 export function WalletModal({
   open,
+  network = "mainnet",
   session,
   fundingAccount,
+  primaryCopyAccount = null,
+  portfolio = null,
   gatewayOnline,
   busy,
   errorMessage,
@@ -78,9 +89,7 @@ export function WalletModal({
               <div className="flex items-center justify-between rounded border border-[#1f2937] bg-[#0b0e14] px-3 py-2 text-xs">
                 <span className="text-[#8b98a8]">当前网关状态</span>
                 <span className={gatewayOnline ? "text-[#10b981]" : "text-[#f59e0b]"}>
-                  {gatewayOnline
-                    ? "已连接真实网关 (127.0.0.1:4200)"
-                    : "未检测到网关（可体验演示模式）"}
+                  {gatewayOnline ? "已连接后端网关" : "未检测到后端网关（可体验演示模式）"}
                 </span>
               </div>
 
@@ -122,9 +131,37 @@ export function WalletModal({
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-[#8b98a8]">USDC 资金账户余额</span>
+                  <span className="text-[#8b98a8]">当前网络</span>
+                  <span
+                    className={
+                      network === "mainnet"
+                        ? "font-mono text-[#10b981]"
+                        : "font-mono text-[#f59e0b]"
+                    }
+                  >
+                    Hyperliquid {network.toUpperCase()}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#8b98a8]">主钱包链上 USDC（现货+永续）</span>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-[#e6edf3]">
+                    {formatUsd(portfolio?.walletHl?.totalUsdc ?? 0)}
+                  </span>
+                </div>
+                {portfolio?.walletHl ? (
+                  <div className="text-right font-mono text-[10px] tabular-nums text-[#8b98a8]">
+                    现货 {formatUsd(portfolio.walletHl.spotUsdc)} · 永续{" "}
+                    {formatUsd(portfolio.walletHl.perpAccountValue)}
+                  </div>
+                ) : null}
+                <div className="flex items-center justify-between">
+                  <span className="text-[#8b98a8]">平台资金账户余额</span>
                   <span className="font-mono text-sm font-semibold tabular-nums text-[#10b981]">
-                    {formatUsd(fundingAccount?.availableUsdc ?? 0)}
+                    {formatUsd(
+                      portfolio?.fundingHl !== null && portfolio?.fundingHl !== undefined
+                        ? portfolio.fundingHl.totalUsdc
+                        : (fundingAccount?.availableUsdc ?? 0),
+                    )}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -133,6 +170,30 @@ export function WalletModal({
                     {session.mode === "live" ? "真实网关会话" : "本地演示会话"}
                   </span>
                 </div>
+                {primaryCopyAccount ? (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#8b98a8]">跟单子账户</span>
+                    <span className="font-mono text-[#e6edf3]">
+                      {shortenAddress(primaryCopyAccount.address)} ·{" "}
+                      {formatUsd(primaryCopyAccount.availableUsdc)}
+                    </span>
+                  </div>
+                ) : null}
+                {fundingAccount?.agentValidUntilMs ? (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#8b98a8]">Agent 授权到期</span>
+                    <span className="font-mono text-[11px] tabular-nums text-[#8b98a8]">
+                      {new Date(fundingAccount.agentValidUntilMs).toLocaleDateString("zh-CN")}
+                      {fundingAccount.agentStatus ? ` (${fundingAccount.agentStatus})` : ""}
+                    </span>
+                  </div>
+                ) : null}
+                {session.chainId ? (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#8b98a8]">钱包链 ID</span>
+                    <span className="font-mono text-[#8b98a8]">{session.chainId}</span>
+                  </div>
+                ) : null}
               </div>
 
               <div className="rounded border border-[#1f2937] bg-[#0b0e14] p-3.5 space-y-2.5 text-xs">

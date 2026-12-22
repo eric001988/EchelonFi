@@ -261,6 +261,90 @@ func (s *Store) ListWhalesByStatusTier(ctx context.Context, status, tier string,
 	return out, nil
 }
 
+// ListWhalesByStatusesTier 按多状态白名单（空切片表示不限）与可选 tier 分页列出鲸鱼（自动感知 txCtx）。
+func (s *Store) ListWhalesByStatusesTier(ctx context.Context, statuses []string, tier string, limit, offset int32) ([]RadarWhale, error) {
+	if statuses == nil {
+		statuses = []string{}
+	}
+	rows, err := s.Queries(ctx).ListWhalesByStatusesTier(ctx, sqlcdb.ListWhalesByStatusesTierParams{
+		Column1: statuses,
+		Column2: tier,
+		Limit:   limit,
+		Offset:  offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list whales by statuses tier: %w", err)
+	}
+	out := make([]RadarWhale, len(rows))
+	for i := range rows {
+		out[i] = toRadarWhale(rows[i])
+	}
+	return out, nil
+}
+
+// ListFilterRulesets 按可选 status 分页列出筛鲸规则集历史（自动感知 txCtx）。
+func (s *Store) ListFilterRulesets(ctx context.Context, status string, limit, offset int32) ([]RadarFilterRuleset, error) {
+	rows, err := s.Queries(ctx).ListFilterRulesets(ctx, sqlcdb.ListFilterRulesetsParams{
+		Column1: status,
+		Limit:   limit,
+		Offset:  offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list filter rulesets: %w", err)
+	}
+	out := make([]RadarFilterRuleset, len(rows))
+	for i := range rows {
+		out[i] = toRadarFilterRuleset(rows[i])
+	}
+	return out, nil
+}
+
+// UpdateTraderCandidateEvaluationParams 回写候选交易者雷达评估结果参数。
+type UpdateTraderCandidateEvaluationParams struct {
+	Network                      string
+	Address                      string
+	BackfillStatus               string
+	FillsEarliestMs              *int64
+	FillsLatestMs                *int64
+	FillsCount90d                int32
+	AntiCheatStatus              string
+	AntiCheatReasons             []byte
+	CopyabilityScore             *float64
+	NetCopyExpectancy15sRawBps   *float64
+	NetCopyExpectancy15sAllInBps *float64
+	NetCopyExpectancy30sRawBps   *float64
+	NetCopyExpectancy30sAllInBps *float64
+	StyleTag                     string
+	RulesetHash                  string
+	MetricsSnapshot              []byte
+}
+
+// UpdateTraderCandidateEvaluation 回写候选交易者评估结论、评分、反作弊状态与 last_evaluated_at（自动感知 txCtx）。
+func (s *Store) UpdateTraderCandidateEvaluation(ctx context.Context, arg UpdateTraderCandidateEvaluationParams) (RadarTraderCandidate, error) {
+	row, err := s.Queries(ctx).UpdateTraderCandidateEvaluation(ctx, sqlcdb.UpdateTraderCandidateEvaluationParams{
+		Network:                      arg.Network,
+		Lower:                        arg.Address,
+		Column3:                      arg.BackfillStatus,
+		Column4:                      arg.FillsCount90d,
+		AntiCheatStatus:              arg.AntiCheatStatus,
+		AntiCheatReasons:             normalizeJSON(arg.AntiCheatReasons, "[]"),
+		MetricsSnapshot:              normalizeJSON(arg.MetricsSnapshot, "{}"),
+		FillsEarliestMs:              int8FromPtr(arg.FillsEarliestMs),
+		FillsLatestMs:                int8FromPtr(arg.FillsLatestMs),
+		CopyabilityScore:             float8FromPtr(arg.CopyabilityScore),
+		NetCopyExpectancy15sRawBps:   float8FromPtr(arg.NetCopyExpectancy15sRawBps),
+		NetCopyExpectancy15sAllInBps: float8FromPtr(arg.NetCopyExpectancy15sAllInBps),
+		NetCopyExpectancy30sRawBps:   float8FromPtr(arg.NetCopyExpectancy30sRawBps),
+		NetCopyExpectancy30sAllInBps: float8FromPtr(arg.NetCopyExpectancy30sAllInBps),
+		StyleTag:                     OptionalText(arg.StyleTag),
+		RulesetHash:                  OptionalText(arg.RulesetHash),
+	})
+	if err != nil {
+		return RadarTraderCandidate{}, fmt.Errorf("update trader candidate evaluation: %w", err)
+	}
+	return toRadarTraderCandidate(row), nil
+}
+
 // UpsertTraderCandidate 写入或更新流式发现候选交易者（自动感知 txCtx）。
 func (s *Store) UpsertTraderCandidate(ctx context.Context, arg UpsertTraderCandidateParams) (RadarTraderCandidate, error) {
 	row, err := s.Queries(ctx).UpsertTraderCandidate(ctx, sqlcdb.UpsertTraderCandidateParams{
@@ -284,83 +368,37 @@ func (s *Store) UpsertTraderCandidate(ctx context.Context, arg UpsertTraderCandi
 	return toRadarTraderCandidate(row), nil
 }
 
-// MarkTraderCandidateBackfilled 幂等 UPSERT 候选交易者回补状态至 'backfilled' 并更新覆盖时间窗与成交笔数。
+// MarkTraderCandidateBackfilled 幂等 UPSERT 候选交易者回补状态至 'backfilled' 并更新覆盖时间窗与成交笔数（自动感知 txCtx）。
 func (s *Store) MarkTraderCandidateBackfilled(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32) error {
-	const q = `
-INSERT INTO radar.trader_candidates (
-    network, address, discovery_source, first_seen_ms, last_seen_ms,
-    backfill_status, fills_earliest_ms, fills_latest_ms, fills_count_90d, updated_at
-)
-VALUES (
-    $1, LOWER($2), 'manual',
-    CASE WHEN $3::bigint > 0 THEN $3::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
-    CASE WHEN $4::bigint > 0 THEN $4::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
-    'backfilled',
-    NULLIF($3::bigint, 0),
-    NULLIF($4::bigint, 0),
-    GREATEST($5::integer, 0),
-    NOW()
-)
-ON CONFLICT (network, address) DO UPDATE
-SET backfill_status = CASE
-        WHEN radar.trader_candidates.backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 'backfilled'
-        ELSE radar.trader_candidates.backfill_status
-    END,
-    fills_earliest_ms = CASE
-        WHEN $3::bigint <= 0 THEN radar.trader_candidates.fills_earliest_ms
-        WHEN radar.trader_candidates.fills_earliest_ms IS NULL THEN $3::bigint
-        ELSE LEAST(radar.trader_candidates.fills_earliest_ms, $3::bigint)
-    END,
-    fills_latest_ms = CASE
-        WHEN $4::bigint <= 0 THEN radar.trader_candidates.fills_latest_ms
-        WHEN radar.trader_candidates.fills_latest_ms IS NULL THEN $4::bigint
-        ELSE GREATEST(radar.trader_candidates.fills_latest_ms, $4::bigint)
-    END,
-    fills_count_90d = GREATEST(radar.trader_candidates.fills_count_90d, $5::integer),
-    updated_at = NOW()`
-	if _, err := s.pool.Exec(ctx, q, network, address, earliestMs, latestMs, fillsCount); err != nil {
+	return s.MarkTraderCandidateBackfilledWithTruncated(ctx, network, address, earliestMs, latestMs, fillsCount, false)
+}
+
+// MarkTraderCandidateBackfilledWithTruncated 幂等 UPSERT 候选交易者回补状态并透传 fills_truncated 标记（自动感知 txCtx）。
+func (s *Store) MarkTraderCandidateBackfilledWithTruncated(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32, fillsTruncated bool) error {
+	if err := s.Queries(ctx).MarkTraderCandidateBackfilled(ctx, sqlcdb.MarkTraderCandidateBackfilledParams{
+		Network: network,
+		Lower:   address,
+		Column3: earliestMs,
+		Column4: latestMs,
+		Column5: fillsCount,
+		Column6: fillsTruncated,
+	}); err != nil {
 		return fmt.Errorf("mark trader candidate backfilled: %w", err)
 	}
 	return nil
 }
 
-// ListAllSyncTargetTraders 按优先级合并目标地址：未回补的新候选(0) > 现有锦鲤(1) > 已回补候选续更(2)。
+// ListAllSyncTargetTraders 按优先级合并目标地址：未回补的新候选(0) > 现有锦鲤(1) > 已回补候选续更(2)（自动感知 txCtx）。
 func (s *Store) ListAllSyncTargetTraders(ctx context.Context, network string, limit int32) ([]string, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	const q = `
-SELECT addr FROM (
-    SELECT address AS addr,
-           CASE WHEN backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 0 ELSE 2 END AS prio,
-           priority_score AS weight
-    FROM radar.trader_candidates
-    WHERE network = $1 AND backfill_status <> 'excluded_pre_filter'
-    UNION ALL
-    SELECT address AS addr, 1 AS prio, COALESCE(score, 0) AS weight
-    FROM radar.whales
-    WHERE status <> 'eliminated'
-) t
-GROUP BY addr
-ORDER BY min(prio) ASC, max(weight) DESC, addr ASC
-LIMIT $2`
-	rows, err := s.pool.Query(ctx, q, network, limit)
+	out, err := s.Queries(ctx).ListAllSyncTargetTraders(ctx, sqlcdb.ListAllSyncTargetTradersParams{
+		Network: network,
+		Limit:   limit,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list sync target traders: %w", err)
-	}
-	defer rows.Close()
-	out := make([]string, 0)
-	for rows.Next() {
-		var addr string
-		if scanErr := rows.Scan(&addr); scanErr != nil {
-			return nil, fmt.Errorf("scan sync target trader: %w", scanErr)
-		}
-		if addr != "" {
-			out = append(out, addr)
-		}
-	}
-	if iterErr := rows.Err(); iterErr != nil {
-		return nil, fmt.Errorf("iterate sync target traders: %w", iterErr)
 	}
 	return out, nil
 }
@@ -498,6 +536,23 @@ func (s *Store) CountPromptCache(ctx context.Context) (int64, error) {
 	return cnt, nil
 }
 
+// ListPromptCacheEntries 按可选 modelName 分页列出决策缓存记录（自动感知 txCtx）。
+func (s *Store) ListPromptCacheEntries(ctx context.Context, modelName string, limit, offset int32) ([]DecisionPromptCache, error) {
+	rows, err := s.Queries(ctx).ListPromptCacheEntries(ctx, sqlcdb.ListPromptCacheEntriesParams{
+		Column1: modelName,
+		Limit:   limit,
+		Offset:  offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list prompt cache entries: %w", err)
+	}
+	out := make([]DecisionPromptCache, len(rows))
+	for i := range rows {
+		out[i] = toDecisionPromptCache(rows[i])
+	}
+	return out, nil
+}
+
 // InsertPromptSkill 幂等写入决策 Prompt Skill（冲突返回 IsNotFound）（自动感知 txCtx）。
 func (s *Store) InsertPromptSkill(ctx context.Context, arg InsertPromptSkillParams) (DecisionPromptSkill, error) {
 	roundID, err := parseOptionalUUID("created_by_round_id", arg.CreatedByRoundID)
@@ -535,6 +590,23 @@ func (s *Store) ListActivePromptSkills(ctx context.Context) ([]DecisionPromptSki
 	rows, err := s.Queries(ctx).ListActivePromptSkills(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active prompt skills: %w", err)
+	}
+	out := make([]DecisionPromptSkill, len(rows))
+	for i := range rows {
+		out[i] = toDecisionPromptSkill(rows[i])
+	}
+	return out, nil
+}
+
+// ListAllPromptSkills 分页列出决策 Prompt Skill（activeOnly=true 时仅返回 active）（自动感知 txCtx）。
+func (s *Store) ListAllPromptSkills(ctx context.Context, activeOnly bool, limit, offset int32) ([]DecisionPromptSkill, error) {
+	rows, err := s.Queries(ctx).ListAllPromptSkills(ctx, sqlcdb.ListAllPromptSkillsParams{
+		Column1: activeOnly,
+		Limit:   limit,
+		Offset:  offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list all prompt skills: %w", err)
 	}
 	out := make([]DecisionPromptSkill, len(rows))
 	for i := range rows {

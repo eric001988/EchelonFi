@@ -6,7 +6,16 @@ import { CopyConsolePanel } from "./components/CopyConsolePanel.js";
 import { DecisionDetailDrawer } from "./components/DecisionDetailDrawer.js";
 import { IntelStreamPanel } from "./components/IntelStreamPanel.js";
 import { RadarPanel } from "./components/RadarPanel.js";
-import { filterEligibleTraders, formatProfitFactor, shortenAddress } from "./lib/format.js";
+import {
+  filterEligibleTraders,
+  formatProfitFactor,
+  isFullEthAddress,
+  mapIntelCategory,
+  mapIntelSeverity,
+  mapIntelTitle,
+  shortenAddress,
+} from "./lib/format.js";
+import { parseHlAccountState } from "./lib/hlInfo.js";
 import {
   DEMO_COPY_OPERATIONS,
   DEMO_INTEL_EVENTS,
@@ -41,7 +50,19 @@ describe("web 格式化与过滤规则", () => {
       expect(trader.trades7d).toBeGreaterThanOrEqual(20);
     }
     expect(eligible.some((t) => t.address.includes("0xdead"))).toBe(false);
-    expect(eligible.some((t) => t.trades7d < 20)).toBe(false);
+    expect(eligible.some((t) => t.trades7d !== null && t.trades7d < 20)).toBe(false);
+  });
+
+  it("正确校验完整 40 位 hex 地址并映射真实情报枚举与数字等级", () => {
+    expect(isFullEthAddress("0x7fda83e2b19a04c81f62e39a4099c4d180e24316")).toBe(true);
+    expect(isFullEthAddress("0x7fda...24316")).toBe(false);
+    expect(mapIntelCategory("regulatory_enforcement")).toBe("监管政策");
+    expect(mapIntelCategory("etf_or_institutional_flow")).toBe("链上资金");
+    expect(mapIntelCategory("exchange_or_protocol_hack")).toBe("交易所动态");
+    expect(mapIntelSeverity("3")).toBe("high");
+    expect(mapIntelSeverity("1")).toBe("medium");
+    expect(mapIntelSeverity("0")).toBe("low");
+    expect(mapIntelTitle("etf_or_institutional_flow", "BTC")).toContain("ETF");
   });
 });
 
@@ -54,12 +75,15 @@ describe("web 顶栏与极简三步引导", () => {
     expect(html).toContain("2. 充值");
     expect(html).toContain("3. 一键跟单");
     expect(html).toContain("后台静默自动处理");
+    expect(html).toContain("Testnet");
+    expect(html).toContain("Mainnet");
     expect(html).not.toMatch(/\/v\d+/i);
   });
 
-  it("登录后常驻展示缩略主地址与 USDC 资金账户余额", () => {
+  it("登录后常驻展示缩略主地址、全局资金收益栏与 USDC 资金账户余额", () => {
     const html = renderToStaticMarkup(
       <TerminalWorkspace
+        initialNetwork="mainnet"
         initialSession={{
           accessToken: "jwt-sample",
           walletAddress: "0x8a42c19d70e5b31a4c9f6e8d12b4a709c3e5f812",
@@ -79,6 +103,39 @@ describe("web 顶栏与极简三步引导", () => {
     expect(html).toContain("0x8a42...5f812");
     expect(html).toContain("USDC 资金账户");
     expect(html).toContain("$12,480.50");
+    expect(html).toContain('data-testid="account-balance-bar"');
+    expect(html).toContain("MAINNET");
+  });
+
+  it("正确解析 Hyperliquid 现货+永续余额与实时持仓快照", () => {
+    const state = parseHlAccountState(
+      "mainnet",
+      "0x8a42c19d70e5b31a4c9f6e8d12b4a709c3e5f812",
+      {
+        marginSummary: { accountValue: "5.25", totalMarginUsed: "1.5" },
+        withdrawable: "3.75",
+        assetPositions: [
+          {
+            position: {
+              coin: "BTC",
+              szi: "0.01",
+              entryPx: "95000",
+              positionValue: "960",
+              unrealizedPnl: "10.5",
+              liquidationPx: "82000",
+              leverage: { value: 5 },
+            },
+          },
+          { position: { coin: "ETH", szi: "0" } },
+        ],
+      },
+      { balances: [{ coin: "USDC", total: "3.10" }] },
+    );
+    expect(state.spotUsdc).toBeCloseTo(3.1);
+    expect(state.perpAccountValue).toBeCloseTo(5.25);
+    expect(state.totalUsdc).toBeCloseTo(8.35);
+    expect(state.positions).toHaveLength(1);
+    expect(state.positions[0]).toMatchObject({ coin: "BTC", side: "LONG", unrealizedPnl: 10.5 });
   });
 });
 
@@ -131,6 +188,9 @@ describe("web 一键智能跟单控制台", () => {
     );
     expect(html).toContain("跟随目标锦鲤");
     expect(html).toContain("按比例跟随");
+    expect(html).toContain('data-testid="copy-pnl-overview"');
+    expect(html).toContain("累计已实现盈亏");
+    expect(html).toContain("实时未实现盈亏");
     expect(html).not.toContain('data-testid="fixed-margin-field"');
     expect(html).not.toContain("单笔开仓保证金");
     expect(html).toContain("查看详情");
@@ -172,6 +232,8 @@ describe("web 多锦鲤组合历史回测看板", () => {
     expect(html).toContain("带快速决策模型");
     expect(html).toContain("Alpha 收益差");
     expect(html).toContain("弃用决策模型");
+    expect(html).toContain("无模型盲跟权益曲线".slice(0, 4));
+    expect(html).toContain("已禁用任何假数据回放");
     expect(html).toContain('aria-valuenow="0"');
 
     const tradesIdx = html.indexOf('data-testid="backtest-trades-section"');
@@ -198,6 +260,7 @@ describe("web 决策详情抽屉", () => {
     expect(html).toContain("标准 (50 bps / 0.5%)");
     expect(html).toContain(`${FIRST_DECISION.latencyMs} ms`);
     expect(html).toContain("未命中 (MISS)");
+    expect(html).toContain("gemini-decision-2");
   });
 });
 

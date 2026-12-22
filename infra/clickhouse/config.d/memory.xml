@@ -1,4 +1,16 @@
-<!-- ClickHouse 24.8 内存保护配置：配合 docker-compose mem_limit: 2g，留出系统与页缓存余量 -->
+<!-- ClickHouse 24.8 内存保护与系统日志收敛配置：配合 docker-compose mem_limit: 2g，留出系统与页缓存余量 -->
 <clickhouse>
     <max_server_memory_usage>1500000000</max_server_memory_usage>
+    <text_log remove="1" />
+    <trace_log remove="1" />
+    <processors_profile_log remove="1" />
+    <metric_log remove="1" />
+    <asynchronous_metric_log remove="1" />
+    <part_log remove="1" />
+    <query_log>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+    </query_log>
+    <error_log>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+    </error_log>
 </clickhouse>

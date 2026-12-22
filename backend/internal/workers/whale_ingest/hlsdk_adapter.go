@@ -107,6 +107,9 @@ func (c *hlWSConn) SubscribeUserFills(ctx context.Context, whaleAddress string) 
 	c.subAt[addr] = time.Now().UnixMilli()
 	c.mu.Unlock()
 	if err := c.client.Subscribe(ctx, hlsdk.UserFillsSubscription(addr)); err != nil {
+		c.mu.Lock()
+		delete(c.subAt, addr)
+		c.mu.Unlock()
 		return fmt.Errorf("hlsdk subscribe userFills %s: %w", addr, err)
 	}
 	return nil
@@ -114,12 +117,12 @@ func (c *hlWSConn) SubscribeUserFills(ctx context.Context, whaleAddress string) 
 
 func (c *hlWSConn) UnsubscribeUserFills(ctx context.Context, whaleAddress string) error {
 	addr := strings.ToLower(strings.TrimSpace(whaleAddress))
-	c.mu.Lock()
-	delete(c.subAt, addr)
-	c.mu.Unlock()
 	if err := c.client.Unsubscribe(ctx, hlsdk.UserFillsSubscription(addr)); err != nil {
 		return fmt.Errorf("hlsdk unsubscribe userFills %s: %w", addr, err)
 	}
+	c.mu.Lock()
+	delete(c.subAt, addr)
+	c.mu.Unlock()
 	return nil
 }
 

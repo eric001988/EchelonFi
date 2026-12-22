@@ -326,3 +326,39 @@ func TestWorker_DualContextDrain(t *testing.T) {
 		t.Fatalf("expected in-flight message marked sent during drain, got %v", store.sent)
 	}
 }
+
+func TestWorker_BatchBudgetReleasesRemainingMessages(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	var mu sync.Mutex
+	calls := 0
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		// calls=1 计算 deadline 返回 now；i=0 跳过检查发送 evt-1；i=1(calls=2) 推进 25s 触发释放。
+		if calls >= 2 {
+			return now.Add(25 * time.Second)
+		}
+		return now
+	}
+	store := &fakeStore{
+		pending: []OutboxMessage{
+			{EventID: "evt-1", StreamName: "EVT_DOMAIN", Subject: "evt.a", PayloadPB: []byte("1"), Attempts: 1},
+			{EventID: "evt-2", StreamName: "EVT_DOMAIN", Subject: "evt.b", PayloadPB: []byte("2"), Attempts: 1},
+		},
+	}
+	pub := &fakePublisher{}
+	w, err := New(DefaultConfig(), Deps{Store: store, Publisher: pub, Clock: clock}, testLogger())
+	if err != nil {
+		t.Fatalf("new worker: %v", err)
+	}
+	if _, err = w.ProcessOnce(context.Background()); err != nil {
+		t.Fatalf("ProcessOnce failed: %v", err)
+	}
+	if len(store.sent) != 1 || store.sent[0] != "evt-1" {
+		t.Fatalf("expected evt-1 sent, got %v", store.sent)
+	}
+	if len(store.retried) != 1 || store.retried[0].eventID != "evt-2" {
+		t.Fatalf("expected evt-2 released via MarkRetry, got %+v", store.retried)
+	}
+}

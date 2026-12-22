@@ -69,9 +69,9 @@ func main() {
 
 	// 共享 Durable 消费者组：双版本并行热切换时由 JetStream 自动均衡分配，旧进程 SIGTERM 后停拉排空。
 	consumer, err := mqClient.NewPullConsumer(initCtx, mq.ConsumerConfig{
-		Stream:        mq.StreamAuditLog,
-		Durable:       config.String("AUDIT_DURABLE", "audit-logger"),
-		FilterSubject: "audit.>",
+		Stream:        workerCfg.Stream,
+		Durable:       workerCfg.Durable,
+		FilterSubject: workerCfg.FilterSubject,
 	})
 	cancelInit()
 	if err != nil {

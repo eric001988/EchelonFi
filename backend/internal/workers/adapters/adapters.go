@@ -96,7 +96,7 @@ func (a *DecisionPGAdapter) InsertOutbox(ctx context.Context, rec decision_worke
 		ContentType:       rec.ContentType,
 		HeadersJSON:       rec.HeadersJSON,
 		PayloadPB:         rec.PayloadPB,
-	}); err != nil {
+	}); err != nil && !pg.IsNotFound(err) {
 		return fmt.Errorf("insert decision outbox: %w", err)
 	}
 	return nil
@@ -183,6 +183,7 @@ func (a *RadarPGAdapter) ListTraderCandidates(ctx context.Context, network strin
 			StreamDistinctCoins24h: int(rows[i].StreamDistinctCoins24h),
 			StreamNotionalUSD24h:   rows[i].StreamNotionalUsd24h,
 			StreamMaxSingleNtlUSD:  rows[i].StreamMaxSingleNtlUsd,
+			StreamTakerRatio:       rows[i].StreamTakerRatio,
 			PriorityScore:          rows[i].PriorityScore,
 			BackfillStatus:         rows[i].BackfillStatus,
 			FillsEarliestMs:        rows[i].FillsEarliestMs,
@@ -231,9 +232,72 @@ func (a *RadarPGAdapter) UpsertWhale(ctx context.Context, w radar_worker.WhaleRe
 }
 
 func (a *RadarPGAdapter) UpsertTraderCandidate(ctx context.Context, c radar_worker.TraderCandidate) error {
+	addr := strings.ToLower(c.Address)
+	// 若已存在评估字段，先通过 UpdateTraderCandidateEvaluation 完整回写；若目标行不存在再走发现态 UPSERT 后回写评估。
+	if c.AntiCheatStatus != "" || c.CopyabilityScore != 0 || c.RulesetHash != "" || len(c.MetricsSnapshot) > 0 {
+		reasonsBytes, mErr := json.Marshal(c.AntiCheatReasons)
+		if mErr != nil || c.AntiCheatReasons == nil {
+			reasonsBytes = []byte("[]")
+		}
+		copyScore := c.CopyabilityScore
+		raw15 := c.NetCopyExpectancy15sRawBps
+		all15 := c.NetCopyExpectancy15sAllBps
+		raw30 := c.NetCopyExpectancy30sRawBps
+		all30 := c.NetCopyExpectancy30sAllBps
+		antiCheat := c.AntiCheatStatus
+		if antiCheat == "" {
+			antiCheat = "pending"
+		}
+		evalParams := pg.UpdateTraderCandidateEvaluationParams{
+			Network:                      c.Network,
+			Address:                      addr,
+			BackfillStatus:               c.BackfillStatus,
+			FillsEarliestMs:              c.FillsEarliestMs,
+			FillsLatestMs:                c.FillsLatestMs,
+			FillsCount90d:                int32(c.FillsCount90d), //nolint:gosec // 合理计数
+			AntiCheatStatus:              antiCheat,
+			AntiCheatReasons:             reasonsBytes,
+			CopyabilityScore:             &copyScore,
+			NetCopyExpectancy15sRawBps:   &raw15,
+			NetCopyExpectancy15sAllInBps: &all15,
+			NetCopyExpectancy30sRawBps:   &raw30,
+			NetCopyExpectancy30sAllInBps: &all30,
+			StyleTag:                     c.StyleTag,
+			RulesetHash:                  c.RulesetHash,
+			MetricsSnapshot:              c.MetricsSnapshot,
+		}
+		_, err := a.Store.UpdateTraderCandidateEvaluation(ctx, evalParams)
+		if err == nil {
+			return nil
+		}
+		if !pg.IsNotFound(err) {
+			return fmt.Errorf("update trader candidate evaluation: %w", err)
+		}
+		if _, insErr := a.Store.UpsertTraderCandidate(ctx, pg.UpsertTraderCandidateParams{
+			Network:                c.Network,
+			Address:                addr,
+			DiscoverySource:        c.DiscoverySource,
+			FirstSeenMs:            c.FirstSeenMs,
+			LastSeenMs:             c.LastSeenMs,
+			StreamFillCount24h:     int32(c.StreamFillCount24h),     //nolint:gosec // 合理计数
+			StreamActiveMinutes24h: int32(c.StreamActiveMinutes24h), //nolint:gosec // 合理计数
+			StreamDistinctCoins24h: int32(c.StreamDistinctCoins24h), //nolint:gosec // 合理计数
+			StreamNotionalUsd24h:   c.StreamNotionalUSD24h,
+			StreamMaxSingleNtlUsd:  c.StreamMaxSingleNtlUSD,
+			StreamTakerRatio:       c.StreamTakerRatio,
+			PriorityScore:          c.PriorityScore,
+			BackfillStatus:         c.BackfillStatus,
+		}); insErr != nil {
+			return fmt.Errorf("upsert trader candidate: %w", insErr)
+		}
+		if _, updErr := a.Store.UpdateTraderCandidateEvaluation(ctx, evalParams); updErr != nil {
+			return fmt.Errorf("update trader candidate evaluation after upsert: %w", updErr)
+		}
+		return nil
+	}
 	if _, err := a.Store.UpsertTraderCandidate(ctx, pg.UpsertTraderCandidateParams{
 		Network:                c.Network,
-		Address:                strings.ToLower(c.Address),
+		Address:                addr,
 		DiscoverySource:        c.DiscoverySource,
 		FirstSeenMs:            c.FirstSeenMs,
 		LastSeenMs:             c.LastSeenMs,
@@ -310,10 +374,57 @@ func (a *RadarCHAdapter) QueryTraderFillsDedup(ctx context.Context, network, tra
 	return out, nil
 }
 
-func (a *RadarCHAdapter) QueryTraderFundingDedup(_ context.Context, _, _ string, _, _ int64) ([]radar_worker.FundingPayment, error) {
-	return nil, nil
+func (a *RadarCHAdapter) QueryTraderFundingDedup(ctx context.Context, network, trader string, fromMs, toMs int64) ([]radar_worker.FundingPayment, error) {
+	rows, err := a.Client.QueryTraderFundingDedup(ctx, network, trader, fromMs, toMs)
+	if err != nil {
+		return nil, fmt.Errorf("query trader funding dedup: %w", err)
+	}
+	out := make([]radar_worker.FundingPayment, len(rows))
+	for i := range rows {
+		usdcAmt, _ := rows[i].USDCAmount.Float64()
+		szi, _ := rows[i].Szi.Float64()
+		rate, _ := rows[i].FundingRate.Float64()
+		out[i] = radar_worker.FundingPayment{
+			Network:       rows[i].Network,
+			TraderAddress: rows[i].TraderAddress,
+			Coin:          rows[i].Coin,
+			FundingTimeMs: rows[i].FundingTimeMs,
+			USDCAmount:    usdcAmt,
+			Szi:           szi,
+			FundingRate:   rate,
+		}
+	}
+	return out, nil
 }
 
-func (a *RadarCHAdapter) QueryTraderSnapshotsDedup(_ context.Context, _, _ string, _, _ int64) ([]radar_worker.PositionSnapshot, error) {
-	return nil, nil
+func (a *RadarCHAdapter) QueryTraderSnapshotsDedup(ctx context.Context, network, trader string, fromMs, toMs int64) ([]radar_worker.PositionSnapshot, error) {
+	rows, err := a.Client.QueryTraderSnapshotsDedup(ctx, network, trader, fromMs, toMs)
+	if err != nil {
+		return nil, fmt.Errorf("query trader snapshots dedup: %w", err)
+	}
+	out := make([]radar_worker.PositionSnapshot, len(rows))
+	for i := range rows {
+		acctVal, _ := rows[i].AccountValue.Float64()
+		effVal, _ := rows[i].EffectiveAccountValue.Float64()
+		ntl, _ := rows[i].TotalNtlPos.Float64()
+		margin, _ := rows[i].TotalMarginUsed.Float64()
+		upnl, _ := rows[i].TotalUnrealizedPnl.Float64()
+		out[i] = radar_worker.PositionSnapshot{
+			Network:                rows[i].Network,
+			TraderAddress:          rows[i].TraderAddress,
+			SnapshotTimeMs:         rows[i].SnapshotTimeMs,
+			AccountValue:           acctVal,
+			EffectiveAccountValue:  effVal,
+			TotalNtlPos:            ntl,
+			TotalMarginUsed:        margin,
+			TotalUnrealizedPnL:     upnl,
+			UnrealizedPnLRatio:     rows[i].UnrealizedPnlRatio,
+			PerpUnrealizedPnLRatio: rows[i].PerpUnrealizedPnlRatio,
+			PerpNetDeltaRatio:      rows[i].PerpNetDeltaRatio,
+			SpotPerpHedgeRatio:     rows[i].SpotPerpHedgeRatio,
+			OpenPositionsCount:     rows[i].OpenPositionsCount,
+			MaxPositionLeverage:    rows[i].MaxPositionLeverage,
+		}
+	}
+	return out, nil
 }

@@ -374,7 +374,6 @@ func DefaultAuthorizeTopic(claims AuthClaims, topic string) error {
 	if strings.HasPrefix(trimmed, "public.") ||
 		strings.HasPrefix(trimmed, "task.") ||
 		strings.HasPrefix(trimmed, "backtest.") ||
-		strings.HasPrefix(trimmed, "evt.") ||
 		trimmed == "order.user" ||
 		trimmed == "copy.fill" {
 		return nil

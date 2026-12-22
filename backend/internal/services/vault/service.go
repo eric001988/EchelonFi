@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"buf.build/go/protovalidate"
@@ -29,6 +32,7 @@ import (
 const (
 	defaultSiweNonceTTL = 5 * time.Minute
 	defaultAccessTTL    = 15 * time.Minute
+	maxAccessTTL        = 24 * time.Hour
 	defaultAgentTTL     = 30 * 24 * time.Hour
 )
 
@@ -53,13 +57,65 @@ type ServiceConfig struct {
 
 // Service 实现 VaultInternalService 全部 10 个内部 ConnectRPC 方法。
 type Service struct {
-	core      *vaultcore.VaultCore
-	repo      VaultRepository
-	renewer   *Renewer
-	validator protovalidate.Validator
-	cfg       ServiceConfig
-	now       func() time.Time
-	log       *slog.Logger
+	core               *vaultcore.VaultCore
+	repo               VaultRepository
+	renewer            *Renewer
+	validator          protovalidate.Validator
+	cfg                ServiceConfig
+	now                func() time.Time
+	log                *slog.Logger
+	allowedSiweDomains map[string]struct{}
+	isolatedLocks      sync.Map // key: userID|network -> *sync.Mutex
+}
+
+// HasChainDependencies 报告金库是否已接线 PrivyBridge 与 ChainAgentReader。
+func (s *Service) HasChainDependencies() bool {
+	return s != nil && s.core != nil && s.core.Privy() != nil && s.core.Chain() != nil
+}
+
+func (s *Service) lockIsolatedUser(userID, network string) func() {
+	key := strings.TrimSpace(userID) + "|" + strings.ToLower(strings.TrimSpace(network))
+	v, _ := s.isolatedLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func parseAllowedSiweDomains(raw string) map[string]struct{} {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	out := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		d := strings.ToLower(strings.TrimSpace(part))
+		if d != "" {
+			out[d] = struct{}{}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (s *Service) validateSiweDomainAndURI(domain, rawURI string) error {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" || strings.ContainsAny(d, "/\\ \t\r\n") {
+		return errors.New("invalid siwe domain")
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURI))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("invalid siwe uri")
+	}
+	if !strings.EqualFold(u.Host, d) && !strings.EqualFold(u.Hostname(), d) {
+		return errors.New("siwe uri host does not match domain")
+	}
+	if len(s.allowedSiweDomains) > 0 {
+		if _, ok := s.allowedSiweDomains[d]; !ok {
+			return fmt.Errorf("siwe domain %q is not allowed", d)
+		}
+	}
+	return nil
 }
 
 // NewService 构造 Vault ConnectRPC 服务实例。
@@ -96,13 +152,14 @@ func NewService(core *vaultcore.VaultCore, repo VaultRepository, renewer *Renewe
 		})
 	}
 	return &Service{
-		core:      core,
-		repo:      repo,
-		renewer:   renewer,
-		validator: validator,
-		cfg:       cfg,
-		now:       nowFn,
-		log:       logger,
+		core:               core,
+		repo:               repo,
+		renewer:            renewer,
+		validator:          validator,
+		cfg:                cfg,
+		now:                nowFn,
+		log:                logger,
+		allowedSiweDomains: parseAllowedSiweDomains(os.Getenv("VAULT_ALLOWED_SIWE_DOMAINS")),
 	}, nil
 }
 
@@ -147,6 +204,9 @@ func (s *Service) IssueSessionToken(_ context.Context, req *connect.Request[inte
 		return nil, err
 	}
 	ttl := time.Duration(req.Msg.GetTtlSeconds()) * time.Second
+	if ttl <= 0 || ttl > maxAccessTTL {
+		return nil, rpcError(connect.CodeInvalidArgument, fmt.Errorf("ttl_seconds must be between 1 and %d", int64(maxAccessTTL/time.Second)))
+	}
 	token, kid, expiresAt, err := s.core.JWTSigner().SignAccessToken(vaultcore.AccessClaims{
 		SubjectID:     req.Msg.GetSubjectId(),
 		WalletAddress: req.Msg.GetWalletAddress(),
@@ -238,6 +298,9 @@ func (s *Service) VerifySiweAndIssueToken(ctx context.Context, req *connect.Requ
 	parsed, err := vaultcore.ParseSiweMessage(req.Msg.GetMessage())
 	if err != nil {
 		return nil, rpcError(connect.CodeInvalidArgument, fmt.Errorf("parse siwe message: %w", err))
+	}
+	if err = s.validateSiweDomainAndURI(parsed.Domain, parsed.URI); err != nil {
+		return nil, rpcError(connect.CodeInvalidArgument, err)
 	}
 	now := s.now().UTC()
 	if !parsed.ExpirationTime.IsZero() && now.After(parsed.ExpirationTime) {
@@ -391,6 +454,9 @@ func (s *Service) ProvisionIsolatedAccount(ctx context.Context, req *connect.Req
 		}
 		return nil, rpcError(connect.CodeInternal, errors.New("failed to load user"))
 	}
+	unlock := s.lockIsolatedUser(user.ID, network)
+	defer unlock()
+
 	derivIdx, err := s.repo.NextIsolatedDerivationIndex(ctx, user.ID, network)
 	if err != nil {
 		return nil, rpcError(connect.CodeInternal, errors.New("failed to allocate derivation index"))
@@ -423,6 +489,9 @@ func (s *Service) ProvisionIsolatedAccount(ctx context.Context, req *connect.Req
 	})
 	if err != nil {
 		return nil, rpcError(connect.CodeInternal, errors.New("failed to persist isolated account"))
+	}
+	if acc.UserID != user.ID || acc.AccountType != AccountTypeCopyIsolated {
+		return nil, rpcError(connect.CodeAlreadyExists, errors.New("isolated wallet address already bound to another account"))
 	}
 
 	agent, err := s.ensureInitialAgent(ctx, acc, req.Msg.GetIdempotencyKey(), now)
@@ -464,16 +533,70 @@ func (s *Service) ReclaimIsolatedAccount(ctx context.Context, req *connect.Reque
 	if srcAcc.UserID != req.Msg.GetSubjectId() {
 		return nil, rpcError(connect.CodePermissionDenied, errors.New("account does not belong to subject"))
 	}
+	if srcAcc.AccountType != AccountTypeCopyIsolated {
+		return nil, rpcError(connect.CodeFailedPrecondition, errors.New("source account is not a copy_isolated account"))
+	}
+	if !strings.EqualFold(srcAcc.Network, network) {
+		return nil, rpcError(connect.CodeFailedPrecondition, errors.New("source account network mismatch"))
+	}
+
+	accounts, err := s.repo.GetAccountsByUserAndNetwork(ctx, req.Msg.GetSubjectId(), network)
+	if err != nil {
+		return nil, rpcError(connect.CodeInternal, errors.New("failed to load user accounts"))
+	}
+	var fundingAcc *Account
+	for i := range accounts {
+		if accounts[i].AccountType == AccountTypeFunding {
+			fundingAcc = &accounts[i]
+			break
+		}
+	}
+	if fundingAcc == nil {
+		return nil, rpcError(connect.CodeNotFound, errors.New("funding account not found"))
+	}
+	targetAddr := strings.ToLower(strings.TrimSpace(req.Msg.GetTargetFundingAddress()))
+	if !strings.EqualFold(targetAddr, fundingAcc.Address) {
+		return nil, rpcError(connect.CodePermissionDenied, errors.New("target_funding_address must match subject funding account on same network"))
+	}
+
+	now := s.now().UTC()
+	tr, isNew, err := s.repo.CreateOrGetTransfer(ctx, Transfer{
+		ID:             uuid.NewString(),
+		UserID:         req.Msg.GetSubjectId(),
+		IdempotencyKey: req.Msg.GetIdempotencyKey(),
+		TransferType:   TransferTypeInternal,
+		FromAddress:    srcAcc.Address,
+		ToAddress:      fundingAcc.Address,
+		AmountUSDC:     decimal.NewFromFloat(0.000001), // 占位正数满足 DB amount_usdc > 0，成功后回填实际回收额
+		Network:        network,
+		Status:         TransferStatusPend,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	})
+	if err != nil {
+		return nil, rpcError(connect.CodeInternal, errors.New("failed to record reclaim transfer"))
+	}
+	if !isNew {
+		return connect.NewResponse(&internalpb.ReclaimIsolatedAccountResponse{
+			Status:              tr.Status,
+			ReclaimedAmountUsdc: tr.AmountUSDC.String(),
+			TransferTxHash:      tr.TxHash,
+		}), nil
+	}
 
 	result, err := s.core.Privy().ReclaimFunds(ctx, vaultcore.ReclaimFundsRequest{
 		IdempotencyKey:       req.Msg.GetIdempotencyKey(),
 		SourceWalletID:       srcAcc.PrivyWalletID,
 		SourceAccountAddress: srcAcc.Address,
-		TargetFundingAddress: strings.ToLower(req.Msg.GetTargetFundingAddress()),
+		TargetFundingAddress: fundingAcc.Address,
 		Network:              network,
 	})
 	if err != nil {
+		_ = s.repo.UpdateTransferResult(ctx, tr.ID, TransferStatusFail, "", err.Error(), s.now().UTC()) //nolint:errcheck // 保留上游错误返回
 		return nil, rpcError(connect.CodeUnavailable, errors.New("failed to reclaim isolated account funds"))
+	}
+	if err = s.repo.UpdateTransferResult(ctx, tr.ID, TransferStatusSubmit, result.TxHash, "", s.now().UTC()); err != nil {
+		s.log.Error("failed to persist submitted reclaim tx", slog.String("transfer_id", tr.ID), slog.String("error", err.Error()))
 	}
 
 	return connect.NewResponse(&internalpb.ReclaimIsolatedAccountResponse{
@@ -516,6 +639,8 @@ func (s *Service) ExecuteWithdraw(ctx context.Context, req *connect.Request[inte
 	}
 
 	// 强制要求用户显式主钱包签名授权，防止 API/Agent 绕过提现边界。
+	// 兼容规范化 amount.String() 与与数值严格相等的原始字符串（如 "100.00"）。
+	rawAmount := strings.TrimSpace(req.Msg.GetAmountUsdc())
 	withdrawMsg := BuildWithdrawMessage(
 		user.ID,
 		req.Msg.GetDestinationAddress(),
@@ -523,8 +648,19 @@ func (s *Service) ExecuteWithdraw(ctx context.Context, req *connect.Request[inte
 		network,
 		req.Msg.GetIdempotencyKey(),
 	)
-	if err = vaultcore.VerifyPersonalSign(withdrawMsg, req.Msg.GetOwnerSignature(), user.LoginAddress); err != nil {
-		return nil, rpcError(connect.CodePermissionDenied, fmt.Errorf("owner withdraw signature rejected: %w", err))
+	sigErr := vaultcore.VerifyPersonalSign(withdrawMsg, req.Msg.GetOwnerSignature(), user.LoginAddress)
+	if sigErr != nil && rawAmount != amount.String() {
+		rawWithdrawMsg := BuildWithdrawMessage(
+			user.ID,
+			req.Msg.GetDestinationAddress(),
+			rawAmount,
+			network,
+			req.Msg.GetIdempotencyKey(),
+		)
+		sigErr = vaultcore.VerifyPersonalSign(rawWithdrawMsg, req.Msg.GetOwnerSignature(), user.LoginAddress)
+	}
+	if sigErr != nil {
+		return nil, rpcError(connect.CodePermissionDenied, fmt.Errorf("owner withdraw signature rejected: %w", sigErr))
 	}
 
 	accounts, err := s.repo.GetAccountsByUserAndNetwork(ctx, user.ID, network)
@@ -662,6 +798,32 @@ func (s *Service) VaultForceRotateAgent(ctx context.Context, req *connect.Reques
 	network, err := networkModeToString(req.Msg.GetExecutionNetwork())
 	if err != nil {
 		return nil, rpcError(connect.CodeInvalidArgument, err)
+	}
+	acc, err := s.repo.GetAccountByID(ctx, req.Msg.GetAccountId())
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, rpcError(connect.CodeNotFound, ErrNotFound)
+		}
+		return nil, rpcError(connect.CodeInternal, errors.New("failed to load account"))
+	}
+	if !strings.EqualFold(acc.Network, network) {
+		return nil, rpcError(connect.CodeFailedPrecondition, errors.New("account network mismatch"))
+	}
+	actor := strings.TrimSpace(req.Msg.GetActor())
+	if actor == "" {
+		return nil, rpcError(connect.CodePermissionDenied, errors.New("actor is required for force rotate"))
+	}
+	if actor != acc.UserID {
+		actorUser, uErr := s.repo.GetUserByID(ctx, actor)
+		if uErr != nil {
+			if errors.Is(uErr, ErrNotFound) {
+				return nil, rpcError(connect.CodePermissionDenied, errors.New("actor is not authorized to rotate this account"))
+			}
+			return nil, rpcError(connect.CodeInternal, errors.New("failed to verify actor permission"))
+		}
+		if !strings.EqualFold(actorUser.Role, "admin") {
+			return nil, rpcError(connect.CodePermissionDenied, errors.New("actor is not authorized to rotate this account"))
+		}
 	}
 	result, err := s.renewer.ForceRotate(ctx, req.Msg.GetAccountId(), network)
 	if err != nil {

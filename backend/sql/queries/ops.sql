@@ -72,7 +72,7 @@ WHERE event_id IN (
             (status = 'pending' AND next_retry_at <= NOW())
          OR (status = 'sending' AND locked_at < NOW() - INTERVAL '30 seconds')
           )
-      AND contract_digest = ANY($2::char(16)[])
+      AND ($2::char(16)[] IS NULL OR cardinality($2::char(16)[]) = 0 OR contract_digest = ANY($2::char(16)[]))
     ORDER BY created_at ASC
     LIMIT $3
     FOR UPDATE SKIP LOCKED

@@ -1,5 +1,15 @@
-import { Button, Card, StatusBadge } from "@echelonfi/ui";
-import { Ban, Eye, Pause, Play, Plus, RotateCcw, Trash2, TrendingUp } from "lucide-react";
+import { Button, Card, EquityCompareChart, StatusBadge } from "@echelonfi/ui";
+import {
+  AlertCircle,
+  Ban,
+  Eye,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Trash2,
+  TrendingUp,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   formatDateTimeShort,
@@ -7,17 +17,22 @@ import {
   formatSignedPct,
   formatSignedUsd,
   formatUsd,
+  riskPreferenceLabel,
   shortenAddress,
   slippageBandLabel,
 } from "../lib/format.js";
-import { generateBacktestDataset } from "../lib/mockData.js";
 import type {
   BacktestComparisonSummary,
+  BacktestJobView,
   BacktestRunStatus,
   BacktestStagePreset,
+  BacktestStartParams,
   BacktestTradeRecord,
+  CopySizingMode,
   DecisionDetailRecord,
-  KlineCandle,
+  ExecutionNetwork,
+  RiskPreference,
+  SlippageLimitOption,
   TradeMarkerPoint,
   WhaleCandidate,
 } from "../types/terminal.js";
@@ -27,13 +42,15 @@ export interface BacktestPanelProps {
   readonly eligibleWhales: readonly WhaleCandidate[];
   readonly selectedAddresses: readonly string[];
   readonly maxTraders?: number;
+  readonly network?: ExecutionNetwork;
+  readonly isLoggedIn?: boolean;
+  readonly onRequireLogin?: () => void;
   readonly onUpdateTraders: (addresses: readonly string[]) => void;
-  readonly onStartRemoteJob?: (params: {
-    traders: readonly string[];
-    stage: BacktestStagePreset;
-    initialEquityUsd: number;
-    decisionEnabled: boolean;
-  }) => Promise<string | null>;
+  readonly onStartRemoteJob?: (params: BacktestStartParams) => Promise<string>;
+  readonly onPollRemoteJob?: (
+    jobId: string,
+    initialEquityUsd: number,
+  ) => Promise<{ job: BacktestJobView; trades: readonly BacktestTradeRecord[] }>;
   readonly onControlRemoteJob?: (
     jobId: string,
     action: "pause" | "resume" | "cancel",
@@ -107,8 +124,12 @@ export function BacktestPanel({
   eligibleWhales,
   selectedAddresses,
   maxTraders = 8,
+  network = "mainnet",
+  isLoggedIn = false,
+  onRequireLogin,
   onUpdateTraders,
   onStartRemoteJob,
+  onPollRemoteJob,
   onControlRemoteJob,
   onViewDecision,
 }: BacktestPanelProps) {
@@ -116,16 +137,24 @@ export function BacktestPanel({
   const [customStart, setCustomStart] = useState("2026-10-01");
   const [customEnd, setCustomEnd] = useState("2026-12-21");
   const [initialEquityInput, setInitialEquityInput] = useState("10000");
+  const [sizingMode, setSizingMode] = useState<CopySizingMode>("fixed_margin");
+  const [fixedMarginInput, setFixedMarginInput] = useState("500");
+  const [proportionalRatioInput, setProportionalRatioInput] = useState("1.0");
+  const [leverageInput, setLeverageInput] = useState("5");
+  const [stopLossInput, setStopLossInput] = useState("6");
+  const [riskPreference, setRiskPreference] = useState<RiskPreference>("balanced");
+  const [slippageBps, setSlippageBps] = useState<SlippageLimitOption>(50);
   const [decisionEnabled, setDecisionEnabled] = useState(true);
   const [discardDecisionModel, setDiscardDecisionModel] = useState(false);
   const [addCandidate, setAddCandidate] = useState("");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // 严格禁止进入页面自动开跑！初始状态固定为 idle。
   const [runStatus, setRunStatus] = useState<BacktestRunStatus>("idle");
   const [remoteJobId, setRemoteJobId] = useState<string | null>(null);
-  const [candles, setCandles] = useState<readonly KlineCandle[]>([]);
-  const [plannedTrades, setPlannedTrades] = useState<readonly BacktestTradeRecord[]>([]);
-  const [visibleTradeCount, setVisibleTradeCount] = useState(0);
+  const [remoteProgressPct, setRemoteProgressPct] = useState(0);
+  const [appliedRangeLabel, setAppliedRangeLabel] = useState<string>("");
+  const [trades, setTrades] = useState<readonly BacktestTradeRecord[]>([]);
   const timerRef = useRef<ReturnType<typeof globalThis.setInterval> | null>(null);
 
   const activeTraders = useMemo(() => {
@@ -136,25 +165,22 @@ export function BacktestPanel({
   }, [selectedAddresses, eligibleWhales, maxTraders]);
 
   const initialEquity = Math.max(100, Number(initialEquityInput) || 10000);
-  const visibleTrades = useMemo(
-    () => plannedTrades.slice(0, visibleTradeCount),
-    [plannedTrades, visibleTradeCount],
+  const summary = useMemo(() => computeSummary(trades, initialEquity), [trades, initialEquity]);
+
+  const baselinePoints = useMemo(
+    () => trades.map((t) => ({ time: t.timestampSec, value: t.equityBlindUsd })),
+    [trades],
   );
-  const summary = useMemo(
-    () => computeSummary(visibleTrades, initialEquity),
-    [visibleTrades, initialEquity],
+  const modelPoints = useMemo(
+    () => trades.map((t) => ({ time: t.timestampSec, value: t.equityModelUsd })),
+    [trades],
   );
 
-  const progressPct =
-    plannedTrades.length > 0
-      ? Math.round((visibleTradeCount / plannedTrades.length) * 100)
-      : runStatus === "completed"
-        ? 100
-        : 0;
+  const progressPct = runStatus === "completed" ? 100 : Math.round(remoteProgressPct);
 
   const markers = useMemo<readonly TradeMarkerPoint[]>(
     () =>
-      visibleTrades.map((t) => ({
+      trades.map((t) => ({
         time: t.timestampSec,
         side: t.side,
         label:
@@ -165,7 +191,7 @@ export function BacktestPanel({
               : "卖",
         skipped: t.action === "skip" && decisionEnabled && !discardDecisionModel,
       })),
-    [visibleTrades, decisionEnabled, discardDecisionModel],
+    [trades, decisionEnabled, discardDecisionModel],
   );
 
   const stopTimer = () => {
@@ -184,71 +210,126 @@ export function BacktestPanel({
     };
   }, []);
 
-  const beginReplayInterval = (totalCount: number) => {
+  const beginRemotePolling = (jobId: string, equity: number) => {
+    if (!onPollRemoteJob) {
+      return;
+    }
     stopTimer();
-    timerRef.current = globalThis.setInterval(() => {
-      setVisibleTradeCount((prev) => {
-        const next = prev + 1;
-        if (next >= totalCount) {
-          stopTimer();
-          setRunStatus("completed");
-          return totalCount;
+    const pollOnce = async () => {
+      try {
+        const res = await onPollRemoteJob(jobId, equity);
+        setRemoteProgressPct(res.job.progressPct);
+        setTrades(res.trades);
+        setRunStatus(res.job.status);
+        if (res.job.errorMessage) {
+          setErrorMessage(res.job.errorMessage);
         }
-        return next;
-      });
-    }, 650);
+        if (
+          res.job.status === "completed" ||
+          res.job.status === "cancelled" ||
+          res.job.status === "failed"
+        ) {
+          stopTimer();
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : "轮询回测进度失败");
+        stopTimer();
+      }
+    };
+    void pollOnce();
+    timerRef.current = globalThis.setInterval(() => {
+      void pollOnce();
+    }, 2000);
   };
 
   const handleStartBacktest = async () => {
-    if (activeTraders.length === 0) {
+    setErrorMessage(null);
+    if (!isLoggedIn || !onStartRemoteJob) {
+      setErrorMessage("历史回测需基于后端真实历史数据运行，请先连接钱包完成 SIWE 登录。");
       return;
     }
-    const dataset = generateBacktestDataset(activeTraders, stage, initialEquity);
-    setCandles(dataset.candles);
-    setPlannedTrades(dataset.trades);
-    setVisibleTradeCount(dataset.trades.length > 0 ? 1 : 0);
-    setRunStatus("running");
-
-    if (onStartRemoteJob) {
-      const id = await onStartRemoteJob({
-        traders: activeTraders,
-        stage,
-        initialEquityUsd: initialEquity,
-        decisionEnabled,
-      });
-      setRemoteJobId(id);
+    if (activeTraders.length === 0) {
+      setErrorMessage("请至少添加 1 位完整地址的锦鲤后发起回测。");
+      return;
     }
 
-    if (dataset.trades.length > 1) {
-      beginReplayInterval(dataset.trades.length);
-    } else {
-      setRunStatus("completed");
+    setTrades([]);
+    setRemoteProgressPct(0);
+    setRunStatus("running");
+    setAppliedRangeLabel(
+      stage === "custom"
+        ? `${customStart} ~ ${customEnd}`
+        : (STAGE_OPTIONS.find((opt) => opt.id === stage)?.label ?? stage),
+    );
+
+    try {
+      const jobId = await onStartRemoteJob({
+        traders: activeTraders,
+        network,
+        stage,
+        customStart: stage === "custom" ? customStart : undefined,
+        customEnd: stage === "custom" ? customEnd : undefined,
+        datasetSplit: "validation",
+        initialEquityUsd: initialEquity,
+        decisionEnabled,
+        sizingMode,
+        fixedMarginUsdc:
+          sizingMode === "fixed_margin"
+            ? Math.max(10, Number(fixedMarginInput) || Math.round(initialEquity * 0.05))
+            : undefined,
+        proportionalRatio:
+          sizingMode === "proportional"
+            ? Math.max(0.1, Number(proportionalRatioInput) || 1)
+            : undefined,
+        leverage: Math.min(50, Math.max(1, Number(leverageInput) || 5)),
+        riskPreference,
+        slippageBps,
+        stopLossPct: Math.min(99, Math.max(0.5, Number(stopLossInput) || 6)),
+      });
+      setRemoteJobId(jobId);
+      beginRemotePolling(jobId, initialEquity);
+    } catch (err) {
+      setRunStatus("failed");
+      setErrorMessage(err instanceof Error ? err.message : "启动远端回测任务失败");
     }
   };
 
   const handlePause = async () => {
+    setErrorMessage(null);
     stopTimer();
-    setRunStatus("paused");
-    if (remoteJobId && onControlRemoteJob) {
-      await onControlRemoteJob(remoteJobId, "pause");
+    try {
+      if (remoteJobId && onControlRemoteJob) {
+        await onControlRemoteJob(remoteJobId, "pause");
+      }
+      setRunStatus("paused");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "暂停回测失败");
     }
   };
 
   const handleResume = async () => {
-    setRunStatus("running");
-    if (remoteJobId && onControlRemoteJob) {
-      await onControlRemoteJob(remoteJobId, "resume");
-    }
-    if (visibleTradeCount < plannedTrades.length) {
-      beginReplayInterval(plannedTrades.length);
+    setErrorMessage(null);
+    try {
+      if (remoteJobId && onControlRemoteJob) {
+        await onControlRemoteJob(remoteJobId, "resume");
+        setRunStatus("running");
+        beginRemotePolling(remoteJobId, initialEquity);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "恢复回测失败");
     }
   };
 
   const handleCancel = async () => {
+    setErrorMessage(null);
     stopTimer();
-    setRunStatus("cancelled");
-    if (remoteJobId && onControlRemoteJob) {
-      await onControlRemoteJob(remoteJobId, "cancel");
+    try {
+      if (remoteJobId && onControlRemoteJob) {
+        await onControlRemoteJob(remoteJobId, "cancel");
+      }
+      setRunStatus("cancelled");
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "取消回测失败");
     }
   };
 
@@ -271,15 +352,13 @@ export function BacktestPanel({
   const availableToAdd = eligibleWhales.filter((w) => !activeTraders.includes(w.address));
 
   const statusBadgeTone =
-    runStatus === "running"
+    runStatus === "running" || runStatus === "completed"
       ? "online"
       : runStatus === "paused"
         ? "degraded"
-        : runStatus === "cancelled"
+        : runStatus === "cancelled" || runStatus === "failed"
           ? "offline"
-          : runStatus === "completed"
-            ? "online"
-            : "pending";
+          : "pending";
 
   const statusBadgeLabel =
     runStatus === "running"
@@ -288,9 +367,11 @@ export function BacktestPanel({
         ? "已暂停"
         : runStatus === "cancelled"
           ? "已取消"
-          : runStatus === "completed"
-            ? "已完成"
-            : "待手动启动";
+          : runStatus === "failed"
+            ? "执行失败"
+            : runStatus === "completed"
+              ? "已完成"
+              : "待手动启动";
 
   const effectiveUseModel = decisionEnabled && !discardDecisionModel;
 
@@ -314,7 +395,8 @@ export function BacktestPanel({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[#8b98a8]">
-                回测锦鲤组合（{activeTraders.length}/{maxTraders} 位）
+                回测锦鲤组合（{activeTraders.length}/{maxTraders} 位 · 网络 HL{" "}
+                {network.toUpperCase()}）
               </span>
               <div className="flex items-center gap-2">
                 <select
@@ -326,7 +408,8 @@ export function BacktestPanel({
                   <option value="">添加锦鲤...</option>
                   {availableToAdd.map((w) => (
                     <option key={w.address} value={w.address}>
-                      {shortenAddress(w.address)} ({w.tier} · {w.copyabilityScore.toFixed(1)})
+                      {shortenAddress(w.address)} ({w.tier} ·{" "}
+                      {w.copyabilityScore !== null ? w.copyabilityScore.toFixed(1) : "--"})
                     </option>
                   ))}
                 </select>
@@ -362,7 +445,7 @@ export function BacktestPanel({
             </div>
           </div>
 
-          {/* 参数与开关 */}
+          {/* 第一行参数：时间窗 / 模拟本金 / 仓位模式 / 金额或比例 */}
           <div className="grid gap-3 md:grid-cols-12 md:items-end">
             <div className="md:col-span-5 space-y-1.5">
               <span className="block text-[#8b98a8]">历史阶段</span>
@@ -373,7 +456,7 @@ export function BacktestPanel({
                     type="button"
                     onClick={() => setStage(opt.id)}
                     className={[
-                      "rounded border px-2.5 py-1.5 transition-colors cursor-pointer",
+                      "rounded border px-2 py-1.5 transition-colors cursor-pointer",
                       stage === opt.id
                         ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/12 text-[#2dd4bf]"
                         : "border-[#1f2937] bg-[#0b0e14] text-[#8b98a8] hover:text-[#e6edf3]",
@@ -397,7 +480,120 @@ export function BacktestPanel({
               />
             </label>
 
-            <div className="md:col-span-2 flex items-center justify-between rounded border border-[#1f2937] bg-[#0b0e14] px-3 py-1.5">
+            <div className="md:col-span-3 space-y-1.5">
+              <span className="block text-[#8b98a8]">仓位模式</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSizingMode("proportional")}
+                  className={[
+                    "rounded border py-1.5 text-center transition-colors cursor-pointer",
+                    sizingMode === "proportional"
+                      ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/12 text-[#2dd4bf]"
+                      : "border-[#1f2937] bg-[#0b0e14] text-[#8b98a8] hover:text-[#e6edf3]",
+                  ].join(" ")}
+                >
+                  按比例跟随
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSizingMode("fixed_margin")}
+                  className={[
+                    "rounded border py-1.5 text-center transition-colors cursor-pointer",
+                    sizingMode === "fixed_margin"
+                      ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/12 text-[#2dd4bf]"
+                      : "border-[#1f2937] bg-[#0b0e14] text-[#8b98a8] hover:text-[#e6edf3]",
+                  ].join(" ")}
+                >
+                  固定保证金
+                </button>
+              </div>
+            </div>
+
+            {sizingMode === "fixed_margin" ? (
+              <label className="md:col-span-2 space-y-1.5">
+                <span className="block text-[#8b98a8]">单笔保证金 (USDC)</span>
+                <input
+                  type="number"
+                  min="10"
+                  step="50"
+                  value={fixedMarginInput}
+                  onChange={(e) => setFixedMarginInput(e.target.value)}
+                  className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+                />
+              </label>
+            ) : (
+              <label className="md:col-span-2 space-y-1.5">
+                <span className="block text-[#8b98a8]">跟随比例系数</span>
+                <input
+                  type="number"
+                  min="0.1"
+                  max="5"
+                  step="0.1"
+                  value={proportionalRatioInput}
+                  onChange={(e) => setProportionalRatioInput(e.target.value)}
+                  className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+                />
+              </label>
+            )}
+          </div>
+
+          {/* 第二行参数：杠杆 / 止损 / 风险偏好 / 滑点档 / 模型开关 / 启动 */}
+          <div className="grid gap-3 md:grid-cols-12 md:items-end">
+            <label className="md:col-span-1 space-y-1.5">
+              <span className="block text-[#8b98a8]">杠杆 (x)</span>
+              <input
+                type="number"
+                min="1"
+                max="50"
+                value={leverageInput}
+                onChange={(e) => setLeverageInput(e.target.value)}
+                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+              />
+            </label>
+
+            <label className="md:col-span-1 space-y-1.5">
+              <span className="block text-[#8b98a8]">止损 (%)</span>
+              <input
+                type="number"
+                min="0.5"
+                max="50"
+                step="0.5"
+                value={stopLossInput}
+                onChange={(e) => setStopLossInput(e.target.value)}
+                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+              />
+            </label>
+
+            <label className="md:col-span-2 space-y-1.5">
+              <span className="block text-[#8b98a8]">风险偏好</span>
+              <select
+                value={riskPreference}
+                onChange={(e) => setRiskPreference(e.target.value as RiskPreference)}
+                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+              >
+                {(["conservative", "balanced", "aggressive"] as const).map((pref) => (
+                  <option key={pref} value={pref}>
+                    {riskPreferenceLabel(pref)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="md:col-span-2 space-y-1.5">
+              <span className="block text-[#8b98a8]">滑点档位</span>
+              <select
+                value={slippageBps}
+                onChange={(e) => setSlippageBps(Number(e.target.value) as SlippageLimitOption)}
+                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 font-mono text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+              >
+                <option value={50}>标准 50 bps</option>
+                <option value={100}>较宽 100 bps</option>
+                <option value={150}>扩展 150 bps</option>
+              </select>
+            </label>
+
+            <div className="md:col-span-3 flex items-center justify-between rounded border border-[#1f2937] bg-[#0b0e14] px-3 py-1.5">
               <span className="text-[#e6edf3]">快速决策模型</span>
               <button
                 type="button"
@@ -467,11 +663,12 @@ export function BacktestPanel({
                 <Button
                   variant="primary"
                   className="px-4 py-1.5 text-xs font-semibold"
-                  disabled={activeTraders.length === 0}
                   onClick={() => void handleStartBacktest()}
                   data-testid="start-backtest-btn"
                 >
-                  {runStatus === "completed" || runStatus === "cancelled" ? (
+                  {runStatus === "completed" ||
+                  runStatus === "cancelled" ||
+                  runStatus === "failed" ? (
                     <>
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                       开始组合回测
@@ -510,6 +707,34 @@ export function BacktestPanel({
             </div>
           ) : null}
 
+          {!isLoggedIn ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#38bdf8]/35 bg-[#38bdf8]/10 px-3 py-2 text-xs text-[#38bdf8]">
+              <span>
+                历史回测已禁用任何假数据回放。请先连接钱包完成 SIWE
+                登录后，基于后端真实历史成交数据执行回测。
+              </span>
+              {onRequireLogin ? (
+                <Button
+                  variant="secondary"
+                  className="px-2.5 py-1 text-[11px]"
+                  onClick={onRequireLogin}
+                >
+                  立即连接钱包
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {errorMessage ? (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded border border-[#f43f5e]/40 bg-[#f43f5e]/10 px-3 py-2 text-xs text-[#f43f5e]"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{errorMessage}</span>
+            </div>
+          ) : null}
+
           {/* 实时进度条 */}
           <div className="space-y-1">
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0b0e14]">
@@ -523,6 +748,13 @@ export function BacktestPanel({
                 aria-label="回测执行进度"
               />
             </div>
+            {remoteJobId || appliedRangeLabel ? (
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] text-[#8b98a8]">
+                {appliedRangeLabel ? <span>区间：{appliedRangeLabel}</span> : null}
+                <span>实际交易笔数：{trades.length}</span>
+                {remoteJobId ? <span>任务 ID：{remoteJobId}</span> : null}
+              </div>
+            ) : null}
           </div>
         </div>
       </Card>
@@ -662,14 +894,21 @@ export function BacktestPanel({
         </Card>
       </div>
 
+      {/* 双线权益曲线对比（复用 @echelonfi/ui EquityCompareChart） */}
+      <EquityCompareChart
+        baseline={baselinePoints}
+        modelAssisted={effectiveUseModel ? modelPoints : baselinePoints}
+        height={240}
+      />
+
       {/* 布局顺序严格遵照要求：交易记录表置于上方 */}
       <section data-testid="backtest-trades-section">
         <Card
-          title="回测交易记录表（实时追加）"
+          title="回测交易记录表（真实后端回放）"
           className="!bg-[#11161f] !border-[#1f2937]"
           action={
             <span className="font-mono text-[11px] tabular-nums text-[#8b98a8]">
-              已回放 {visibleTrades.length} / {plannedTrades.length} 笔
+              已加载 {trades.length} 笔
             </span>
           }
         >
@@ -689,14 +928,14 @@ export function BacktestPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1f2937]/70">
-                {visibleTrades.length === 0 ? (
+                {trades.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="py-10 text-center text-[#8b98a8]">
                       尚未启动回测。请确认锦鲤组合与历史阶段后，点击「开始组合回测」。
                     </td>
                   </tr>
                 ) : (
-                  visibleTrades.map((trade) => (
+                  trades.map((trade) => (
                     <tr key={trade.tradeId} className="hover:bg-[#171e2b]">
                       <td className="py-2 px-2 font-mono tabular-nums text-[#8b98a8]">
                         {trade.seq}
@@ -796,7 +1035,11 @@ export function BacktestPanel({
             </div>
           }
         >
-          <KlineChart candles={candles} markers={markers} height={340} />
+          <KlineChart candles={[]} markers={markers} height={340} />
+          <p className="mt-2 text-[11px] text-[#8b98a8]">
+            说明：当前后端暂未提供历史 K 线序列接口，回测页展示真实双线权益曲线、交易记录与决策
+            Prompt 详情，绝不生成模拟 K 线或假成交。
+          </p>
         </Card>
       </section>
     </div>

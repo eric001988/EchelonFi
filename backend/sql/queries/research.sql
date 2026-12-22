@@ -16,6 +16,18 @@ RETURNING *;
 -- name: GetExperimentRound :one
 SELECT * FROM research.experiment_rounds WHERE id = $1;
 
+-- name: ListExperimentRounds :many
+SELECT * FROM research.experiment_rounds
+WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR experiment_type = $2)
+ORDER BY created_at DESC
+LIMIT $3 OFFSET $4;
+
+-- name: ListExperimentRoundWindows :many
+SELECT experiment_type, dataset_split, window_start_ms, window_end_ms, holdout_consumed
+FROM research.experiment_rounds
+ORDER BY created_at ASC;
+
 -- name: ClaimExperimentRounds :many
 UPDATE research.experiment_rounds
 SET status = 'running',

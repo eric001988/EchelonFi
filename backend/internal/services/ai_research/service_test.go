@@ -93,6 +93,22 @@ func (m *memRepo) GetExperimentRound(_ context.Context, id string) (pg.ResearchE
 	return row, nil
 }
 
+func (m *memRepo) ListExperimentRoundWindows(_ context.Context) ([]pg.ExperimentRoundWindow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]pg.ExperimentRoundWindow, 0, len(m.rounds))
+	for _, r := range m.rounds {
+		out = append(out, pg.ExperimentRoundWindow{
+			ExperimentType:  r.ExperimentType,
+			DatasetSplit:    r.DatasetSplit,
+			WindowStartMs:   r.WindowStartMs,
+			WindowEndMs:     r.WindowEndMs,
+			HoldoutConsumed: r.HoldoutConsumed,
+		})
+	}
+	return out, nil
+}
+
 func (m *memRepo) ClaimExperimentRounds(_ context.Context, ownerInstanceID string, leaseSecs, limit int32) ([]pg.ResearchExperimentRound, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

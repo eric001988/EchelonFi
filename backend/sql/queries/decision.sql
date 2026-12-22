@@ -22,6 +22,12 @@ ON CONFLICT (prompt_hash, model_name, questions_hash) DO NOTHING;
 -- name: CountPromptCache :one
 SELECT COUNT(*)::bigint FROM decision.prompt_cache;
 
+-- name: ListPromptCacheEntries :many
+SELECT * FROM decision.prompt_cache
+WHERE ($1::text = '' OR model_name = $1)
+ORDER BY last_hit_at DESC, cached_at DESC
+LIMIT $2 OFFSET $3;
+
 -- name: InsertPromptSkill :one
 INSERT INTO decision.prompt_skills (
     skill_id, skill_digest, name, category, status, priority,
@@ -40,6 +46,12 @@ RETURNING *;
 SELECT * FROM decision.prompt_skills
 WHERE status = 'active'
 ORDER BY priority ASC, skill_id ASC;
+
+-- name: ListAllPromptSkills :many
+SELECT * FROM decision.prompt_skills
+WHERE ($1::boolean = FALSE OR status = 'active')
+ORDER BY priority ASC, skill_id ASC, created_at DESC
+LIMIT $2 OFFSET $3;
 
 -- name: ArchiveActivePromptSkill :exec
 UPDATE decision.prompt_skills

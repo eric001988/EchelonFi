@@ -2,6 +2,10 @@ import type { OpenSlippageBand } from "@echelonfi/proto-client";
 
 export type TerminalTab = "radar" | "copy" | "backtest" | "intel";
 
+export type ExecutionNetwork = "mainnet" | "testnet";
+
+export type DataSourceMode = "live" | "demo" | "offline";
+
 export type TraderStyle = "aggressive" | "balanced" | "conservative";
 
 export type CopySizingMode = "proportional" | "fixed_margin";
@@ -12,14 +16,17 @@ export type SlippageLimitOption = 50 | 100 | 150;
 
 export type BacktestStagePreset = "7d" | "1m" | "3m" | "6m" | "custom";
 
-export type BacktestRunStatus = "idle" | "running" | "paused" | "completed" | "cancelled";
+export type BacktestRunStatus =
+  "idle" | "running" | "paused" | "completed" | "cancelled" | "failed";
 
 export type StreamConnectionState = "disconnected" | "connecting" | "connected" | "degraded";
 
 export interface WalletSession {
   readonly accessToken: string;
+  readonly refreshToken?: string;
   readonly walletAddress: string;
   readonly subjectId?: string;
+  readonly chainId?: number;
   readonly expiresAtMs: number;
   readonly mode: "live" | "demo";
 }
@@ -28,24 +35,70 @@ export interface FundingAccountState {
   readonly accountId: string;
   readonly role: "funding" | "primary_copy" | "copy_isolated";
   readonly address: string;
+  readonly executionNetwork?: string;
   readonly availableUsdc: number;
   readonly marginUsedUsdc: number;
+  readonly agentAddress?: string;
   readonly agentValidUntilMs?: number;
+  readonly agentStatus?: string;
   readonly provisioned: boolean;
+}
+
+export interface HlPositionSnapshot {
+  readonly coin: string;
+  readonly side: "LONG" | "SHORT";
+  readonly size: number;
+  readonly entryPx: number;
+  readonly positionValue: number;
+  readonly unrealizedPnl: number;
+  readonly liquidationPx: number | null;
+  readonly leverage: number | null;
+}
+
+export interface HlAccountState {
+  readonly address: string;
+  readonly network: ExecutionNetwork;
+  readonly spotUsdc: number;
+  readonly perpAccountValue: number;
+  readonly totalUsdc: number;
+  readonly withdrawable: number;
+  readonly totalMarginUsed: number;
+  readonly unrealizedPnl: number;
+  readonly positions: readonly HlPositionSnapshot[];
+  readonly updatedAtMs: number;
+  readonly error?: string;
+}
+
+export interface HlPortfolioState {
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly walletHl: HlAccountState | null;
+  readonly fundingHl: HlAccountState | null;
+  readonly copyHl: HlAccountState | null;
+  readonly updatedAtMs: number;
+}
+
+export interface SystemBannerState {
+  readonly statusLevel: string;
+  readonly message: string;
+  readonly defaultSignalNetwork: string;
+  readonly defaultExecutionNetwork: string;
+  readonly updatedAtMs: number;
 }
 
 export interface WhaleCandidate {
   readonly address: string;
+  readonly isMaskedAddress?: boolean;
   readonly tier: "S" | "A" | "B";
   readonly style: TraderStyle;
-  readonly trades7d: number;
-  readonly tradesPerDay: number;
-  readonly winRate: number;
-  readonly sampleTrades: number;
+  readonly trades7d: number | null;
+  readonly tradesPerDay: number | null;
+  readonly winRate: number | null;
+  readonly sampleTrades: number | null;
   readonly profitFactor: number | string | null;
-  readonly returnRatio: number;
-  readonly maxDrawdownRatio: number;
-  readonly copyabilityScore: number;
+  readonly returnRatio: number | null;
+  readonly maxDrawdownRatio: number | null;
+  readonly copyabilityScore: number | null;
   readonly activeCoins: readonly string[];
   readonly status: "active" | "eliminated" | "paused";
   readonly antiCheatPassed: boolean;
@@ -61,12 +114,15 @@ export interface DecisionDetailRecord {
   readonly slippageBand: OpenSlippageBand;
   readonly maxOpenSlippageBps: number;
   readonly cacheHit: boolean;
-  readonly latencyMs: number;
+  readonly latencyMs: number | null;
   readonly degradedToRuleLayer: boolean;
   readonly modelName: string;
   readonly promptText: string;
   readonly responseJson: string;
+  readonly attributionJson?: string;
   readonly decidedAtMs: number;
+  readonly loading?: boolean;
+  readonly error?: string;
 }
 
 export interface CopyOperationRecord {
@@ -80,15 +136,20 @@ export interface CopyOperationRecord {
   readonly size: number;
   readonly notionalUsd: number;
   readonly realizedPnlUsd: number;
+  readonly feeUsdc?: number;
   readonly slippageBps: number;
   readonly status: "filled" | "skipped" | "rejected" | "pending";
   readonly executedAtMs: number;
-  readonly decision: DecisionDetailRecord;
+  readonly decisionId?: string;
+  readonly decision?: DecisionDetailRecord;
 }
 
 export interface ActiveCopySubscription {
   readonly subscriptionId: string;
   readonly targetTraderAddress: string;
+  readonly signalNetwork?: string;
+  readonly executionNetwork?: string;
+  readonly allocationUsd?: number;
   readonly sizingMode: CopySizingMode;
   readonly fixedMarginUsdc?: number;
   readonly proportionalRatio?: number;
@@ -134,6 +195,37 @@ export interface BacktestTradeRecord {
   readonly decision: DecisionDetailRecord;
 }
 
+export interface BacktestJobView {
+  readonly jobId: string;
+  readonly name: string;
+  readonly status: BacktestRunStatus;
+  readonly progressPct: number;
+  readonly processedEvents: number;
+  readonly totalEventsEst: number;
+  readonly summaryMetricsJson: string;
+  readonly errorMessage: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface BacktestStartParams {
+  readonly traders: readonly string[];
+  readonly network?: ExecutionNetwork;
+  readonly stage: BacktestStagePreset;
+  readonly customStart?: string;
+  readonly customEnd?: string;
+  readonly datasetSplit?: "train" | "validation" | "sealed_holdout";
+  readonly initialEquityUsd: number;
+  readonly decisionEnabled: boolean;
+  readonly sizingMode?: CopySizingMode;
+  readonly fixedMarginUsdc?: number;
+  readonly proportionalRatio?: number;
+  readonly leverage?: number;
+  readonly riskPreference?: RiskPreference;
+  readonly slippageBps?: SlippageLimitOption;
+  readonly stopLossPct?: number;
+}
+
 export interface KlineCandle {
   readonly time: number;
   readonly open: number;
@@ -157,9 +249,13 @@ export interface MacroIndexItem {
   readonly publishedAtMs: number;
 }
 
+export type IntelCategoryLabel = "宏观利率" | "链上资金" | "监管政策" | "交易所动态" | "行业研报";
+
 export interface IntelEventRecord {
   readonly eventId: string;
-  readonly category: "宏观利率" | "链上资金" | "监管政策" | "交易所动态" | "行业研报";
+  readonly category: IntelCategoryLabel;
+  readonly eventCategoryRaw?: string;
+  readonly impactScope?: string;
   readonly severity: "high" | "medium" | "low";
   readonly title: string;
   readonly summary: string;

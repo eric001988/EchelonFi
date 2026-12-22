@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -15,9 +16,12 @@ import (
 	internalpb "echelonfi/gen/echelon/internalpb"
 	"echelonfi/gen/echelon/stream"
 	"echelonfi/internal/model/ch"
+	"echelonfi/internal/model/envelope"
 	"echelonfi/internal/model/mq"
 	"echelonfi/internal/model/pg"
 	"echelonfi/internal/model/valkey"
+	"echelonfi/internal/platform/buildinfo"
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
 
@@ -37,9 +41,13 @@ func (h *accountAppHandler) GetMyProfile(ctx context.Context, _ *connect.Request
 	if h.gw.deps.PG == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
-	accounts, err := h.gw.deps.PG.ListAccountsByUser(ctx, claims.SubjectID, "testnet")
-	if err != nil {
-		return nil, MapError(ctx, err)
+	var accounts []pg.VaultAccount
+	for _, net := range []string{"testnet", "mainnet"} {
+		list, err := h.gw.deps.PG.ListAccountsByUser(ctx, claims.SubjectID, net)
+		if err != nil {
+			return nil, MapError(ctx, err)
+		}
+		accounts = append(accounts, list...)
 	}
 	items := make([]*app.TradingAccountSummary, 0, len(accounts))
 	fundingAddr := ""
@@ -116,10 +124,20 @@ func (h *accountAppHandler) ListMyTransfers(ctx context.Context, req *connect.Re
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
+	netFilter := networkModeString(req.Msg.GetExecutionNetworkFilter())
+	kindFilter := req.Msg.GetKindFilter()
 	items := make([]*app.TransferRecord, 0, len(rows))
 	for _, r := range rows {
+		if netFilter != "" && r.Network != netFilter {
+			continue
+		}
+		kind := parseTransferKind(r.TransferType)
+		if kindFilter != app.TransferKind_TRANSFER_KIND_UNSPECIFIED && kind != kindFilter {
+			continue
+		}
 		items = append(items, &app.TransferRecord{
 			TransferId:         r.ID,
+			Kind:               kind,
 			ExecutionNetwork:   parseNetworkMode(r.Network),
 			SourceAddress:      r.FromAddress,
 			DestinationAddress: r.ToAddress,
@@ -142,6 +160,20 @@ func (h *accountAppHandler) RequestInternalTransfer(ctx context.Context, req *co
 	claims, ok := ClaimsFromContext(ctx)
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
+	}
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	srcAcc, err := h.gw.deps.PG.GetAccountByID(ctx, req.Msg.GetSourceAccountId())
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	dstAcc, err := h.gw.deps.PG.GetAccountByID(ctx, req.Msg.GetDestinationAccountId())
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	if (srcAcc.UserID != claims.SubjectID || dstAcc.UserID != claims.SubjectID) && !claims.IsAdmin() {
+		return nil, MapError(ctx, ErrForbidden)
 	}
 	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
 		Scope:          "internal_transfer",
@@ -204,6 +236,15 @@ func (h *accountAppHandler) GetAgentHealth(ctx context.Context, req *connect.Req
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
 	}
+	if h.gw.deps.PG != nil {
+		acc, err := h.gw.deps.PG.GetAccountByID(ctx, req.Msg.GetAccountId())
+		if err != nil {
+			return nil, MapError(ctx, err)
+		}
+		if acc.UserID != claims.SubjectID && !claims.IsAdmin() {
+			return nil, MapError(ctx, ErrForbidden)
+		}
+	}
 	if h.gw.deps.Clients.Vault == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
@@ -233,6 +274,16 @@ func (h *accountAppHandler) RequestAgentRenewal(ctx context.Context, req *connec
 	claims, ok := ClaimsFromContext(ctx)
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
+	}
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	acc, err := h.gw.deps.PG.GetAccountByID(ctx, req.Msg.GetAccountId())
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	if acc.UserID != claims.SubjectID && !claims.IsAdmin() {
+		return nil, MapError(ctx, ErrForbidden)
 	}
 	if h.gw.deps.Clients.Vault == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
@@ -264,30 +315,78 @@ func (h *radarAppHandler) ListWatchedTraders(ctx context.Context, req *connect.R
 	if h.gw.deps.PG == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
-	limit, _ := parsePagination(req.Msg.GetPagination(), 20)
+	limit, offset := parsePagination(req.Msg.GetPagination(), 50)
 	net := networkModeString(req.Msg.GetSignalNetwork())
 	if net == "" {
 		net = "mainnet"
 	}
-	rows, err := h.gw.deps.PG.ListTraderCandidatesByQueue(ctx, net, "completed", limit)
+	out := make([]*app.RadarCandidateItem, 0, int(limit))
+	seen := make(map[string]bool, int(limit))
+
+	// 优先合并 radar.whales 非淘汰锦鲤（完整 40 位地址与评估指标）。
+	whales, err := h.gw.deps.PG.ListWhalesByStatusesTier(ctx, []string{"whitelisted", "candidate", "demoted"}, "", limit, offset)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
-	out := make([]*app.RadarCandidateItem, 0, len(rows))
-	for _, r := range rows {
+	for _, w := range whales {
+		addr := strings.ToLower(strings.TrimSpace(w.Address))
+		if addr == "" || seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		snap := parseWhaleMetricsSnapshot(w.MetricsSnapshot)
 		out = append(out, &app.RadarCandidateItem{
-			TraderAddress:    r.Address,
-			SignalNetwork:    parseNetworkMode(r.Network),
-			CopyabilityScore: formatFloatPtr(r.CopyabilityScore, 2),
-			StyleTags:        nonEmptySlice(r.StyleTag),
-			AntiCheatPassed:  r.AntiCheatStatus == "passed",
-			RulesetHash:      r.RulesetHash,
-			UpdatedAtMs:      r.UpdatedAt.UTC().UnixMilli(),
+			TraderAddress:    w.Address,
+			SignalNetwork:    parseNetworkMode(net),
+			Tier:             w.Tier,
+			CopyabilityScore: formatFloatPtr(w.CopyabilityScore, 2),
+			ReturnRatio:      snap.ReturnRatio,
+			MaxDrawdownRatio: formatFloatPtr(w.MaxDrawdown, 4),
+			WinRate:          formatFloatPtr(w.WinRate, 4),
+			ProfitFactor:     snap.ProfitFactor,
+			StyleTags:        nonEmptySlice(w.StyleTag),
+			AntiCheatPassed:  w.AntiCheatStatus == "passed",
+			RulesetHash:      w.RulesetHash,
+			UpdatedAtMs:      w.UpdatedAt.UTC().UnixMilli(),
 		})
+	}
+
+	// 再补合并 backfilled 候选池，避免未入榜但已回补的候选丢失。
+	if len(out) < int(limit) {
+		rows, qErr := h.gw.deps.PG.ListTraderCandidatesByQueue(ctx, net, "backfilled", limit)
+		if qErr != nil {
+			return nil, MapError(ctx, qErr)
+		}
+		for _, r := range rows {
+			addr := strings.ToLower(strings.TrimSpace(r.Address))
+			if addr == "" || seen[addr] {
+				continue
+			}
+			seen[addr] = true
+			snap := parseWhaleMetricsSnapshot(r.MetricsSnapshot)
+			out = append(out, &app.RadarCandidateItem{
+				TraderAddress:    r.Address,
+				SignalNetwork:    parseNetworkMode(r.Network),
+				CopyabilityScore: formatFloatPtr(r.CopyabilityScore, 2),
+				ReturnRatio:      snap.ReturnRatio,
+				ProfitFactor:     snap.ProfitFactor,
+				StyleTags:        nonEmptySlice(r.StyleTag),
+				AntiCheatPassed:  r.AntiCheatStatus == "passed",
+				RulesetHash:      r.RulesetHash,
+				UpdatedAtMs:      r.UpdatedAt.UTC().UnixMilli(),
+			})
+			if len(out) >= int(limit) {
+				break
+			}
+		}
 	}
 	return connect.NewResponse(&app.ListWatchedTradersResponse{
 		Candidates: out,
-		Pagination: &common.PaginationMeta{HasMore: len(out) == int(limit)},
+		Pagination: &common.PaginationMeta{
+			NextCursor: nextCursor(offset, limit, len(whales)),
+			HasMore:    len(whales) == int(limit),
+			TotalCount: uint64(len(out)),
+		},
 	}), nil
 }
 
@@ -347,10 +446,20 @@ func (h *copyAppHandler) CreateSubscription(ctx context.Context, req *connect.Re
 		return nil, NewConnectError(connect.CodeFailedPrecondition, "account_missing", "trading account not initialized", false, RequestIDFromContext(ctx))
 	}
 	chosen := accounts[0]
+	foundPreferred := false
 	for _, acc := range accounts {
 		if acc.AccountType == "primary_copy" {
 			chosen = acc
+			foundPreferred = true
 			break
+		}
+	}
+	if !foundPreferred {
+		for _, acc := range accounts {
+			if acc.AccountType == "funding" {
+				chosen = acc
+				break
+			}
 		}
 	}
 	fixedMargin := parseDecimalOrZero(req.Msg.GetFixedMarginUsdc())
@@ -459,35 +568,108 @@ func (h *copyAppHandler) StopSubscription(ctx context.Context, req *connect.Requ
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
 	}
-	if h.gw.deps.PG == nil {
-		return nil, MapError(ctx, ErrDependencyUnavailable)
-	}
-	if _, err := h.gw.deps.PG.GetSubscriptionByID(ctx, req.Msg.GetSubscriptionId()); err != nil {
-		return nil, MapError(ctx, err)
-	}
-	// 停跟单必须走独立快轨 EXEC_FAST / fast.copy.urgent，严禁混入 CMD_WORK。
-	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
-		Scope:          "copy_stop",
-		UserID:         claims.SubjectID,
-		IdempotencyKey: req.Msg.GetIdempotencyKey(),
-		StreamName:     mq.StreamExecFast,
-		Subject:        "fast.copy.urgent",
-		TraceID:        RequestIDFromContext(ctx),
-		Summary: map[string]any{
-			"subscription_id":      req.Msg.GetSubscriptionId(),
-			"close_open_positions": req.Msg.GetCloseOpenPositions(),
-		},
-		PayloadMsg: req.Msg,
-	})
+	sub, err := h.ownedSubscription(ctx, claims.SubjectID, req.Msg.GetSubscriptionId())
 	if err != nil {
-		return nil, MapError(ctx, err)
+		return nil, err
 	}
-	if _, statusErr := h.gw.deps.PG.UpdateSubscriptionStatus(ctx, req.Msg.GetSubscriptionId(), claims.SubjectID, "stopping"); statusErr != nil {
-		return nil, MapError(ctx, statusErr)
+	// 停跟单必须在单一 PG 事务内更新为 DB 合法状态（paused/stopped）并投递 EXEC_FAST 合法 JSON 载荷。
+	targetStatus := "paused"
+	protoStatus := app.SubscriptionStatus_SUBSCRIPTION_STATUS_PAUSED
+	if req.Msg.GetCloseOpenPositions() {
+		targetStatus = "stopped"
+		protoStatus = app.SubscriptionStatus_SUBSCRIPTION_STATUS_STOPPED
+	}
+	taskID := uuid.NewString()
+	nowMs := time.Now().UTC().UnixMilli()
+	reqID := RequestIDFromContext(ctx)
+	wireJSON, marshalErr := json.Marshal(map[string]any{
+		"signal_id":       taskID,
+		"signal_network":  sub.SignalNetwork,
+		"whale_address":   sub.WhaleAddress,
+		"coin":            "ALL",
+		"signal_kind":     "manual_close",
+		"side":            "sell",
+		"whale_px":        "1",
+		"whale_sz":        "1",
+		"signal_time_ms":  nowMs,
+		"contract_digest": DefaultContractDigest,
+		"subscription_id": sub.ID,
+		"close_positions": req.Msg.GetCloseOpenPositions(),
+	})
+	if marshalErr != nil {
+		return nil, MapError(ctx, marshalErr)
+	}
+	summaryJSON, marshalErr := json.Marshal(map[string]any{
+		"subscription_id":      sub.ID,
+		"close_open_positions": req.Msg.GetCloseOpenPositions(),
+	})
+	if marshalErr != nil {
+		return nil, MapError(ctx, marshalErr)
+	}
+	info := buildinfo.Snapshot("gateway")
+	envBytes, envErr := envelope.Marshal(&internalpb.MessageEnvelope{
+		MessageId:         taskID,
+		ContentType:       "application/json",
+		SchemaFingerprint: DefaultContractDigest,
+		ProducedAtMs:      nowMs,
+		ProducerBuildSha:  info.GitSHA,
+		Payload:           wireJSON,
+	})
+	if envErr != nil {
+		return nil, MapError(ctx, envErr)
+	}
+	var receipt *common.AsyncTaskReceipt
+	txErr := h.gw.deps.PG.RunInTx(ctx, func(txCtx context.Context) error {
+		if _, statusErr := h.gw.deps.PG.UpdateSubscriptionStatus(txCtx, sub.ID, claims.SubjectID, targetStatus); statusErr != nil {
+			return fmt.Errorf("update subscription status: %w", statusErr)
+		}
+		task, insErr := h.gw.deps.PG.InsertAsyncTask(txCtx, pg.InsertAsyncTaskParams{
+			TaskID:             taskID,
+			Scope:              "copy_stop",
+			UserID:             claims.SubjectID,
+			IdempotencyKey:     strings.TrimSpace(req.Msg.GetIdempotencyKey()),
+			PayloadSha256:      sha256Hex(summaryJSON),
+			RequestSummaryJSON: summaryJSON,
+			ConfigDigest:       sub.ConfigDigest,
+			ContractDigest:     DefaultContractDigest,
+			TraceID:            reqID,
+		})
+		if insErr != nil {
+			if !pg.IsNotFound(insErr) && !pg.IsUniqueViolation(insErr) {
+				return fmt.Errorf("insert copy_stop task: %w", insErr)
+			}
+			existing, getErr := h.gw.deps.PG.GetUserAsyncTaskByIdempotency(txCtx, "copy_stop", claims.SubjectID, strings.TrimSpace(req.Msg.GetIdempotencyKey()))
+			if getErr != nil {
+				return fmt.Errorf("fetch dedup copy_stop task: %w", getErr)
+			}
+			receipt = taskToReceipt(existing, reqID)
+			return nil
+		}
+		headersJSON, _ := json.Marshal(map[string]string{
+			"trace_id": reqID,
+			"scope":    "copy_stop",
+		})
+		if _, outErr := h.gw.deps.PG.InsertMsgOutbox(txCtx, pg.InsertMsgOutboxParams{
+			EventID:           task.TaskID,
+			StreamName:        mq.StreamExecFast,
+			Subject:           "fast.copy.urgent",
+			ContractDigest:    DefaultContractDigest,
+			SchemaFingerprint: DefaultContractDigest,
+			ContentType:       contentTypeProtobuf,
+			HeadersJSON:       headersJSON,
+			PayloadPB:         envBytes,
+		}); outErr != nil && !pg.IsNotFound(outErr) {
+			return fmt.Errorf("insert copy_stop outbox: %w", outErr)
+		}
+		receipt = taskToReceipt(task, reqID)
+		return nil
+	})
+	if txErr != nil {
+		return nil, MapError(ctx, txErr)
 	}
 	return connect.NewResponse(&app.StopSubscriptionResponse{
-		Receipt: res.Receipt,
-		Status:  app.SubscriptionStatus_SUBSCRIPTION_STATUS_STOPPING,
+		Receipt: receipt,
+		Status:  protoStatus,
 	}), nil
 }
 
@@ -760,40 +942,112 @@ func (h *decisionAppHandler) GetDecisionDetail(ctx context.Context, req *connect
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
 	}
+	decisionID := strings.TrimSpace(req.Msg.GetDecisionId())
+	// 支持回测单笔详情复合键 "bt:<job_id>:<signal_id>"、"backtest:<job_id>:<signal_id>" 或 "<job_id>:<signal_id>"
+	if idx := strings.IndexByte(decisionID, ':'); idx > 0 {
+		trimmed := strings.TrimPrefix(decisionID, "backtest:")
+		trimmed = strings.TrimPrefix(trimmed, "bt:")
+		parts := strings.SplitN(trimmed, ":", 2)
+		if len(parts) == 2 && h.gw.deps.PG != nil {
+			job, jErr := h.gw.deps.PG.GetBacktestJob(ctx, parts[0])
+			if jErr == nil {
+				if job.UserID != claims.SubjectID && !claims.IsAdmin() {
+					return nil, MapError(ctx, ErrForbidden)
+				}
+				ev, eErr := h.gw.deps.PG.GetBacktestTradeEventBySignalID(ctx, parts[0], parts[1])
+				if eErr == nil {
+					var tr struct {
+						SignalID      string `json:"signal_id"`
+						TimestampMs   int64  `json:"timestamp_ms"`
+						Coin          string `json:"coin"`
+						ModelName     string `json:"model_name"`
+						LatencyMs     int64  `json:"latency_ms"`
+						ModelAction   string `json:"model_action"`
+						ModelSlippage string `json:"model_slippage_band"`
+						ModelDegraded bool   `json:"model_degraded"`
+						QuestionsHash string `json:"questions_hash"`
+						CacheHit      bool   `json:"cache_hit"`
+						RawResponse   string `json:"raw_response"`
+						PromptText    string `json:"prompt_text"`
+					}
+					_ = json.Unmarshal(ev.PayloadJSON, &tr)
+					answers, _ := json.Marshal(map[string]any{
+						"raw_response": tr.RawResponse,
+						"model_name":   tr.ModelName,
+						"latency_ms":   tr.LatencyMs,
+						"cache_hit":    tr.CacheHit,
+					})
+					attr, _ := json.Marshal(map[string]any{
+						"prompt_text":  tr.PromptText,
+						"raw_response": tr.RawResponse,
+						"model_name":   tr.ModelName,
+						"latency_ms":   tr.LatencyMs,
+						"event":        json.RawMessage(ev.PayloadJSON),
+					})
+					return connect.NewResponse(&app.GetDecisionDetailResponse{
+						Summary: &app.DecisionRecordItem{
+							DecisionId:          decisionID,
+							SignalId:            tr.SignalID,
+							Coin:                tr.Coin,
+							Action:              tr.ModelAction,
+							SlippageBand:        parseSlippageBand(tr.ModelSlippage),
+							DegradedToRuleLayer: tr.ModelDegraded,
+							QuestionsHash:       tr.QuestionsHash,
+							CacheHit:            tr.CacheHit,
+							DecidedAtMs:         tr.TimestampMs,
+						},
+						AnswersJson:     string(answers),
+						AttributionJson: string(attr),
+					}), nil
+				}
+			}
+		}
+	}
 	if h.gw.deps.CH == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
-	nowMs := time.Now().UTC().UnixMilli()
-	rows, err := h.gw.deps.CH.ReadDecisionLogsBySubject(ctx, ch.DecisionLogsQuery{
-		Mode:   "live",
-		UserID: claims.SubjectID,
-		FromMs: nowMs - 90*24*time.Hour.Milliseconds(),
-		ToMs:   nowMs,
-		Limit:  50,
-	})
+	r, found, err := h.gw.deps.CH.ReadModelDecisionByID(ctx, decisionID)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
-	for _, r := range rows {
-		if r.DecisionID == req.Msg.GetDecisionId() {
-			return connect.NewResponse(&app.GetDecisionDetailResponse{
-				Summary: &app.DecisionRecordItem{
-					DecisionId:          r.DecisionID,
-					SignalId:            r.SignalID,
-					SubscriptionId:      r.SubscriptionID,
-					Coin:                r.Coin,
-					Action:              r.FinalAction,
-					MaxOpenSlippageBps:  uint16PtrToUint32(r.MaxOpenSlippageBps),
-					DegradedToRuleLayer: r.ModelStatus != "ok",
-					QuestionsHash:       r.QuestionsHash,
-					DecidedAtMs:         r.AsOfMs,
-				},
-				AnswersJson:     r.ResponseJSON,
-				AttributionJson: r.FeaturesJSON,
-			}), nil
-		}
+	if !found {
+		return nil, NewConnectError(connect.CodeNotFound, "resource_not_found", "decision not found", false, RequestIDFromContext(ctx))
 	}
-	return nil, NewConnectError(connect.CodeNotFound, "resource_not_found", "decision not found", false, RequestIDFromContext(ctx))
+	if r.UserID != claims.SubjectID && !claims.IsAdmin() {
+		return nil, MapError(ctx, ErrForbidden)
+	}
+	answers, _ := json.Marshal(map[string]any{
+		"raw_response": r.ResponseJSON,
+		"model_name":   r.ModelName,
+		"latency_ms":   r.LatencyMs,
+	})
+	featuresRaw := json.RawMessage("{}")
+	if strings.TrimSpace(r.FeaturesJSON) != "" && json.Valid([]byte(r.FeaturesJSON)) {
+		featuresRaw = json.RawMessage(r.FeaturesJSON)
+	}
+	attr, _ := json.Marshal(map[string]any{
+		"prompt_text":  r.AssembledPromptInput,
+		"raw_response": r.ResponseJSON,
+		"model_name":   r.ModelName,
+		"latency_ms":   r.LatencyMs,
+		"features":     featuresRaw,
+	})
+	return connect.NewResponse(&app.GetDecisionDetailResponse{
+		Summary: &app.DecisionRecordItem{
+			DecisionId:          r.DecisionID,
+			SignalId:            r.SignalID,
+			SubscriptionId:      r.SubscriptionID,
+			Coin:                r.Coin,
+			Action:              r.FinalAction,
+			MaxOpenSlippageBps:  uint16PtrToUint32(r.MaxOpenSlippageBps),
+			DegradedToRuleLayer: r.ModelStatus != "ok",
+			QuestionsHash:       r.QuestionsHash,
+			ConfigDigest:        r.AssemblerHash,
+			DecidedAtMs:         r.AsOfMs,
+		},
+		AnswersJson:     string(answers),
+		AttributionJson: string(attr),
+	}), nil
 }
 
 func (h *decisionAppHandler) GetMyDailyQuota(ctx context.Context, _ *connect.Request[app.GetMyDailyQuotaRequest]) (*connect.Response[app.GetMyDailyQuotaResponse], error) {
@@ -843,7 +1097,30 @@ func (h *backtestAppHandler) CreateBacktestJob(ctx context.Context, req *connect
 			return nil, MapError(ctx, err)
 		}
 		if !acquired {
-			return nil, MapError(ctx, ErrBacktestLockBusy)
+			// 检查是否存在因任务已完成/失败而残留的 stale 锁，确认无活跃任务后自动释放并重抢。
+			hasActive := false
+			if h.gw.deps.PG != nil {
+				jobs, listErr := h.gw.deps.PG.ListBacktestJobsByUser(ctx, claims.SubjectID, 20, 0)
+				if listErr == nil {
+					for _, j := range jobs {
+						st := strings.ToLower(strings.TrimSpace(j.Status))
+						if st == "created" || st == "accepted" || st == "pending" || st == "running" {
+							hasActive = true
+							break
+						}
+					}
+					if !hasActive {
+						_ = h.gw.deps.Valkey.Delete(ctx, lockKey)
+						acquired, err = h.gw.deps.Valkey.TryLock(ctx, lockKey, lockOwner, backtestLockTTL)
+						if err != nil {
+							return nil, MapError(ctx, err)
+						}
+					}
+				}
+			}
+			if !acquired {
+				return nil, MapError(ctx, ErrBacktestLockBusy)
+			}
 		}
 		locked = true
 	}
@@ -865,10 +1142,7 @@ func (h *backtestAppHandler) CreateBacktestJob(ctx context.Context, req *connect
 	}
 
 	if h.gw.deps.Clients.Backtest != nil {
-		cfgJSON := req.Msg.GetConfigSnapshotJson()
-		if strings.TrimSpace(cfgJSON) == "" {
-			cfgJSON = "{}"
-		}
+		cfgJSON := mergeBacktestConfigSnapshot(req.Msg)
 		resp, err := h.gw.deps.Clients.Backtest.SubmitBacktestJobInternal(ctx, connect.NewRequest(&internalpb.SubmitBacktestJobInternalRequest{
 			SubjectId:          claims.SubjectID,
 			IdempotencyKey:     req.Msg.GetIdempotencyKey(),
@@ -882,13 +1156,28 @@ func (h *backtestAppHandler) CreateBacktestJob(ctx context.Context, req *connect
 			return nil, fmt.Errorf("backtest SubmitBacktestJobInternal: %w", err)
 		}
 		releaseOnError = false
+		jobStatus := app.BacktestJobStatus_BACKTEST_JOB_STATUS_CREATED
+		if resp.Msg.GetReceipt() != nil {
+			switch resp.Msg.GetReceipt().GetStatus() {
+			case common.AsyncTaskStatus_ASYNC_TASK_STATUS_RUNNING:
+				jobStatus = app.BacktestJobStatus_BACKTEST_JOB_STATUS_RUNNING
+			case common.AsyncTaskStatus_ASYNC_TASK_STATUS_PAUSED:
+				jobStatus = app.BacktestJobStatus_BACKTEST_JOB_STATUS_PAUSED
+			case common.AsyncTaskStatus_ASYNC_TASK_STATUS_SUCCEEDED:
+				jobStatus = app.BacktestJobStatus_BACKTEST_JOB_STATUS_COMPLETED
+			case common.AsyncTaskStatus_ASYNC_TASK_STATUS_FAILED:
+				jobStatus = app.BacktestJobStatus_BACKTEST_JOB_STATUS_FAILED
+			case common.AsyncTaskStatus_ASYNC_TASK_STATUS_CANCELLED:
+				jobStatus = app.BacktestJobStatus_BACKTEST_JOB_STATUS_CANCELLED
+			}
+		}
 		return connect.NewResponse(&app.CreateBacktestJobResponse{
 			Job: &app.BacktestJob{
 				JobId:        resp.Msg.GetJobId(),
 				Name:         req.Msg.GetName(),
 				Network:      req.Msg.GetNetwork(),
 				DatasetSplit: req.Msg.GetDatasetSplit(),
-				Status:       app.BacktestJobStatus_BACKTEST_JOB_STATUS_CREATED,
+				Status:       jobStatus,
 				StateEpoch:   resp.Msg.GetStateEpoch(),
 			},
 			Receipt: resp.Msg.GetReceipt(),
@@ -932,6 +1221,24 @@ func (h *backtestAppHandler) GetBacktestJob(ctx context.Context, req *connect.Re
 	}
 	if job.UserID != claims.SubjectID && !claims.IsAdmin() {
 		return nil, MapError(ctx, ErrForbidden)
+	}
+	if h.gw.deps.Valkey != nil {
+		st := strings.ToLower(strings.TrimSpace(job.Status))
+		if st == "completed" || st == "succeeded" || st == "failed" || st == "cancelled" || st == "canceled" {
+			hasActive := false
+			if jobs, listErr := h.gw.deps.PG.ListBacktestJobsByUser(ctx, job.UserID, 20, 0); listErr == nil {
+				for _, j := range jobs {
+					jst := strings.ToLower(strings.TrimSpace(j.Status))
+					if jst == "created" || jst == "accepted" || jst == "pending" || jst == "running" {
+						hasActive = true
+						break
+					}
+				}
+				if !hasActive {
+					_ = h.gw.deps.Valkey.Delete(ctx, "backtest:lock:"+job.UserID)
+				}
+			}
+		}
 	}
 	return connect.NewResponse(&app.GetBacktestJobResponse{Job: toProtoBacktestJob(job)}), nil
 }
@@ -1018,6 +1325,9 @@ func (h *backtestAppHandler) CancelBacktestJob(ctx context.Context, req *connect
 	if err != nil {
 		return nil, fmt.Errorf("backtest CancelBacktestJobInternal: %w", err)
 	}
+	if h.gw.deps.Valkey != nil {
+		_ = h.gw.deps.Valkey.Delete(ctx, "backtest:lock:"+claims.SubjectID)
+	}
 	return connect.NewResponse(&app.CancelBacktestJobResponse{
 		Status:     parseBacktestStatus(resp.Msg.GetStatus()),
 		StateEpoch: resp.Msg.GetStateEpoch(),
@@ -1040,22 +1350,60 @@ func (h *backtestAppHandler) ListBacktestOperations(ctx context.Context, req *co
 		return nil, MapError(ctx, ErrForbidden)
 	}
 	limit, _ := parsePagination(req.Msg.GetPagination(), 50)
-	events, err := h.gw.deps.PG.ListBacktestJobEventsAfter(ctx, job.ID, 0, limit)
+	var afterSeq int64
+	if cur := strings.TrimSpace(req.Msg.GetPagination().GetCursor()); cur != "" {
+		if parsed, pErr := strconv.ParseInt(cur, 10, 64); pErr == nil && parsed > 0 {
+			afterSeq = parsed
+		}
+	}
+	events, err := h.gw.deps.PG.ListBacktestJobEventsAfter(ctx, job.ID, afterSeq, limit)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
 	items := make([]*app.BacktestOperationItem, 0, len(events))
+	var lastSeq int64
 	for _, ev := range events {
-		items = append(items, &app.BacktestOperationItem{
+		lastSeq = ev.Seq
+		item := &app.BacktestOperationItem{
 			Seq:         ev.Seq,
 			EventType:   ev.EventType,
 			PayloadJson: string(ev.PayloadJSON),
 			CreatedAtMs: ev.CreatedAt.UTC().UnixMilli(),
-		})
+		}
+		var tr struct {
+			Coin          string          `json:"coin"`
+			Dir           string          `json:"dir"`
+			ModelAction   string          `json:"model_action"`
+			ModelExecPx   decimal.Decimal `json:"model_exec_px"`
+			ModelPosSz    decimal.Decimal `json:"model_position_size"`
+			ModelTradePnl decimal.Decimal `json:"model_trade_pnl_usdc"`
+		}
+		if json.Unmarshal(ev.PayloadJSON, &tr) == nil {
+			item.Coin = tr.Coin
+			if tr.ModelAction != "" {
+				item.Action = tr.ModelAction
+			} else {
+				item.Action = tr.Dir
+			}
+			if !tr.ModelExecPx.IsZero() {
+				item.Px = tr.ModelExecPx.String()
+			}
+			if !tr.ModelPosSz.IsZero() {
+				item.Sz = tr.ModelPosSz.String()
+			}
+			if !tr.ModelTradePnl.IsZero() {
+				item.RealizedPnlUsdc = tr.ModelTradePnl.String()
+			}
+		}
+		items = append(items, item)
+	}
+	nextCur := ""
+	if len(items) == int(limit) && lastSeq > 0 {
+		nextCur = strconv.FormatInt(lastSeq, 10)
 	}
 	return connect.NewResponse(&app.ListBacktestOperationsResponse{
 		Operations: items,
-		Pagination: &common.PaginationMeta{HasMore: len(items) == int(limit)},
+		Pagination: &common.PaginationMeta{NextCursor: nextCur, HasMore: len(items) == int(limit)},
 	}), nil
 }
 
@@ -1167,6 +1515,7 @@ func toProtoSubscription(s pg.EngineSubscription) *app.Subscription {
 		MaxLeverage:          uint32(max(s.MaxLeverage, 0)),
 		MaxSingleMarginRatio: s.MaxSingleMarginRatio.String(),
 		MaxOpenSlippageBps:   uint32(max(s.MaxOpenSlippageBps, 0)),
+		SlippageBand:         slippageBandFromBps(s.MaxOpenSlippageBps),
 		AntiKnifeFloorBps:    uint32(max(s.AntiKnifeFloorBps, 0)),
 		StopLossPct:          s.StopLossPct.String(),
 		TakeProfitPct:        tp,
@@ -1370,6 +1719,80 @@ func nonEmptySlice(val string) []string {
 		return []string{}
 	}
 	return []string{val}
+}
+
+func parseTransferKind(raw string) app.TransferKind {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "deposit":
+		return app.TransferKind_TRANSFER_KIND_DEPOSIT
+	case "internal_to_copy":
+		return app.TransferKind_TRANSFER_KIND_INTERNAL_TO_COPY
+	case "internal_to_funding":
+		return app.TransferKind_TRANSFER_KIND_INTERNAL_TO_FUNDING
+	case "reclaim_isolated":
+		return app.TransferKind_TRANSFER_KIND_RECLAIM_ISOLATED
+	case "withdraw":
+		return app.TransferKind_TRANSFER_KIND_WITHDRAW
+	default:
+		return app.TransferKind_TRANSFER_KIND_UNSPECIFIED
+	}
+}
+
+func parseSlippageBand(raw string) common.OpenSlippageBand {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "tight", "open_slippage_band_tight":
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_TIGHT
+	case "normal", "open_slippage_band_normal":
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_NORMAL
+	case "wide", "open_slippage_band_wide":
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_WIDE
+	case "extended", "open_slippage_band_extended":
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_EXTENDED
+	case "reject", "open_slippage_band_reject":
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_REJECT
+	default:
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_UNSPECIFIED
+	}
+}
+
+func slippageBandFromBps(bps int32) common.OpenSlippageBand {
+	switch {
+	case bps <= 0:
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_UNSPECIFIED
+	case bps <= 30:
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_TIGHT
+	case bps <= 50:
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_NORMAL
+	case bps <= 100:
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_WIDE
+	default:
+		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_EXTENDED
+	}
+}
+
+func mergeBacktestConfigSnapshot(req *app.CreateBacktestJobRequest) string {
+	raw := strings.TrimSpace(req.GetConfigSnapshotJson())
+	if raw == "" {
+		raw = "{}"
+	}
+	m := make(map[string]any)
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return raw
+	}
+	if _, ok := m["initial_equity_usdc"]; !ok && strings.TrimSpace(req.GetInitialEquityUsdc()) != "" {
+		m["initial_equity_usdc"] = strings.TrimSpace(req.GetInitialEquityUsdc())
+	}
+	if _, ok := m["max_single_margin_ratio"]; !ok && strings.TrimSpace(req.GetMaxSingleMarginRatio()) != "" {
+		m["max_single_margin_ratio"] = strings.TrimSpace(req.GetMaxSingleMarginRatio())
+	}
+	if _, ok := m["user_max_slippage_bps"]; !ok && req.GetMaxOpenSlippageBps() > 0 {
+		m["user_max_slippage_bps"] = req.GetMaxOpenSlippageBps()
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return string(out)
 }
 
 var _ = strconv.Itoa

@@ -95,6 +95,7 @@ SET draining_owner = CASE
         ELSE collector.shard_leases.draining_owner
     END,
     owner = EXCLUDED.owner,
+    shard_count = EXCLUDED.shard_count,
     standby_owner = NULL,
     fence_token = collector.shard_leases.fence_token + 1,
     handover_at = NOW(),

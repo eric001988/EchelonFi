@@ -1,7 +1,7 @@
 import { Button } from "@echelonfi/ui";
 import { KeyRound, Shield, Wallet, X } from "lucide-react";
 import { useState } from "react";
-import { issueAdminSiweNonce, verifyAdminSiwe } from "../lib/adminApi.js";
+import { issueAdminSiweNonce, validateBearerSession, verifyAdminSiwe } from "../lib/adminApi.js";
 import type { AdminSession } from "../lib/adminTypes.js";
 
 export interface AuthModalProps {
@@ -51,23 +51,24 @@ export function AuthModal({ open, session, onClose, onAuthenticated, onLogout }:
     }
   };
 
-  const handleBearerSubmit = () => {
+  const handleBearerSubmit = async () => {
     setError(null);
     const trimmed = bearerToken.trim();
     if (!trimmed) {
       setError("请输入管理员 Bearer JWT 会话令牌");
       return;
     }
-    onAuthenticated({
-      accessToken: trimmed,
-      walletAddress: walletInput.trim() || "Bearer-Session",
-      subjectId: "admin-bearer",
-      roles: ["admin"],
-      expiresAtMs: Date.now() + 2 * 3_600_000,
-      authMode: "bearer",
-    });
-    setBearerToken("");
-    onClose();
+    setLoading(true);
+    try {
+      const verified = await validateBearerSession(trimmed, walletInput.trim() || undefined);
+      onAuthenticated(verified);
+      setBearerToken("");
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bearer 会话校验失败");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -193,8 +194,13 @@ export function AuthModal({ open, session, onClose, onAuthenticated, onLogout }:
                   className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text focus:border-ops-teal focus:outline-none"
                 />
               </div>
-              <Button variant="primary" className="w-full" onClick={handleBearerSubmit}>
-                挂载 Bearer 会话
+              <Button
+                variant="primary"
+                className="w-full"
+                onClick={() => void handleBearerSubmit()}
+                disabled={loading}
+              >
+                {loading ? "校验会话中…" : "验证并挂载 Bearer 会话"}
               </Button>
             </div>
           )}

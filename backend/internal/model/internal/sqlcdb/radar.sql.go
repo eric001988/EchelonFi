@@ -201,6 +201,96 @@ func (q *Queries) InsertFilterRuleset(ctx context.Context, arg InsertFilterRules
 	return i, err
 }
 
+const listAllSyncTargetTraders = `-- name: ListAllSyncTargetTraders :many
+SELECT addr::text AS address FROM (
+    SELECT address AS addr,
+           CASE WHEN backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 0 ELSE 2 END AS prio,
+           priority_score AS weight
+    FROM radar.trader_candidates
+    WHERE network = $1 AND backfill_status <> 'excluded_pre_filter'
+    UNION ALL
+    SELECT address AS addr, 1 AS prio, COALESCE(score, 0) AS weight
+    FROM radar.whales
+    WHERE status <> 'eliminated'
+) t
+GROUP BY addr
+ORDER BY min(prio) ASC, max(weight) DESC, addr ASC
+LIMIT $2
+`
+
+type ListAllSyncTargetTradersParams struct {
+	Network string `json:"network"`
+	Limit   int32  `json:"limit"`
+}
+
+func (q *Queries) ListAllSyncTargetTraders(ctx context.Context, arg ListAllSyncTargetTradersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAllSyncTargetTraders, arg.Network, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return nil, err
+		}
+		items = append(items, address)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFilterRulesets = `-- name: ListFilterRulesets :many
+SELECT ruleset_hash, name, description, status, pre_filter_config, anti_cheat_thresholds, copyability_weights, style_classifier_config, oos_validation_summary, parent_hash, created_by_round_id, activated_at, created_at, updated_at FROM radar.filter_rulesets
+WHERE ($1::text = '' OR status = $1)
+ORDER BY created_at DESC
+LIMIT $2 OFFSET $3
+`
+
+type ListFilterRulesetsParams struct {
+	Column1 string `json:"column_1"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+func (q *Queries) ListFilterRulesets(ctx context.Context, arg ListFilterRulesetsParams) ([]RadarFilterRuleset, error) {
+	rows, err := q.db.Query(ctx, listFilterRulesets, arg.Column1, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RadarFilterRuleset{}
+	for rows.Next() {
+		var i RadarFilterRuleset
+		if err := rows.Scan(
+			&i.RulesetHash,
+			&i.Name,
+			&i.Description,
+			&i.Status,
+			&i.PreFilterConfig,
+			&i.AntiCheatThresholds,
+			&i.CopyabilityWeights,
+			&i.StyleClassifierConfig,
+			&i.OosValidationSummary,
+			&i.ParentHash,
+			&i.CreatedByRoundID,
+			&i.ActivatedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTraderCandidatesByQueue = `-- name: ListTraderCandidatesByQueue :many
 SELECT network, address, discovery_source, first_seen_ms, last_seen_ms, stream_fill_count_24h, stream_active_minutes_24h, stream_distinct_coins_24h, stream_notional_usd_24h, stream_max_single_ntl_usd, stream_taker_ratio, priority_score, backfill_status, backfill_attempts, fills_earliest_ms, fills_latest_ms, fills_count_90d, fills_truncated, anti_cheat_status, anti_cheat_reasons, copyability_score, net_copy_expectancy_15s_raw_bps, net_copy_expectancy_15s_all_in_bps, net_copy_expectancy_30s_raw_bps, net_copy_expectancy_30s_all_in_bps, style_tag, ruleset_hash, metrics_snapshot, last_evaluated_at, created_at, updated_at FROM radar.trader_candidates
 WHERE network = $1 AND backfill_status = $2
@@ -323,6 +413,219 @@ func (q *Queries) ListWhalesByStatusTier(ctx context.Context, arg ListWhalesBySt
 		return nil, err
 	}
 	return items, nil
+}
+
+const listWhalesByStatusesTier = `-- name: ListWhalesByStatusesTier :many
+SELECT address, source, status, tier, style_tag, score, copyability_score, anti_cheat_status, pnl_90d_usdc, win_rate, retention_rate_60s, max_drawdown, avg_leverage, ruleset_hash, demotion_reason, metrics_snapshot, created_at, updated_at FROM radar.whales
+WHERE (cardinality($1::text[]) = 0 OR status = ANY($1::text[]))
+  AND ($2::text = '' OR tier = $2)
+ORDER BY copyability_score DESC NULLS LAST, score DESC NULLS LAST
+LIMIT $3 OFFSET $4
+`
+
+type ListWhalesByStatusesTierParams struct {
+	Column1 []string `json:"column_1"`
+	Column2 string   `json:"column_2"`
+	Limit   int32    `json:"limit"`
+	Offset  int32    `json:"offset"`
+}
+
+func (q *Queries) ListWhalesByStatusesTier(ctx context.Context, arg ListWhalesByStatusesTierParams) ([]RadarWhale, error) {
+	rows, err := q.db.Query(ctx, listWhalesByStatusesTier,
+		arg.Column1,
+		arg.Column2,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RadarWhale{}
+	for rows.Next() {
+		var i RadarWhale
+		if err := rows.Scan(
+			&i.Address,
+			&i.Source,
+			&i.Status,
+			&i.Tier,
+			&i.StyleTag,
+			&i.Score,
+			&i.CopyabilityScore,
+			&i.AntiCheatStatus,
+			&i.Pnl90dUsdc,
+			&i.WinRate,
+			&i.RetentionRate60s,
+			&i.MaxDrawdown,
+			&i.AvgLeverage,
+			&i.RulesetHash,
+			&i.DemotionReason,
+			&i.MetricsSnapshot,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markTraderCandidateBackfilled = `-- name: MarkTraderCandidateBackfilled :exec
+INSERT INTO radar.trader_candidates (
+    network, address, discovery_source, first_seen_ms, last_seen_ms,
+    backfill_status, fills_earliest_ms, fills_latest_ms, fills_count_90d, fills_truncated, updated_at
+)
+VALUES (
+    $1, LOWER($2), 'manual',
+    CASE WHEN $3::bigint > 0 THEN $3::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
+    CASE WHEN $4::bigint > 0 THEN $4::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
+    'backfilled',
+    NULLIF($3::bigint, 0),
+    NULLIF($4::bigint, 0),
+    GREATEST($5::integer, 0),
+    $6::boolean,
+    NOW()
+)
+ON CONFLICT (network, address) DO UPDATE
+SET backfill_status = CASE
+        WHEN radar.trader_candidates.backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 'backfilled'
+        ELSE radar.trader_candidates.backfill_status
+    END,
+    fills_earliest_ms = CASE
+        WHEN $3::bigint <= 0 THEN radar.trader_candidates.fills_earliest_ms
+        WHEN radar.trader_candidates.fills_earliest_ms IS NULL THEN $3::bigint
+        ELSE LEAST(radar.trader_candidates.fills_earliest_ms, $3::bigint)
+    END,
+    fills_latest_ms = CASE
+        WHEN $4::bigint <= 0 THEN radar.trader_candidates.fills_latest_ms
+        WHEN radar.trader_candidates.fills_latest_ms IS NULL THEN $4::bigint
+        ELSE GREATEST(radar.trader_candidates.fills_latest_ms, $4::bigint)
+    END,
+    fills_count_90d = GREATEST(radar.trader_candidates.fills_count_90d, $5::integer),
+    fills_truncated = radar.trader_candidates.fills_truncated OR $6::boolean,
+    updated_at = NOW()
+`
+
+type MarkTraderCandidateBackfilledParams struct {
+	Network string `json:"network"`
+	Lower   string `json:"lower"`
+	Column3 int64  `json:"column_3"`
+	Column4 int64  `json:"column_4"`
+	Column5 int32  `json:"column_5"`
+	Column6 bool   `json:"column_6"`
+}
+
+func (q *Queries) MarkTraderCandidateBackfilled(ctx context.Context, arg MarkTraderCandidateBackfilledParams) error {
+	_, err := q.db.Exec(ctx, markTraderCandidateBackfilled,
+		arg.Network,
+		arg.Lower,
+		arg.Column3,
+		arg.Column4,
+		arg.Column5,
+		arg.Column6,
+	)
+	return err
+}
+
+const updateTraderCandidateEvaluation = `-- name: UpdateTraderCandidateEvaluation :one
+UPDATE radar.trader_candidates
+SET backfill_status = CASE WHEN $3::text <> '' THEN $3::text ELSE backfill_status END,
+    fills_earliest_ms = COALESCE($8, fills_earliest_ms),
+    fills_latest_ms = COALESCE($9, fills_latest_ms),
+    fills_count_90d = GREATEST(fills_count_90d, $4::integer),
+    anti_cheat_status = $5,
+    anti_cheat_reasons = $6,
+    copyability_score = $10,
+    net_copy_expectancy_15s_raw_bps = $11,
+    net_copy_expectancy_15s_all_in_bps = $12,
+    net_copy_expectancy_30s_raw_bps = $13,
+    net_copy_expectancy_30s_all_in_bps = $14,
+    style_tag = $15,
+    ruleset_hash = $16,
+    metrics_snapshot = $7,
+    last_evaluated_at = NOW(),
+    updated_at = NOW()
+WHERE network = $1 AND address = LOWER($2)
+RETURNING network, address, discovery_source, first_seen_ms, last_seen_ms, stream_fill_count_24h, stream_active_minutes_24h, stream_distinct_coins_24h, stream_notional_usd_24h, stream_max_single_ntl_usd, stream_taker_ratio, priority_score, backfill_status, backfill_attempts, fills_earliest_ms, fills_latest_ms, fills_count_90d, fills_truncated, anti_cheat_status, anti_cheat_reasons, copyability_score, net_copy_expectancy_15s_raw_bps, net_copy_expectancy_15s_all_in_bps, net_copy_expectancy_30s_raw_bps, net_copy_expectancy_30s_all_in_bps, style_tag, ruleset_hash, metrics_snapshot, last_evaluated_at, created_at, updated_at
+`
+
+type UpdateTraderCandidateEvaluationParams struct {
+	Network                      string        `json:"network"`
+	Lower                        string        `json:"lower"`
+	Column3                      string        `json:"column_3"`
+	Column4                      int32         `json:"column_4"`
+	AntiCheatStatus              string        `json:"anti_cheat_status"`
+	AntiCheatReasons             []byte        `json:"anti_cheat_reasons"`
+	MetricsSnapshot              []byte        `json:"metrics_snapshot"`
+	FillsEarliestMs              pgtype.Int8   `json:"fills_earliest_ms"`
+	FillsLatestMs                pgtype.Int8   `json:"fills_latest_ms"`
+	CopyabilityScore             pgtype.Float8 `json:"copyability_score"`
+	NetCopyExpectancy15sRawBps   pgtype.Float8 `json:"net_copy_expectancy_15s_raw_bps"`
+	NetCopyExpectancy15sAllInBps pgtype.Float8 `json:"net_copy_expectancy_15s_all_in_bps"`
+	NetCopyExpectancy30sRawBps   pgtype.Float8 `json:"net_copy_expectancy_30s_raw_bps"`
+	NetCopyExpectancy30sAllInBps pgtype.Float8 `json:"net_copy_expectancy_30s_all_in_bps"`
+	StyleTag                     pgtype.Text   `json:"style_tag"`
+	RulesetHash                  pgtype.Text   `json:"ruleset_hash"`
+}
+
+func (q *Queries) UpdateTraderCandidateEvaluation(ctx context.Context, arg UpdateTraderCandidateEvaluationParams) (RadarTraderCandidate, error) {
+	row := q.db.QueryRow(ctx, updateTraderCandidateEvaluation,
+		arg.Network,
+		arg.Lower,
+		arg.Column3,
+		arg.Column4,
+		arg.AntiCheatStatus,
+		arg.AntiCheatReasons,
+		arg.MetricsSnapshot,
+		arg.FillsEarliestMs,
+		arg.FillsLatestMs,
+		arg.CopyabilityScore,
+		arg.NetCopyExpectancy15sRawBps,
+		arg.NetCopyExpectancy15sAllInBps,
+		arg.NetCopyExpectancy30sRawBps,
+		arg.NetCopyExpectancy30sAllInBps,
+		arg.StyleTag,
+		arg.RulesetHash,
+	)
+	var i RadarTraderCandidate
+	err := row.Scan(
+		&i.Network,
+		&i.Address,
+		&i.DiscoverySource,
+		&i.FirstSeenMs,
+		&i.LastSeenMs,
+		&i.StreamFillCount24h,
+		&i.StreamActiveMinutes24h,
+		&i.StreamDistinctCoins24h,
+		&i.StreamNotionalUsd24h,
+		&i.StreamMaxSingleNtlUsd,
+		&i.StreamTakerRatio,
+		&i.PriorityScore,
+		&i.BackfillStatus,
+		&i.BackfillAttempts,
+		&i.FillsEarliestMs,
+		&i.FillsLatestMs,
+		&i.FillsCount90d,
+		&i.FillsTruncated,
+		&i.AntiCheatStatus,
+		&i.AntiCheatReasons,
+		&i.CopyabilityScore,
+		&i.NetCopyExpectancy15sRawBps,
+		&i.NetCopyExpectancy15sAllInBps,
+		&i.NetCopyExpectancy30sRawBps,
+		&i.NetCopyExpectancy30sAllInBps,
+		&i.StyleTag,
+		&i.RulesetHash,
+		&i.MetricsSnapshot,
+		&i.LastEvaluatedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const upsertTraderCandidate = `-- name: UpsertTraderCandidate :one

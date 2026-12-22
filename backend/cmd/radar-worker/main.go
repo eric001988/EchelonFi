@@ -110,19 +110,30 @@ func main() {
 		Durable:       config.String("RADAR_CMD_DURABLE", "radar-worker-cmd"),
 		FilterSubject: radar_worker.SubjectCmdRadarRescore,
 	})
+	if err != nil {
+		cancelInit()
+		logger.Error("create radar cmd consumer failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	cfgConsumer, err := mqClient.NewPullConsumer(initCtx, mq.ConsumerConfig{
+		Stream:        radar_worker.StreamEvtDomain,
+		Durable:       config.String("RADAR_CONFIG_DURABLE", "radar-worker-cfg"),
+		FilterSubject: radar_worker.SubjectEvtConfigUpdated,
+	})
 	cancelInit()
 	if err != nil {
-		logger.Error("create radar cmd consumer failed", slog.String("error", err.Error()))
+		logger.Error("create radar config consumer failed", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
 
 	deps := radar_worker.Deps{
-		CHReader:    &adapters.RadarCHAdapter{Client: chClient},
-		Store:       &adapters.RadarPGAdapter{Store: pgStore},
-		UnitOfWork:  pgStore,
-		Publisher:   mqClient,
-		CmdConsumer: cmdConsumer,
-		Metrics:     reg,
+		CHReader:       &adapters.RadarCHAdapter{Client: chClient},
+		Store:          &adapters.RadarPGAdapter{Store: pgStore},
+		UnitOfWork:     pgStore,
+		Publisher:      mqClient,
+		CmdConsumer:    cmdConsumer,
+		ConfigConsumer: cfgConsumer,
+		Metrics:        reg,
 	}
 
 	mux := http.NewServeMux()

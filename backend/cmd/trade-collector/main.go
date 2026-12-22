@@ -64,6 +64,7 @@ func main() {
 	tradePG := &adapters.TradeCollectorPGAdapter{Store: pgStore}
 	tradeCH := &adapters.TradeCollectorCHAdapter{Client: chClient}
 	hlSource := trade_collector.NewHLMarketSourceWithOptions(workerCfg.APIURL, workerCfg.WSURL, workerCfg.FallbackCandles, workerCfg.ProxyPool, logger)
+	hlSource.SetNetwork(workerCfg.Network)
 	deps := trade_collector.Deps{
 		LeaseStore:     tradePG,
 		RuntimeConfigs: tradePG,

@@ -327,8 +327,13 @@ func (s *RepairService) RunStopLossRepairOnce(ctx context.Context) (int, error) 
 	return len(tasks), nil
 }
 
+// AccountPendingOrderChecker 为可选扩展接口：跨全币种检查隔离子账户是否存在未决订单。
+type AccountPendingOrderChecker interface {
+	HasPendingSubmittingOrVerifyForAccount(ctx context.Context, execNet Network, accountAddr string) (bool, error)
+}
+
 func (s *RepairService) processOneRepairTask(ctx context.Context, task StopLossRepairTask) error {
-	lease, err := s.fences.AcquireRiskReducingFence(ctx, task.ExecutionNetwork, task.AccountAddr, task.Coin, s.cfg.OwnerID, DefaultLeaseTTL)
+	lease, err := s.fences.AcquireRiskReducingFence(ctx, task.ExecutionNetwork, task.AccountAddr, task.Coin, uniqueLeaseOwner(s.cfg.OwnerID), DefaultLeaseTTL)
 	if err != nil {
 		return s.retryOrEscalateRepair(ctx, task, "acquire fence failed: "+err.Error())
 	}
@@ -453,7 +458,7 @@ func (s *RepairService) emergencyCloseOnRepairFailure(ctx context.Context, task 
 	if err != nil || !aFound {
 		return
 	}
-	lease, err := s.fences.AcquireRiskReducingFence(ctx, task.ExecutionNetwork, task.AccountAddr, task.Coin, s.cfg.OwnerID, DefaultLeaseTTL)
+	lease, err := s.fences.AcquireRiskReducingFence(ctx, task.ExecutionNetwork, task.AccountAddr, task.Coin, uniqueLeaseOwner(s.cfg.OwnerID), DefaultLeaseTTL)
 	if err != nil {
 		return
 	}
@@ -592,7 +597,12 @@ func (s *RepairService) EnqueueReclaimIfIsolatedAndFlat(
 			return false, nil
 		}
 	}
-	hasPending, err := HasPendingSubmittingOrVerify(ctx, s.orders, sub.ExecutionNetwork, isolatedAccountAddr, coin)
+	var hasPending bool
+	if acctChecker, ok := s.orders.(AccountPendingOrderChecker); ok {
+		hasPending, err = acctChecker.HasPendingSubmittingOrVerifyForAccount(ctx, sub.ExecutionNetwork, isolatedAccountAddr)
+	} else {
+		hasPending, err = HasPendingSubmittingOrVerify(ctx, s.orders, sub.ExecutionNetwork, isolatedAccountAddr, coin)
+	}
 	if err != nil {
 		return false, err
 	}

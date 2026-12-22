@@ -11,6 +11,7 @@ import (
 
 	"echelonfi/internal/model/pg"
 	"echelonfi/pkg/copymath"
+	"echelonfi/pkg/hlsdk"
 	"github.com/shopspring/decimal"
 )
 
@@ -212,6 +213,9 @@ func (e *Executor) ExecuteOpen(
 			DecisionID:           decisionID,
 		})
 		if insErr != nil {
+			if errors.Is(insErr, ErrOrderAlreadyExists) {
+				return ErrOrderAlreadyExists
+			}
 			return fmt.Errorf("insert open order: %w", insErr)
 		}
 		submitting, subErr := e.orders.RecordOrderSubmitting(txCtx, RecordOrderSubmittingParams{
@@ -227,6 +231,13 @@ func (e *Executor) ExecuteOpen(
 		return nil
 	})
 	if persistErr != nil {
+		if errors.Is(persistErr, ErrOrderAlreadyExists) {
+			existing, getErr := e.orders.GetOrderByCloid(ctx, cloid)
+			if getErr == nil {
+				return OpenOrderOutcome{OrderID: existing.ID, Cloid: cloid, Status: existing.Status, Reason: "idempotent_duplicate_cloid"}, nil
+			}
+			return OpenOrderOutcome{Cloid: cloid, Status: OrderStatusSubmittedPendingVerify, Reason: "idempotent_duplicate_cloid"}, nil
+		}
 		return OpenOrderOutcome{}, persistErr
 	}
 
@@ -373,7 +384,8 @@ func (e *Executor) ExecuteRiskReducing(
 		if isolated {
 			isolatedID = execAcctID
 			if e.repairSvc != nil {
-				if _, recErr := e.repairSvc.EnqueueReclaimIfIsolatedAndFlat(ctx, sub, execAcctID, execAddr, sig.Coin, sig.SignalID); recErr != nil {
+				// 已归零分支尚无新开出的 engine.orders 行，triggerOrderID 置空映射 NULL，避免将 signal_id 传入外键列。
+				if _, recErr := e.repairSvc.EnqueueReclaimIfIsolatedAndFlat(ctx, sub, execAcctID, execAddr, sig.Coin, ""); recErr != nil {
 					e.logger.Warn("enqueue reclaim on already-flat isolated account failed", slog.String("coin", sig.Coin), slog.String("error", recErr.Error()))
 				}
 			}
@@ -397,8 +409,15 @@ func (e *Executor) ExecuteRiskReducing(
 	}
 
 	closeSz := pos.Szi.Abs()
-	if sig.Kind == RiskReducingReduce && sig.WhaleSz.GreaterThan(decimal.Zero) && sig.WhaleSz.LessThan(closeSz) {
-		closeSz = sig.WhaleSz
+	if sig.Kind == RiskReducingReduce && sig.WhaleSz.GreaterThan(decimal.Zero) {
+		targetSz := sig.WhaleSz
+		if strings.EqualFold(sub.CopyMode, "proportional") && sub.ProportionalRatio.GreaterThan(decimal.Zero) {
+			targetSz = sig.WhaleSz.Mul(sub.ProportionalRatio)
+		}
+		// 严格夹紧在自身真实持仓内，避免反向开仓或超额平仓。
+		if targetSz.GreaterThan(decimal.Zero) && targetSz.LessThan(closeSz) {
+			closeSz = targetSz
+		}
 	}
 	isBuy := pos.Szi.IsNegative()
 	limitPx := liveMid.Mul(decimal.RequireFromString("0.98"))
@@ -433,6 +452,9 @@ func (e *Executor) ExecuteRiskReducing(
 			ConfigDigest:     sub.ConfigDigest,
 		})
 		if insErr != nil {
+			if errors.Is(insErr, ErrOrderAlreadyExists) {
+				return ErrOrderAlreadyExists
+			}
 			return fmt.Errorf("insert risk reducing order: %w", insErr)
 		}
 		submitting, subErr := e.orders.RecordOrderSubmitting(txCtx, RecordOrderSubmittingParams{
@@ -448,6 +470,14 @@ func (e *Executor) ExecuteRiskReducing(
 		return nil
 	})
 	if persistErr != nil {
+		if errors.Is(persistErr, ErrOrderAlreadyExists) {
+			return FullyClosed{
+				orderID:          cloid,
+				ExecutionNetwork: sub.ExecutionNetwork,
+				AccountAddr:      execAddr,
+				Coin:             sig.Coin,
+			}, nil
+		}
 		return nil, persistErr
 	}
 
@@ -719,6 +749,18 @@ func (e *Executor) RecoverPendingVerify(ctx context.Context, pending OrderRecord
 	}); casErr != nil {
 		return pending.Status, fmt.Errorf("recover CAS order %s to %s: %w", pending.ID, target, casErr)
 	}
+	if (target == OrderStatusFilled || target == OrderStatusPartial) && status.FilledSz.GreaterThan(decimal.Zero) && e.allocations != nil {
+		signedDelta := status.FilledSz
+		if pending.Side == SideSell {
+			signedDelta = signedDelta.Neg()
+		}
+		fillPx := pending.LimitPx
+		if status.AvgFillPx != nil && status.AvgFillPx.GreaterThan(decimal.Zero) {
+			fillPx = *status.AvgFillPx
+		}
+		e.accumulateAllocation(ctx, pending.ExecutionNetwork, pending.AccountAddr, pending.Coin, pending.SubscriptionID, "", pending.ID, signedDelta, fillPx)
+	}
+	e.emitOrderExecutedEvent(ctx, pending.ID, pending.Cloid, pending.ExecutionNetwork, pending.AccountAddr, pending.Coin, target)
 	return target, nil
 }
 
@@ -734,7 +776,7 @@ func (e *Executor) RecoverTarget(ctx context.Context, target PendingTarget) (int
 	if len(pendings) == 0 {
 		return 0, nil
 	}
-	lease, err := e.fences.AcquireRiskReducingFence(ctx, target.ExecutionNetwork, target.AccountAddr, target.Coin, e.cfg.OwnerID, e.cfg.LeaseTTL)
+	lease, err := e.fences.AcquireRiskReducingFence(ctx, target.ExecutionNetwork, target.AccountAddr, target.Coin, uniqueLeaseOwner(e.cfg.OwnerID), e.cfg.LeaseTTL)
 	if err != nil {
 		return 0, fmt.Errorf("acquire fence for recover: %w", err)
 	}
@@ -816,12 +858,9 @@ func (e *Executor) afterOpenFill(
 	orderID, execAddr string,
 	isolated bool,
 	signedDelta, fillPx decimal.Decimal,
-	_ interface{},
-	_ LeaseHandle,
+	assetRaw interface{},
+	lease LeaseHandle,
 ) {
-	if e.allocations == nil {
-		return
-	}
 	isolatedID := ""
 	if isolated {
 		isolatedID = sub.CopyAccountID
@@ -829,22 +868,126 @@ func (e *Executor) afterOpenFill(
 			isolatedID = route.AccountID
 		}
 	}
-	_, err := e.allocations.UpsertPositionAllocation(ctx, AllocationRecord{
+	newSzi, newEntry := e.accumulateAllocation(ctx, sub.ExecutionNetwork, execAddr, sig.Coin, sub.ID, isolatedID, orderID, signedDelta, fillPx)
+	if newSzi.Abs().LessThanOrEqual(e.cfg.DustThreshold) || sub.StopLossPct.LessThanOrEqual(decimal.Zero) {
+		return
+	}
+	if e.signer == nil {
+		return
+	}
+	isLong := newSzi.IsPositive()
+	entryPx := newEntry
+	if entryPx.LessThanOrEqual(decimal.Zero) {
+		entryPx = fillPx
+	}
+	stopPx, slErr := copymath.ComputeStopLossTriggerPx(entryPx, sub.StopLossPct, isLong)
+	if slErr != nil {
+		_, _ = e.queueStopLossRepair(ctx, sub, orderID, execAddr, sig.Coin, newSzi.Abs(), entryPx, boolToSide(!isLong), slErr.Error()) //nolint:errcheck // 仅记录止损修复
+		return
+	}
+	asset, ok := extractResolvedAsset(assetRaw)
+	if !ok || !lease.HasSafeSubmitWindow(e.nowFn()) {
+		_, _ = e.queueStopLossRepair(ctx, sub, orderID, execAddr, sig.Coin, newSzi.Abs(), stopPx, boolToSide(!isLong), "stop loss deferred: lease window or asset unavailable") //nolint:errcheck // 仅记录止损修复
+		return
+	}
+	slCloid := copymath.DeriveCloid(string(sub.ExecutionNetwork), execAddr, sub.ID, orderID, string(OrderLegStopLoss), 0)
+	slResp, placeSLErr := e.signer.SignAndPlaceOrder(ctx, PlaceOrderRequest{
 		ExecutionNetwork:  sub.ExecutionNetwork,
 		AccountAddr:       execAddr,
 		Coin:              sig.Coin,
-		SubscriptionID:    sub.ID,
-		IsolatedAccountID: isolatedID,
-		AllocatedSzi:      signedDelta,
-		AvgEntryPx:        fillPx,
-		LastOrderID:       orderID,
+		AssetIndex:        asset.AssetIndex,
+		SzDecimals:        asset.SzDecimals,
+		IsBuy:             !isLong,
+		LimitPx:           stopPx,
+		Size:              newSzi.Abs(),
+		ReduceOnly:        true,
+		Cloid:             slCloid,
+		ExpiresAfterMs:    lease.ChainExpiresAfterMs(),
+		StopLossTriggerPx: &stopPx,
 	})
-	if err != nil {
-		e.logger.Error("upsert position allocation after open fill failed",
+	if placeSLErr != nil {
+		_, _ = e.queueStopLossRepair(ctx, sub, orderID, execAddr, sig.Coin, newSzi.Abs(), stopPx, boolToSide(!isLong), placeSLErr.Error()) //nolint:errcheck // 仅记录止损修复
+		return
+	}
+	if !slResp.Accepted {
+		_, _ = e.queueStopLossRepair(ctx, sub, orderID, execAddr, sig.Coin, newSzi.Abs(), stopPx, boolToSide(!isLong), slResp.ErrorMsg) //nolint:errcheck // 仅记录止损修复
+		return
+	}
+	if e.allocations != nil {
+		if _, upErr := e.allocations.UpsertPositionAllocation(ctx, AllocationRecord{
+			ExecutionNetwork:    sub.ExecutionNetwork,
+			AccountAddr:         execAddr,
+			Coin:                sig.Coin,
+			SubscriptionID:      sub.ID,
+			IsolatedAccountID:   isolatedID,
+			AllocatedSzi:        newSzi,
+			AvgEntryPx:          entryPx,
+			ActiveStopLossCloid: slCloid,
+			StopLossTriggerPx:   &stopPx,
+			LastOrderID:         orderID,
+		}); upErr != nil {
+			e.logger.Warn("upsert open stop loss allocation failed", slog.String("order_id", orderID), slog.String("error", upErr.Error()))
+		}
+	}
+}
+
+func (e *Executor) accumulateAllocation(
+	ctx context.Context,
+	execNet Network,
+	execAddr, coin, subID, isolatedID, orderID string,
+	signedDelta, fillPx decimal.Decimal,
+) (decimal.Decimal, decimal.Decimal) {
+	newSzi := signedDelta
+	newEntry := fillPx
+	if e.allocations == nil {
+		return newSzi, newEntry
+	}
+	if existingRows, listErr := e.allocations.ListOpenAllocationsByAccount(ctx, execNet, execAddr); listErr == nil {
+		for _, row := range existingRows {
+			if row.Coin != coin || row.SubscriptionID != subID {
+				continue
+			}
+			prevSzi := row.AllocatedSzi
+			newSzi = prevSzi.Add(signedDelta)
+			if newSzi.Abs().LessThanOrEqual(e.cfg.DustThreshold) {
+				newSzi = decimal.Zero
+				newEntry = decimal.Zero
+			} else if (prevSzi.IsPositive() && signedDelta.IsPositive()) || (prevSzi.IsNegative() && signedDelta.IsNegative()) {
+				// 同向加仓：按数量加权平均开仓均价。
+				totalAbs := prevSzi.Abs().Add(signedDelta.Abs())
+				if totalAbs.GreaterThan(decimal.Zero) {
+					newEntry = row.AvgEntryPx.Mul(prevSzi.Abs()).Add(fillPx.Mul(signedDelta.Abs())).Div(totalAbs)
+				}
+			} else if prevSzi.Abs().GreaterThan(signedDelta.Abs()) {
+				// 反向部分减仓：保留原有开仓均价。
+				newEntry = row.AvgEntryPx
+			}
+			break
+		}
+	}
+	if _, err := e.allocations.UpsertPositionAllocation(ctx, AllocationRecord{
+		ExecutionNetwork:  execNet,
+		AccountAddr:       execAddr,
+		Coin:              coin,
+		SubscriptionID:    subID,
+		IsolatedAccountID: isolatedID,
+		AllocatedSzi:      newSzi,
+		AvgEntryPx:        newEntry,
+		LastOrderID:       orderID,
+	}); err != nil {
+		e.logger.Error("upsert position allocation after fill failed",
 			slog.String("order_id", orderID),
 			slog.String("error", err.Error()),
 		)
 	}
+	return newSzi, newEntry
+}
+
+func extractResolvedAsset(raw interface{}) (hlsdk.ResolvedPerpAsset, bool) {
+	if a, ok := raw.(hlsdk.ResolvedPerpAsset); ok {
+		return a, true
+	}
+	return hlsdk.ResolvedPerpAsset{}, false
 }
 
 func (e *Executor) queueStopLossRepair(

@@ -37,6 +37,10 @@ type Dependencies struct {
 	MQ             *mq.Client
 	Clients        InternalClients
 	Verifier       *JWTVerifier
+	Revocations    TokenRevocationChecker
+	Revoker        TokenRevoker
+	JWTIssuer      string
+	JWTAudience    string
 	StreamHub      *streamcore.Hub
 	Alerter        *Alerter
 	AuditSink      AuditSink
@@ -55,6 +59,7 @@ type Gateway struct {
 	webOrigins     map[string]struct{}
 	hub            *streamcore.Hub
 	verifier       *JWTVerifier
+	revoker        TokenRevoker
 	interceptors   []connect.Interceptor
 }
 
@@ -90,14 +95,37 @@ func NewGateway(deps Dependencies) *Gateway {
 		webOrigins[strings.ToLower(strings.TrimSpace(o))] = struct{}{}
 	}
 
+	revocations := deps.Revocations
+	revoker := deps.Revoker
+	if revocations == nil || revoker == nil {
+		mem := NewMemoryRevocationStore(time.Now)
+		if revocations == nil {
+			revocations = mem
+		}
+		if revoker == nil {
+			revoker = mem
+		}
+	}
+
 	verifier := deps.Verifier
 	if verifier == nil {
 		var fetcher JWKSFetcher
 		if deps.Clients.Vault != nil {
 			fetcher = VaultRPCJWKSFetcher(deps.Clients.Vault)
 		}
+		issuer := strings.TrimSpace(deps.JWTIssuer)
+		if issuer == "" {
+			issuer = "echelonfi-account-vault"
+		}
+		audience := strings.TrimSpace(deps.JWTAudience)
+		if audience == "" {
+			audience = "echelonfi-gateway"
+		}
 		verifier = NewJWTVerifier(JWTVerifierConfig{
-			Fetcher: fetcher,
+			Issuer:      issuer,
+			Audience:    audience,
+			Fetcher:     fetcher,
+			Revocations: revocations,
 		})
 	}
 
@@ -131,6 +159,7 @@ func NewGateway(deps Dependencies) *Gateway {
 		webOrigins:     webOrigins,
 		hub:            hub,
 		verifier:       verifier,
+		revoker:        revoker,
 	}
 	gw.interceptors = NewInterceptorChain(InterceptorDeps{
 		Verifier:        verifier,

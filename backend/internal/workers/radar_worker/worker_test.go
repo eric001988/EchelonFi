@@ -469,3 +469,87 @@ func TestRescoreOnceHotReloadAndDrain(t *testing.T) {
 		t.Fatalf("expected both consumers to be drained")
 	}
 }
+
+func TestBatchLossAsymmetryAndExtendedMetrics(t *testing.T) {
+	asOfMs := time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC).UnixMilli()
+	rc := &RuntimeConfig{Network: "mainnet", Ruleset: DefaultRuleset()}
+	cand := TraderCandidate{Network: "mainnet", Address: "0xsplit", FillsTruncated: true}
+
+	// 构造碎单盈利批次（同币种 10s 间隔 5 笔合计 +500）+ 亏损批次（2 笔合计 -1200），
+	// 按碎单均盈(100)算单笔最大亏(600)为 6.0 会误杀，按批次均盈(500)算 1200/500 = 2.4 不误杀。
+	fills := make([]TraderFill, 0, 24)
+	for b := range 4 {
+		baseTs := asOfMs - int64(20-b*3)*3_600_000
+		for j := range 5 {
+			fills = append(fills, TraderFill{
+				TID:         uint64(b*10 + j + 1),
+				Coin:        "BTC",
+				Side:        "A",
+				Dir:         "Close Long",
+				Px:          95000,
+				Sz:          0.02,
+				NotionalUSD: 1900,
+				ClosedPnL:   100,
+				Fee:         0.5,
+				Crossed:     true,
+				FillTimeMs:  baseTs + int64(j)*10_000,
+			})
+		}
+	}
+	lossBase := asOfMs - 3_600_000
+	for j := range 2 {
+		fills = append(fills, TraderFill{
+			TID:         uint64(100 + j),
+			Coin:        "BTC",
+			Side:        "A",
+			Dir:         "Close Long",
+			Px:          94000,
+			Sz:          0.1,
+			NotionalUSD: 9400,
+			ClosedPnL:   -600,
+			Fee:         1.0,
+			Crossed:     true,
+			FillTimeMs:  lossBase + int64(j)*10_000,
+		})
+	}
+	// 补 2 个额外亏损笔满足 MinLossesForReliableEdge=3
+	for j := range 2 {
+		fills = append(fills, TraderFill{
+			TID:         uint64(200 + j),
+			Coin:        "ETH",
+			Side:        "A",
+			Dir:         "Close Long",
+			Px:          3200,
+			Sz:          0.1,
+			NotionalUSD: 320,
+			ClosedPnL:   -50,
+			Fee:         0.2,
+			Crossed:     true,
+			FillTimeMs:  asOfMs - int64(1000+j*120_000),
+		})
+	}
+
+	res := EvaluateTrader(cand, fills, nil, []PositionSnapshot{{AccountValue: 10000, MaxPositionLeverage: 3}}, rc, asOfMs)
+	if res.AntiCheatStatus != AntiCheatPassed {
+		t.Fatalf("expected split winning fills aggregated into batch to pass loss asymmetry, got status=%s reasons=%v", res.AntiCheatStatus, res.AntiCheatReasons)
+	}
+	if !res.FillsTruncated || !res.Candidate.FillsTruncated {
+		t.Fatalf("expected fills_truncated propagated")
+	}
+	if res.AccountValueUSDC != 10000 || res.ROIPct == nil {
+		t.Fatalf("expected account_value_usdc=10000 and non-nil roi_pct, got val=%v roi=%v", res.AccountValueUSDC, res.ROIPct)
+	}
+
+	// 验证 primary_anti_cheat_reason 在淘汰时写入快照
+	badRes := EvaluateTrader(cand, makeHealthyFills(10, asOfMs, 8, 2), nil, []PositionSnapshot{{AccountValue: 10000}}, rc, asOfMs)
+	if badRes.PrimaryAntiCheatReason != "inactive_below_20_trades_7d" {
+		t.Fatalf("unexpected primary anti-cheat reason: %q", badRes.PrimaryAntiCheatReason)
+	}
+	var snap map[string]any
+	if err := json.Unmarshal(badRes.MetricsJSON, &snap); err != nil {
+		t.Fatalf("unmarshal metrics snapshot: %v", err)
+	}
+	if snap["primary_anti_cheat_reason"] != "inactive_below_20_trades_7d" {
+		t.Fatalf("expected primary_anti_cheat_reason in snapshot, got %v", snap["primary_anti_cheat_reason"])
+	}
+}

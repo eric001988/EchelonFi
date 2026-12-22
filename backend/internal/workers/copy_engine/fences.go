@@ -70,6 +70,8 @@ var (
 	ErrFenceLost = errors.New("copy_engine: fence token lost or lease expired")
 	// ErrOrderCASConflict 表示 AdvanceOrderStatusCAS 命中 0 行（状态已被并发推进）。
 	ErrOrderCASConflict = errors.New("copy_engine: order status CAS conflict")
+	// ErrOrderAlreadyExists 表示相同 cloid 的订单已落盘，严禁重复提交。
+	ErrOrderAlreadyExists = errors.New("copy_engine: order cloid already exists")
 )
 
 // ValidateOrderTransition 校验订单状态是否符合严格单向状态机。

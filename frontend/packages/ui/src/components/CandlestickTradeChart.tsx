@@ -164,7 +164,7 @@ export function CandlestickTradeChart({
       return;
     }
 
-    const formattedBars = [...bars]
+    const sortedBars = [...bars]
       .sort((a, b) => {
         const av = typeof a.time === "number" ? a.time : Date.parse(a.time);
         const bv = typeof b.time === "number" ? b.time : Date.parse(b.time);
@@ -177,6 +177,13 @@ export function CandlestickTradeChart({
         low: bar.low,
         close: bar.close,
       }));
+
+    // lightweight-charts 要求时间严格升序且唯一，同时间戳保留最后一条。
+    const dedupedByTime = new Map<string, (typeof sortedBars)[number]>();
+    for (const bar of sortedBars) {
+      dedupedByTime.set(String(bar.time), bar);
+    }
+    const formattedBars = Array.from(dedupedByTime.values());
 
     series.setData(formattedBars);
     plugin.setMarkers(buildTradeSeriesMarkers(markers));

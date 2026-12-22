@@ -17,6 +17,7 @@ import (
 	"echelonfi/internal/model/envelope"
 	"echelonfi/internal/model/mq"
 	"echelonfi/internal/platform/metrics"
+	"github.com/jackc/pgx/v5"
 )
 
 type fakeConfigLoader struct {
@@ -550,15 +551,41 @@ func (f *fakeIntelLoaderWithRTC) GetActiveRuntimeConfigJSON(_ context.Context, _
 	return f.rtcJSON, nil
 }
 
+type conflictOutboxWriter struct{}
+
+func (conflictOutboxWriter) InsertOutboxEvent(_ context.Context, _ OutboxEvent) error {
+	return pgx.ErrNoRows
+}
+
 func TestIntelWorker_HotReloadConcurrencyFromDB(t *testing.T) {
 	loader := &fakeIntelLoaderWithRTC{
+		fakeConfigLoader: fakeConfigLoader{
+			sources: []SourceConfig{{SourceKey: "s1", SourceURL: "https://example.com/rss", Enabled: true}},
+		},
 		rtcJSON: []byte(`{"concurrency":9,"http_proxy_pool":[]}`),
 	}
-	w := New(Config{Network: "mainnet", Concurrency: 4}, Deps{ConfigLoader: loader}, slog.New(slog.DiscardHandler))
+	reg := metrics.NewRegistry("intel-scraper")
+	w := New(Config{Network: "mainnet", Concurrency: 4}, Deps{
+		ConfigLoader: loader,
+		OutboxWriter: conflictOutboxWriter{},
+		Metrics:      reg,
+	}, slog.New(slog.DiscardHandler))
 	if _, err := w.ReloadConfig(context.Background()); err != nil {
 		t.Fatalf("ReloadConfig failed: %v", err)
 	}
 	if got := w.concurrency.Load(); got != 9 {
 		t.Fatalf("expected hot reloaded concurrency=9, got %d", got)
+	}
+	// 无变更再次重载不应虚增 reload 计数。
+	if _, err := w.ReloadConfig(context.Background()); err != nil {
+		t.Fatalf("second ReloadConfig failed: %v", err)
+	}
+	if w.mReloads.Load() != 1 {
+		t.Fatalf("expected reload count stay 1 on unchanged digest, got %d", w.mReloads.Load())
+	}
+	// Outbox event_id 冲突返回 pg.ErrNotFound 应计入去重跳过而不报错。
+	pubCount, pubErr := w.publishIngestedEvents(context.Background(), []IntelIngestedEvent{{ItemID: "dup-1", EventCategory: categoryNone}})
+	if pubErr != nil || pubCount != 0 || w.mDedup.Load() != 1 {
+		t.Fatalf("expected outbox conflict skipped cleanly, pub=%d dedup=%d err=%v", pubCount, w.mDedup.Load(), pubErr)
 	}
 }

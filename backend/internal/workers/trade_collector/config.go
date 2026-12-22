@@ -34,8 +34,8 @@ const (
 	DefaultWarmupDuration = 2 * time.Second
 	// DefaultOverlapDuration 为步骤 3 双活重叠时长（3~5s）。
 	DefaultOverlapDuration = 3 * time.Second
-	// DefaultFlushInterval 为 CH 批刷定时周期。
-	DefaultFlushInterval = 500 * time.Millisecond
+	// DefaultFlushInterval 为 CH 批刷定时周期（拉长至 3s 降低小批写入风暴）。
+	DefaultFlushInterval = 3 * time.Second
 	// DefaultMaxBatchRows 为 CH 单批最大行数。
 	DefaultMaxBatchRows = 5000
 	// DefaultRingBufferCap 为内存环形缓冲上限。

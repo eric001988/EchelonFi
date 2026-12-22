@@ -139,6 +139,11 @@ func (r *Renewer) Run(ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
+	if r.core.Privy() == nil || r.core.Chain() == nil {
+		r.log.Warn("agent renewer disabled because privy bridge or chain agent reader is not configured")
+		<-ctx.Done()
+		return nil
+	}
 	r.log.Info("agent renewer started",
 		slog.String("owner", r.cfg.OwnerID),
 		slog.String("interval", r.cfg.ScanInterval.String()),
@@ -164,6 +169,9 @@ func (r *Renewer) Run(ctx context.Context) error {
 func (r *Renewer) ScanOnce(ctx context.Context) error {
 	if r.repo == nil {
 		return ErrRepositoryUnavailable
+	}
+	if r.core.Privy() == nil || r.core.Chain() == nil {
+		return nil
 	}
 	now := r.now().UTC()
 	expiring, err := r.repo.ListExpiringActiveAgents(ctx, now.Add(r.cfg.Threshold), r.cfg.BatchLimit)

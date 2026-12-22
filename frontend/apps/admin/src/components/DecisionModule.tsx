@@ -12,7 +12,8 @@ import { formatBytes, formatNumber, formatTimestamp, shortenHash } from "../lib/
 export interface DecisionModuleProps {
   readonly skills: readonly PromptSkillView[];
   readonly cacheEntries: readonly PromptCacheEntryView[];
-  readonly quota: GeminiQuotaView;
+  readonly quota: GeminiQuotaView | null;
+  readonly canMutate?: boolean;
   readonly onRequestConfirm: (req: ConfirmDialogRequest) => void;
   readonly onActivateSkill: (skill: PromptSkillView, reason: string) => Promise<void>;
 }
@@ -21,6 +22,7 @@ export function DecisionModule({
   skills,
   cacheEntries,
   quota,
+  canMutate = true,
   onRequestConfirm,
   onActivateSkill,
 }: DecisionModuleProps) {
@@ -29,10 +31,13 @@ export function DecisionModule({
   const viewedSkill = skills.find((s) => s.skillId === selectedId) ?? activeSkill;
 
   const quotaPct =
-    quota.dailyLimit > 0 ? Math.min(100, (quota.usedRequests / quota.dailyLimit) * 100) : 0;
+    quota && quota.dailyLimit > 0
+      ? Math.min(100, (quota.usedRequests / quota.dailyLimit) * 100)
+      : 0;
   const quotaBarClass = quotaPct >= 90 ? "bg-ops-p0" : quotaPct >= 75 ? "bg-ops-p1" : "bg-ops-teal";
 
   const handleActivate = (skill: PromptSkillView) => {
+    if (!canMutate) return;
     onRequestConfirm({
       title: `切换活跃 Prompt Skill：${skill.title}`,
       description: "激活后决策引擎将使用该模板内容摘要作为新的推理基线，旧缓存仍保留以便审计回放。",
@@ -62,13 +67,15 @@ export function DecisionModule({
           </div>
           <div className="flex items-baseline justify-between font-mono ops-tabular">
             <span className="text-2xl font-semibold text-terminal-text">
-              {quota.usedRequests}/{quota.dailyLimit}
+              {quota ? `${quota.usedRequests}/${quota.dailyLimit}` : "—"}
             </span>
-            <span
-              className={`text-xs font-semibold ${quotaPct >= 90 ? "text-ops-p0" : "text-ops-p1"}`}
-            >
-              {quotaPct.toFixed(1)}%
-            </span>
+            {quota && (
+              <span
+                className={`text-xs font-semibold ${quotaPct >= 90 ? "text-ops-p0" : "text-ops-p1"}`}
+              >
+                {quotaPct.toFixed(1)}%
+              </span>
+            )}
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-ops-panel-alt">
             <div
@@ -76,7 +83,9 @@ export function DecisionModule({
               style={{ width: `${quotaPct}%` }}
             />
           </div>
-          <div className="font-mono text-[11px] text-terminal-muted">UTC 日期：{quota.utcDate}</div>
+          <div className="font-mono text-[11px] text-terminal-muted">
+            {quota ? `UTC 日期：${quota.utcDate}` : "暂无后端数据 / 待接入配额接口"}
+          </div>
         </div>
 
         <div className="rounded-lg border border-ops-border bg-ops-panel p-4">
@@ -85,10 +94,10 @@ export function DecisionModule({
             <Sparkles className="h-4 w-4 text-ops-ok" />
           </div>
           <div className="mt-2 font-mono text-2xl font-semibold ops-tabular text-ops-ok">
-            {quota.cacheHitRatePct.toFixed(1)}%
+            {quota ? `${quota.cacheHitRatePct.toFixed(1)}%` : "—"}
           </div>
           <div className="mt-1 font-mono text-[11px] ops-tabular text-terminal-muted">
-            累计命中：{formatNumber(quota.totalHits)} 次
+            {quota ? `累计命中：${formatNumber(quota.totalHits)} 次` : "待接入汇总指标"}
           </div>
         </div>
 
@@ -98,7 +107,7 @@ export function DecisionModule({
             <Layers className="h-4 w-4 text-ops-p2" />
           </div>
           <div className="mt-2 font-mono text-2xl font-semibold ops-tabular text-terminal-text">
-            {formatNumber(quota.totalCacheEntries)}
+            {quota ? formatNumber(quota.totalCacheEntries) : "—"}
           </div>
           <div className="mt-1 font-mono text-[11px] text-terminal-muted">
             表：decision.prompt_cache
@@ -111,7 +120,7 @@ export function DecisionModule({
             <Cpu className="h-4 w-4 text-ops-teal" />
           </div>
           <div className="mt-2 font-mono text-2xl font-semibold ops-tabular text-ops-teal">
-            {formatBytes(quota.totalCacheBytes)}
+            {quota ? formatBytes(quota.totalCacheBytes) : "—"}
           </div>
           <div className="mt-1 font-mono text-[11px] text-terminal-muted">
             活跃 Skill：{activeSkill?.skillId ?? "—"}
@@ -125,6 +134,11 @@ export function DecisionModule({
           className="xl:col-span-2 border-ops-border bg-ops-panel"
         >
           <div className="space-y-2.5">
+            {skills.length === 0 && (
+              <p className="py-6 text-center text-xs text-terminal-muted">
+                暂无 Prompt Skill 模板数据。
+              </p>
+            )}
             {skills.map((skill) => {
               const selected = viewedSkill?.skillId === skill.skillId;
               return (
@@ -161,9 +175,10 @@ export function DecisionModule({
                         variant="secondary"
                         className="px-2.5 py-1 text-xs"
                         onClick={() => handleActivate(skill)}
+                        disabled={!canMutate}
                       >
                         <CheckCircle2 className="h-3.5 w-3.5 text-ops-teal" />
-                        切换为活跃模板
+                        {canMutate ? "切换为活跃模板" : "登录后可切换"}
                       </Button>
                     </div>
                   )}
@@ -214,6 +229,13 @@ export function DecisionModule({
               </tr>
             </thead>
             <tbody className="divide-y divide-ops-border/60">
+              {cacheEntries.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-xs text-terminal-muted">
+                    暂无后端缓存条目明细数据。
+                  </td>
+                </tr>
+              )}
               {cacheEntries.map((entry) => (
                 <tr key={entry.promptHash} className="hover:bg-ops-panel-alt/60">
                   <td className="py-2.5 pr-4 text-ops-teal">
@@ -227,7 +249,7 @@ export function DecisionModule({
                     {formatNumber(entry.hitCount)}
                   </td>
                   <td className="py-2.5 pr-4 text-right text-terminal-text">
-                    {formatBytes(entry.sizeBytes)}
+                    {entry.sizeBytes === null ? "—" : formatBytes(entry.sizeBytes)}
                   </td>
                   <td className="py-2.5 text-right text-terminal-muted">
                     {formatTimestamp(entry.lastHitAtMs)}

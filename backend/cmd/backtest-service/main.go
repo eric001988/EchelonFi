@@ -37,13 +37,13 @@ func loadHMACSecret(rt *backtest.Runtime, logger *slog.Logger) ([]byte, error) {
 		return out, nil
 	}
 	if strings.EqualFold(config.String("APP_ENV", "development"), "production") {
-		return nil, fmt.Errorf("BACKTEST_INTERNAL_HMAC_SECRET is required in production")
+		return nil, fmt.Errorf("INTERNAL_HMAC_SECRET (or BACKTEST_INTERNAL_HMAC_SECRET) is required in production")
 	}
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return nil, fmt.Errorf("generate ephemeral dev hmac secret: %w", err)
 	}
-	logger.Warn("BACKTEST_INTERNAL_HMAC_SECRET not set, using ephemeral development secret")
+	logger.Warn("INTERNAL_HMAC_SECRET and BACKTEST_INTERNAL_HMAC_SECRET not set, using ephemeral development secret (may mismatch gateway)")
 	return []byte(hex.EncodeToString(buf)), nil
 }
 

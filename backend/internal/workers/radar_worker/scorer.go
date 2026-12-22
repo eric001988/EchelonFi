@@ -252,8 +252,8 @@ func EvaluateTrader(
 		addCount       int
 		martingaleAdds int
 		pureOpenCount  int
-		maxLossAbs     float64
 		lastFillByCoin = make(map[string]TraderFill)
+		closedBatches  = make([]closedBatch, 0, 64)
 	)
 
 	equity := 0.0
@@ -302,11 +302,18 @@ func EvaluateTrader(
 				grossProfit += f.ClosedPnL
 			} else {
 				lossCount++
-				absLoss := math.Abs(f.ClosedPnL)
-				grossLossAbs += absLoss
-				if absLoss > maxLossAbs {
-					maxLossAbs = absLoss
-				}
+				grossLossAbs += math.Abs(f.ClosedPnL)
+			}
+			// 按同币种 + 60s 相邻平仓窗口聚合批次盈亏，减轻部分成交/碎单放大亏损不对称度。
+			if n := len(closedBatches); n > 0 && closedBatches[n-1].coin == f.Coin && f.FillTimeMs-closedBatches[n-1].lastTimeMs <= 60_000 {
+				closedBatches[n-1].pnl += f.ClosedPnL
+				closedBatches[n-1].lastTimeMs = f.FillTimeMs
+			} else {
+				closedBatches = append(closedBatches, closedBatch{
+					coin:       f.Coin,
+					lastTimeMs: f.FillTimeMs,
+					pnl:        f.ClosedPnL,
+				})
 			}
 			equity += f.ClosedPnL
 			if equity > peakEquity {
@@ -478,13 +485,7 @@ func EvaluateTrader(
 	if closedTrades > 0 {
 		openToCloseRatio = finiteSanitize(float64(pureOpenCount) / float64(closedTrades))
 	}
-	lossAsymmetryRatio := 0.0
-	if winCount > 0 && grossProfit > 0 {
-		avgWin := grossProfit / float64(winCount)
-		if avgWin > 0 {
-			lossAsymmetryRatio = finiteSanitize(maxLossAbs / avgWin)
-		}
-	}
+	lossAsymmetryRatio := computeBatchLossAsymmetry(closedBatches)
 	// 普通跟单者承受双边 13 bps（4.5 taker + 2.0 slip 每边）真实摩擦
 	takerFeeAdjustedEdgeBps := 0.0
 	if totalNotional > 0 {
@@ -552,36 +553,51 @@ func EvaluateTrader(
 		}
 	}
 
+	fillsTruncated := cand.FillsTruncated || totalFills >= 2000
+	primaryReason := ""
+	if len(reasons) > 0 {
+		primaryReason = reasons[0]
+	}
+	var roiPct *float64
+	if lastAccountValue > 0 {
+		v := finiteSanitize(netPnL / lastAccountValue * 100.0)
+		roiPct = &v
+	}
+
 	metricsSnapshot := map[string]any{
-		"trades_7d":              trades7d,
-		"trades_90d":             totalFills,
-		"closed_trades":          closedTrades,
-		"win_count":              winCount,
-		"loss_count":             lossCount,
-		"realized_pnl_usdc":      finiteSanitize(realizedPnL),
-		"funding_net_usdc":       finiteSanitize(fundingNet),
-		"net_pnl_usdc":           netPnL,
-		"total_fees_usdc":        finiteSanitize(totalFees),
-		"win_rate":               winRate,
-		"smoothed_win_rate":      smoothedWinRate,
-		"profit_factor":          profitFactor,
-		"profit_factor_smoothed": pfSmoothed,
-		"has_zero_loss_samples":  zeroLoss,
-		"avg_win_loss_ratio":     avgWinLossRatio,
-		"max_drawdown":           maxDrawdown,
-		"avg_leverage":           avgLeverage,
-		"taker_ratio":            takerRatio,
-		"retention_rate_60s":     retentionRate,
-		"wash_flip_ratio":        washFlipRatio,
-		"funding_dominance":      fundingDominance,
-		"martingale_add_ratio":       martingaleAddRatio,
-		"open_to_close_ratio":        openToCloseRatio,
-		"loss_asymmetry_ratio":       lossAsymmetryRatio,
+		"trades_7d":                   trades7d,
+		"trades_90d":                  totalFills,
+		"fills_truncated":             fillsTruncated,
+		"closed_trades":               closedTrades,
+		"win_count":                   winCount,
+		"loss_count":                  lossCount,
+		"realized_pnl_usdc":           finiteSanitize(realizedPnL),
+		"funding_net_usdc":            finiteSanitize(fundingNet),
+		"net_pnl_usdc":                netPnL,
+		"total_fees_usdc":             finiteSanitize(totalFees),
+		"account_value_usdc":          finiteSanitize(lastAccountValue),
+		"roi_pct":                     roiPct,
+		"win_rate":                    winRate,
+		"smoothed_win_rate":           smoothedWinRate,
+		"profit_factor":               profitFactor,
+		"profit_factor_smoothed":      pfSmoothed,
+		"has_zero_loss_samples":       zeroLoss,
+		"avg_win_loss_ratio":          avgWinLossRatio,
+		"max_drawdown":                maxDrawdown,
+		"avg_leverage":                avgLeverage,
+		"taker_ratio":                 takerRatio,
+		"retention_rate_60s":          retentionRate,
+		"wash_flip_ratio":             washFlipRatio,
+		"funding_dominance":           fundingDominance,
+		"martingale_add_ratio":        martingaleAddRatio,
+		"open_to_close_ratio":         openToCloseRatio,
+		"loss_asymmetry_ratio":        lossAsymmetryRatio,
 		"taker_fee_adjusted_edge_bps": takerFeeAdjustedEdgeBps,
-		"min_unrealized_ratio":       finiteSanitize(minUnrealizedRatio),
-		"distinct_coins":         len(distinctCoins),
-		"style_tag":              styleTag,
-		"anti_cheat_reasons":     reasons,
+		"min_unrealized_ratio":        finiteSanitize(minUnrealizedRatio),
+		"distinct_coins":              len(distinctCoins),
+		"style_tag":                   styleTag,
+		"primary_anti_cheat_reason":   primaryReason,
+		"anti_cheat_reasons":          reasons,
 	}
 	metricsJSON := MarshalRawJSON(metricsSnapshot)
 
@@ -647,6 +663,7 @@ func EvaluateTrader(
 		FillsEarliestMs:            earliestPtr,
 		FillsLatestMs:              latestPtr,
 		FillsCount90d:              totalFills,
+		FillsTruncated:             fillsTruncated,
 		AntiCheatStatus:            antiCheatStatus,
 		AntiCheatReasons:           reasons,
 		CopyabilityScore:           copyabilityScore,
@@ -675,10 +692,14 @@ func EvaluateTrader(
 		Tier:                  tier,
 		StyleTag:              styleTag,
 		CandidateStyleTag:     candStyleTag,
-		AntiCheatStatus:       antiCheatStatus,
-		AntiCheatReasons:      reasons,
-		DemotionReason:        demotionReason,
-		Trades7d:              trades7d,
+		AntiCheatStatus:        antiCheatStatus,
+		AntiCheatReasons:       reasons,
+		PrimaryAntiCheatReason: primaryReason,
+		DemotionReason:         demotionReason,
+		AccountValueUSDC:       finiteSanitize(lastAccountValue),
+		ROIPct:                 roiPct,
+		FillsTruncated:         fillsTruncated,
+		Trades7d:               trades7d,
 		Trades90d:             totalFills,
 		ClosedTrades:          closedTrades,
 		WinCount:              winCount,
@@ -709,6 +730,38 @@ func EvaluateTrader(
 		Candidate:             updatedCand,
 		Snapshot:              dailySnap,
 	}
+}
+
+type closedBatch struct {
+	coin       string
+	lastTimeMs int64
+	pnl        float64
+}
+
+func computeBatchLossAsymmetry(batches []closedBatch) float64 {
+	var (
+		winBatches  int
+		winSum      float64
+		maxLossAbs  float64
+	)
+	for _, b := range batches {
+		if b.pnl > 0 {
+			winBatches++
+			winSum += b.pnl
+		} else if b.pnl < 0 {
+			if abs := math.Abs(b.pnl); abs > maxLossAbs {
+				maxLossAbs = abs
+			}
+		}
+	}
+	if winBatches == 0 || winSum <= 0 {
+		return 0
+	}
+	avgWin := winSum / float64(winBatches)
+	if avgWin <= 0 {
+		return 0
+	}
+	return finiteSanitize(maxLossAbs / avgWin)
 }
 
 func isPositionIncreasing(f TraderFill) bool {

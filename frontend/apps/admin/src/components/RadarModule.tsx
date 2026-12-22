@@ -13,6 +13,7 @@ import { formatTimestamp, shortenHash, validateJsonObject } from "../lib/adminUt
 export interface RadarModuleProps {
   readonly rulesets: readonly RulesetView[];
   readonly candidates: readonly RadarCandidateView[];
+  readonly canMutate?: boolean;
   readonly onRequestConfirm: (req: ConfirmDialogRequest) => void;
   readonly onTriggerRescore: (params: {
     signalNetwork: NetworkModeLabel;
@@ -34,6 +35,7 @@ const CANDIDATE_FILTERS: readonly {
 export function RadarModule({
   rulesets,
   candidates,
+  canMutate = true,
   onRequestConfirm,
   onTriggerRescore,
 }: RadarModuleProps) {
@@ -41,6 +43,10 @@ export function RadarModule({
   const [network, setNetwork] = useState<NetworkModeLabel>("NETWORK_MODE_MAINNET");
   const activeRuleset = rulesets.find((r) => r.status === "active") ?? rulesets[0];
   const [selectedHash, setSelectedHash] = useState<string>(activeRuleset?.rulesetHash ?? "");
+  // 切换至 live 数据源后派生有效哈希，杜绝沿用旧/空 state。
+  const effectiveHash = rulesets.some((r) => r.rulesetHash === selectedHash)
+    ? selectedHash
+    : (activeRuleset?.rulesetHash ?? "");
 
   const filtered =
     statusFilter === "all" ? candidates : candidates.filter((c) => c.status === statusFilter);
@@ -54,7 +60,8 @@ export function RadarModule({
       : [];
 
   const handleOpenRescore = () => {
-    const hash = selectedHash || activeRuleset?.rulesetHash || "";
+    const hash = effectiveHash;
+    if (!canMutate || !hash) return;
     onRequestConfirm({
       title: "手动触发锦鲤雷达全量复算",
       description:
@@ -174,10 +181,12 @@ export function RadarModule({
               </label>
               <select
                 id="radar-ruleset-select"
-                value={selectedHash}
+                value={effectiveHash}
                 onChange={(e) => setSelectedHash(e.target.value)}
-                className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text focus:border-ops-teal focus:outline-none"
+                disabled={rulesets.length === 0}
+                className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text focus:border-ops-teal focus:outline-none disabled:opacity-60"
               >
+                {rulesets.length === 0 && <option value="">暂无可选规则集</option>}
                 {rulesets.map((r) => (
                   <option key={r.rulesetHash} value={r.rulesetHash}>
                     [{r.status}] {r.name} ({shortenHash(r.rulesetHash, 8, 4)})
@@ -186,14 +195,19 @@ export function RadarModule({
               </select>
             </div>
             <p className="leading-relaxed text-terminal-muted">
-              复算任务以异步队列执行并携带幂等键，过程日志可经{" "}
-              <span className="font-mono text-terminal-text">WatchJobLogs</span> 追踪。
+              复算任务以异步队列执行并携带幂等键（当前控制台暂未内置{" "}
+              <span className="font-mono text-terminal-text">WatchJobLogs</span> 实时日志视图）。
             </p>
           </div>
 
-          <Button variant="primary" className="w-full" onClick={handleOpenRescore}>
+          <Button
+            variant="primary"
+            className="w-full"
+            onClick={handleOpenRescore}
+            disabled={!canMutate || !effectiveHash}
+          >
             <Play className="h-3.5 w-3.5" />
-            触发雷达复算
+            {canMutate ? "触发雷达复算" : "登录后可触发复算"}
           </Button>
         </Card>
       </div>
@@ -236,6 +250,15 @@ export function RadarModule({
               </tr>
             </thead>
             <tbody className="divide-y divide-ops-border/60">
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-6 text-center text-xs text-terminal-muted">
+                    {candidates.length === 0
+                      ? "暂无后端数据 / 待接入锦鲤候选池管理查询接口"
+                      : "当前筛选下暂无候选记录。"}
+                  </td>
+                </tr>
+              )}
               {filtered.map((c) => {
                 const badgeTone =
                   c.status === "active" ? "online" : c.status === "pending" ? "pending" : "offline";

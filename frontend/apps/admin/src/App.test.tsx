@@ -10,15 +10,17 @@ import {
 } from "./lib/adminApi.js";
 import type { AdminModuleId, AgentHealthView } from "./lib/adminTypes.js";
 import {
+  decodeJwtPayload,
   evaluateDiskWatermark,
   findForbiddenAgentFields,
   formatRemainingCountdown,
+  mapTaxonomySeverity,
   sanitizeAgentList,
   summarizeJsonChanges,
   validateJsonObject,
   verifyExpectedDigest,
 } from "./lib/adminUtils.js";
-import { createAdminSnapshot } from "./lib/mockData.js";
+import { createAdminSnapshot, createEmptyAdminSnapshot } from "./lib/mockData.js";
 
 describe("admin 治理控制台：6 大模块导航与渲染", () => {
   const snapshot = createAdminSnapshot();
@@ -77,7 +79,7 @@ describe("admin 治理控制台：6 大模块导航与渲染", () => {
       tokens: [
         "数据源注册表",
         "风险分类字典",
-        "资产别名映射表",
+        "运行时热配置",
         "ops.runtime_configs 热更新表单",
         "config_hot_reload",
       ],
@@ -304,5 +306,84 @@ describe("30d Agent 健康表无敏感字段红线", () => {
     );
     expect(cd.tier).toBe("urgent");
     expect(cd.label).toBe("2 天 4 小时");
+  });
+});
+
+describe("Wave 2A：零 Mock 回退、数字等级映射与 JWT 解析", () => {
+  it("默认未传 initialSnapshot 时展示空态与登录后操作限制", () => {
+    const html = renderToStaticMarkup(<AdminConsole initialModule="overview" />);
+    expect(html).toContain("待登录");
+    expect(html).toContain("暂无服务健康实例数据");
+    expect(html).toContain("暂无后端数据 / 待接入全量币种同步汇总接口");
+    expect(html).not.toContain("staging_tmp");
+  });
+
+  it("mapTaxonomySeverity 正确映射后端数字等级 0/1/2/3 与语义文本", () => {
+    expect(mapTaxonomySeverity("3")).toEqual({ severity: "P0", label: "P0 (3)" });
+    expect(mapTaxonomySeverity("2")).toEqual({ severity: "P1", label: "P1 (2)" });
+    expect(mapTaxonomySeverity("1")).toEqual({ severity: "P2", label: "P2 (1)" });
+    expect(mapTaxonomySeverity("0")).toEqual({ severity: "P2", label: "常规 (0)" });
+    expect(mapTaxonomySeverity("P0")).toEqual({ severity: "P0", label: "P0" });
+    expect(mapTaxonomySeverity("P1")).toEqual({ severity: "P1", label: "P1" });
+  });
+
+  it("evaluateDiskWatermark 在宿主机 statfs 未采集时退回 ClickHouse 口径", () => {
+    const ev = evaluateDiskWatermark(18.5, null);
+    expect(ev.effectiveFreePct).toBe(18.5);
+    expect(ev.alertLevel).toBe("warning");
+    expect(ev.severity).toBe("P2");
+  });
+
+  it("decodeJwtPayload 正确解析 base64url JWT claims 并拒绝非法令牌", () => {
+    const encode = (obj: object) => Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
+    const token = `${encode({ alg: "RS256" })}.${encode({
+      sub: "ops-1",
+      wallet_address: "0xabc",
+      roles: ["admin"],
+      exp: 1800000000,
+    })}.sig`;
+    expect(decodeJwtPayload(token)).toEqual({
+      sub: "ops-1",
+      walletAddress: "0xabc",
+      roles: ["admin"],
+      expMs: 1800000000000,
+    });
+    expect(decodeJwtPayload("not-a-jwt")).toBeNull();
+  });
+
+  it("空快照中各模块均显式展示待接入/空态提示且 discarded 死信不再误显待处理", () => {
+    const empty = createEmptyAdminSnapshot(1_700_000_000_000);
+    expect(
+      renderToStaticMarkup(<AdminConsole initialModule="radar" initialSnapshot={empty} />),
+    ).toContain("暂无后端数据 / 待接入锦鲤候选池管理查询接口");
+    expect(
+      renderToStaticMarkup(<AdminConsole initialModule="decision" initialSnapshot={empty} />),
+    ).toContain("暂无后端数据 / 待接入配额接口");
+
+    const withDiscarded = {
+      ...empty,
+      deadLetters: [
+        {
+          id: "dlq-disc",
+          eventId: "evt-1",
+          originalStream: "CMD_WORK",
+          originalSubject: "cmd.test",
+          consumerName: "cg",
+          contractDigest: "sha256:00",
+          schemaFingerprint: "fp",
+          failureReason: "bad",
+          deliverCount: 5,
+          status: "discarded" as const,
+          replayedBy: "",
+          createdAtMs: 1_700_000_000_000,
+          replayedAtMs: 0,
+        },
+      ],
+    };
+    const opsHtml = renderToStaticMarkup(
+      <AdminConsole initialModule="ops" initialSnapshot={withDiscarded} />,
+    );
+    expect(opsHtml).toContain("已丢弃");
+    expect(opsHtml).not.toContain("待处理");
   });
 });

@@ -94,6 +94,12 @@ SET status = CASE WHEN attempt_count >= max_attempts THEN 'escalated_emergency' 
 WHERE id = $1
 RETURNING *;
 
+-- name: ListPendingRepairTasks :many
+SELECT * FROM engine.stop_loss_repair_tasks
+WHERE status IN ('pending', 'processing')
+ORDER BY next_retry_at ASC, created_at ASC
+LIMIT $1;
+
 -- name: InsertReclaimTask :one
 INSERT INTO engine.reclaim_tasks (
     execution_network, user_id, source_account_id, source_account_address,

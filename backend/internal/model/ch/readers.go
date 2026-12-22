@@ -768,3 +768,435 @@ func normalizeLimit(limit, fallback uint32) uint32 {
 	}
 	return limit
 }
+
+const queryMacroIndicesByNamePITSQL = `
+SELECT
+    index_name,
+    value_num,
+    classification,
+    published_at_ms,
+    ingested_at_ms,
+    effective_available_at_ms,
+    is_backfilled,
+    source
+FROM echelonfi.v_intel_macro_indices_pit(
+    index_name = @index_name,
+    from_ms = @from_ms,
+    cutoff_ms = @cutoff_ms
+)
+ORDER BY published_at_ms DESC, index_name ASC
+LIMIT @limit`
+
+const queryAllMacroIndicesPITSQL = `
+SELECT
+    index_name,
+    value_num,
+    classification,
+    published_at_ms,
+    ingested_at_ms,
+    effective_available_at_ms,
+    is_backfilled,
+    source
+FROM echelonfi.intel_macro_indices
+WHERE published_at_ms >= @from_ms
+  AND published_at_ms <= @cutoff_ms
+  AND effective_available_at_ms <= @cutoff_ms
+ORDER BY index_name, published_at_ms, ingested_at_ms DESC
+LIMIT 1 BY index_name, published_at_ms`
+
+// ReadMacroIndicesPIT 读取严格满足双时间戳 PIT 边界的宏观指数（indexName 非空时走 v_intel_macro_indices_pit，为空时使用 LIMIT 1 BY 查全部指数，零裸 FINAL）。
+func (c *Client) ReadMacroIndicesPIT(ctx context.Context, indexName string, fromMs, cutoffMs int64, limit uint32) (result []IntelMacroIndexRow, retErr error) {
+	limit = normalizeLimit(limit, 200)
+	trimmed := strings.TrimSpace(indexName)
+	var (
+		rows interface {
+			Next() bool
+			Scan(dest ...any) error
+			Err() error
+			Close() error
+		}
+		err error
+	)
+	if trimmed != "" {
+		rows, err = c.conn.Query(ctx, queryMacroIndicesByNamePITSQL,
+			clickhouse.Named("index_name", trimmed),
+			clickhouse.Named("from_ms", fromMs),
+			clickhouse.Named("cutoff_ms", cutoffMs),
+			clickhouse.Named("limit", limit),
+		)
+	} else {
+		sql := queryAllMacroIndicesPITSQL + "\nLIMIT @limit"
+		rows, err = c.conn.Query(ctx, sql,
+			clickhouse.Named("from_ms", fromMs),
+			clickhouse.Named("cutoff_ms", cutoffMs),
+			clickhouse.Named("limit", limit),
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query macro indices pit: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close macro indices rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]IntelMacroIndexRow, 0)
+	for rows.Next() {
+		var item IntelMacroIndexRow
+		if scanErr := rows.Scan(
+			&item.IndexName,
+			&item.ValueNum,
+			&item.Classification,
+			&item.PublishedAtMs,
+			&item.IngestedAtMs,
+			&item.EffectiveAvailableAtMs,
+			&item.IsBackfilled,
+			&item.Source,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan macro index row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate macro index rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryIntelAssetCategoryEventsPITSQL = `
+SELECT
+    item_id,
+    source,
+    asset_symbol,
+    event_category,
+    source_category,
+    asset_class,
+    impact_scope,
+    severity_level,
+    sentiment_score,
+    event_dedup_bucket,
+    published_at_ms,
+    ingested_at_ms,
+    effective_available_at_ms,
+    is_backfilled,
+    classifier_hash
+FROM echelonfi.intel_asset_category_events
+WHERE published_at_ms >= @from_ms
+  AND published_at_ms <= @cutoff_ms
+  AND effective_available_at_ms <= @cutoff_ms
+  AND (@asset_symbol = '' OR asset_symbol = @asset_symbol)
+  AND (@event_category = '' OR event_category = @event_category)
+ORDER BY published_at_ms DESC, item_id ASC
+LIMIT @limit`
+
+// ReadIntelAssetCategoryEventsPIT 按双时间戳 PIT 边界读取脱敏资产事件展开表（MergeTree 无 FINAL）。
+func (c *Client) ReadIntelAssetCategoryEventsPIT(ctx context.Context, assetSymbol, eventCategory string, fromMs, cutoffMs int64, limit uint32) (result []IntelAssetCategoryEventRow, retErr error) {
+	limit = normalizeLimit(limit, 200)
+	rows, err := c.conn.Query(ctx, queryIntelAssetCategoryEventsPITSQL,
+		clickhouse.Named("from_ms", fromMs),
+		clickhouse.Named("cutoff_ms", cutoffMs),
+		clickhouse.Named("asset_symbol", strings.TrimSpace(assetSymbol)),
+		clickhouse.Named("event_category", strings.TrimSpace(eventCategory)),
+		clickhouse.Named("limit", limit),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query intel_asset_category_events pit: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close intel_asset_category_events rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]IntelAssetCategoryEventRow, 0)
+	for rows.Next() {
+		var item IntelAssetCategoryEventRow
+		if scanErr := rows.Scan(
+			&item.ItemID,
+			&item.Source,
+			&item.AssetSymbol,
+			&item.EventCategory,
+			&item.SourceCategory,
+			&item.AssetClass,
+			&item.ImpactScope,
+			&item.SeverityLevel,
+			&item.SentimentScore,
+			&item.EventDedupBucket,
+			&item.PublishedAtMs,
+			&item.IngestedAtMs,
+			&item.EffectiveAvailableAtMs,
+			&item.IsBackfilled,
+			&item.ClassifierHash,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan intel_asset_category_events row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate intel_asset_category_events rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryModelDecisionByIDSQL = `
+SELECT
+    decision_id,
+    signal_id,
+    user_id,
+    subscription_id,
+    network,
+    mode,
+    experiment_round_id,
+    as_of_ms,
+    trader_address,
+    coin,
+    asset_class,
+    side,
+    signal_action,
+    risk_preference,
+    model_name,
+    assembler_hash,
+    questions_hash,
+    matched_skill_ids,
+    skill_digests,
+    prompt_hash,
+    features_json,
+    assembled_prompt_input,
+    questions_json,
+    model_status,
+    latency_ms,
+    response_json,
+    error_message,
+    follow_probability,
+    risk_score_1_to_5,
+    raw_expected_multiplier,
+    max_open_slippage_bps,
+    final_action,
+    final_size_multiplier,
+    is_boosted,
+    decision_basis,
+    hard_veto_reasons,
+    created_at_ms
+FROM echelonfi.model_decisions
+WHERE decision_id = @decision_id
+LIMIT 1`
+
+// ReadModelDecisionByID 按 decision_id 精确点查不可变模型决策记录（MergeTree 无 FINAL）。
+func (c *Client) ReadModelDecisionByID(ctx context.Context, decisionID string) (out DecisionLogRow, found bool, retErr error) {
+	rows, err := c.conn.Query(ctx, queryModelDecisionByIDSQL, clickhouse.Named("decision_id", strings.TrimSpace(decisionID)))
+	if err != nil {
+		return DecisionLogRow{}, false, fmt.Errorf("query model_decisions by id: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close model_decisions by id rows: %w", closeErr)
+		}
+	}()
+	if !rows.Next() {
+		if iterErr := rows.Err(); iterErr != nil {
+			return DecisionLogRow{}, false, fmt.Errorf("iterate model_decisions by id: %w", iterErr)
+		}
+		return DecisionLogRow{}, false, nil
+	}
+	var item DecisionLogRow
+	if scanErr := rows.Scan(
+		&item.DecisionID,
+		&item.SignalID,
+		&item.UserID,
+		&item.SubscriptionID,
+		&item.Network,
+		&item.Mode,
+		&item.ExperimentRoundID,
+		&item.AsOfMs,
+		&item.TraderAddress,
+		&item.Coin,
+		&item.AssetClass,
+		&item.Side,
+		&item.SignalAction,
+		&item.RiskPreference,
+		&item.ModelName,
+		&item.AssemblerHash,
+		&item.QuestionsHash,
+		&item.MatchedSkillIDs,
+		&item.SkillDigests,
+		&item.PromptHash,
+		&item.FeaturesJSON,
+		&item.AssembledPromptInput,
+		&item.QuestionsJSON,
+		&item.ModelStatus,
+		&item.LatencyMs,
+		&item.ResponseJSON,
+		&item.ErrorMessage,
+		&item.FollowProbability,
+		&item.RiskScore1To5,
+		&item.RawExpectedMultiplier,
+		&item.MaxOpenSlippageBps,
+		&item.FinalAction,
+		&item.FinalSizeMultiplier,
+		&item.IsBoosted,
+		&item.DecisionBasis,
+		&item.HardVetoReasons,
+		&item.CreatedAtMs,
+	); scanErr != nil {
+		return DecisionLogRow{}, false, fmt.Errorf("scan model_decisions by id row: %w", scanErr)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return DecisionLogRow{}, false, fmt.Errorf("iterate model_decisions by id: %w", iterErr)
+	}
+	return item, true, nil
+}
+
+const queryTraderFundingDedupSQL = `
+SELECT
+    network,
+    trader_address,
+    coin,
+    funding_time_ms,
+    usdc_amount,
+    szi,
+    funding_rate,
+    n_samples,
+    ingested_at_ms,
+    source
+FROM echelonfi.v_trader_funding_payments_dedup(
+    network = @network,
+    trader = @trader,
+    from_ms = @from_ms,
+    to_ms = @to_ms
+)
+ORDER BY funding_time_ms ASC, coin ASC`
+
+// QueryTraderFundingDedup 通过 LIMIT 1 BY 去重视图读取交易者资金费收支记录（零裸 FINAL）。
+func (c *Client) QueryTraderFundingDedup(ctx context.Context, network, trader string, fromMs, toMs int64) (result []TraderFundingPaymentRow, retErr error) {
+	rows, err := c.conn.Query(ctx, queryTraderFundingDedupSQL,
+		clickhouse.Named("network", defaultStr(network, "mainnet")),
+		clickhouse.Named("trader", strings.ToLower(strings.TrimSpace(trader))),
+		clickhouse.Named("from_ms", fromMs),
+		clickhouse.Named("to_ms", toMs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query v_trader_funding_payments_dedup: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close v_trader_funding_payments_dedup rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]TraderFundingPaymentRow, 0)
+	for rows.Next() {
+		var item TraderFundingPaymentRow
+		if scanErr := rows.Scan(
+			&item.Network,
+			&item.TraderAddress,
+			&item.Coin,
+			&item.FundingTimeMs,
+			&item.USDCAmount,
+			&item.Szi,
+			&item.FundingRate,
+			&item.NSamples,
+			&item.IngestedAtMs,
+			&item.Source,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan v_trader_funding_payments_dedup row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate v_trader_funding_payments_dedup rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryTraderSnapshotsDedupSQL = `
+SELECT
+    network,
+    trader_address,
+    snapshot_time_ms,
+    ingested_at_ms,
+    account_abstraction,
+    account_value,
+    spot_usdc_usd,
+    spot_usdc_hold_usd,
+    spot_usdc_available_usd,
+    effective_account_value,
+    total_ntl_pos,
+    total_raw_usd,
+    total_margin_used,
+    cross_maintenance_margin_used,
+    withdrawable,
+    total_unrealized_pnl,
+    unrealized_pnl_ratio,
+    perp_unrealized_pnl_ratio,
+    perp_net_delta_ratio,
+    spot_non_usdc_ntl_usd,
+    spot_perp_hedge_ratio,
+    open_positions_count,
+    max_position_leverage,
+    positions_json,
+    source
+FROM echelonfi.v_trader_position_snapshots_dedup(
+    network = @network,
+    trader = @trader,
+    from_ms = @from_ms,
+    to_ms = @to_ms
+)
+ORDER BY snapshot_time_ms ASC`
+
+// QueryTraderSnapshotsDedup 通过 LIMIT 1 BY 去重视图读取交易者持仓快照记录（零裸 FINAL）。
+func (c *Client) QueryTraderSnapshotsDedup(ctx context.Context, network, trader string, fromMs, toMs int64) (result []TraderPositionSnapshotRow, retErr error) {
+	rows, err := c.conn.Query(ctx, queryTraderSnapshotsDedupSQL,
+		clickhouse.Named("network", defaultStr(network, "mainnet")),
+		clickhouse.Named("trader", strings.ToLower(strings.TrimSpace(trader))),
+		clickhouse.Named("from_ms", fromMs),
+		clickhouse.Named("to_ms", toMs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query v_trader_position_snapshots_dedup: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close v_trader_position_snapshots_dedup rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]TraderPositionSnapshotRow, 0)
+	for rows.Next() {
+		var item TraderPositionSnapshotRow
+		if scanErr := rows.Scan(
+			&item.Network,
+			&item.TraderAddress,
+			&item.SnapshotTimeMs,
+			&item.IngestedAtMs,
+			&item.AccountAbstraction,
+			&item.AccountValue,
+			&item.SpotUSDCUSD,
+			&item.SpotUSDCHoldUSD,
+			&item.SpotUSDCAvailableUSD,
+			&item.EffectiveAccountValue,
+			&item.TotalNtlPos,
+			&item.TotalRawUSD,
+			&item.TotalMarginUsed,
+			&item.CrossMaintenanceMarginUsed,
+			&item.Withdrawable,
+			&item.TotalUnrealizedPnl,
+			&item.UnrealizedPnlRatio,
+			&item.PerpUnrealizedPnlRatio,
+			&item.PerpNetDeltaRatio,
+			&item.SpotNonUSDCNtlUSD,
+			&item.SpotPerpHedgeRatio,
+			&item.OpenPositionsCount,
+			&item.MaxPositionLeverage,
+			&item.PositionsJSON,
+			&item.Source,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan v_trader_position_snapshots_dedup row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate v_trader_position_snapshots_dedup rows: %w", iterErr)
+	}
+	return result, nil
+}

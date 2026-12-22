@@ -46,10 +46,12 @@ const (
 	DefaultDrainTimeout = 30 * time.Second
 	// DefaultFeatureLookbackMs 为锦鲤历史成交特征回看窗口（7 天）。
 	DefaultFeatureLookbackMs int64 = 7 * 24 * 60 * 60 * 1000
-	// DefaultCandleInterval 为默认已收盘 K 线周期。
-	DefaultCandleInterval = "15m"
-	// DefaultCandleLimit 为注入提示词的近期已收盘 K 线最大根数。
-	DefaultCandleLimit = 16
+	// DefaultCandleInterval 为默认主已收盘 K 线周期（与回测 1h 指标口径严格一致）。
+	DefaultCandleInterval = "1h"
+	// DefaultCandleLimit 为注入提示词的近期已收盘 1h K 线最大根数。
+	DefaultCandleLimit = 80
+	// DefaultCandle15mLimit 为注入提示词的近期已收盘 15m K 线最大根数。
+	DefaultCandle15mLimit = 32
 	// DefaultIntelLookbackMs 为脱敏情报回看窗口（24 小时）。
 	DefaultIntelLookbackMs int64 = 24 * 60 * 60 * 1000
 	// DefaultMaxOpenSlippageBps 为缺失用户配置时的报错边界，禁止静默退化。
@@ -121,6 +123,8 @@ const (
 	ModelStatusHangGuard = "hang_guard"
 	// ModelStatusQuotaExceeded 表示用户 UTC 日配额已耗尽。
 	ModelStatusQuotaExceeded = "quota_exceeded"
+	// ModelStatusRateLimited 表示上游返回 429 且重试等待超出剩余超时预算。
+	ModelStatusRateLimited = "rate_limited"
 )
 
 var (
@@ -134,6 +138,8 @@ var (
 	ErrNilDependency = errors.New("decision_worker: required dependency is nil")
 	// ErrRetryableGemini 表示可重试的 Gemini 临时故障。
 	ErrRetryableGemini = errors.New("decision_worker: retryable gemini error")
+	// ErrRateLimitedGemini 表示上游限流且 retryHint 超出剩余期限，需快速失败避免占满并发槽。
+	ErrRateLimitedGemini = errors.New("decision_worker: gemini rate limited")
 )
 
 // Config 定义 decision-worker 运行配置。
@@ -300,6 +306,8 @@ func (c Config) withDefaults() Config {
 type EvalRequest struct {
 	DecisionID             string          `json:"decision_id,omitempty"`
 	SignalID               string          `json:"signal_id"`
+	SourceTID              int64           `json:"source_tid,omitempty"`
+	LegSeq                 uint32          `json:"leg_seq,omitempty"`
 	UserID                 string          `json:"user_id"`
 	SubscriptionID         string          `json:"subscription_id"`
 	SignalNetwork          string          `json:"signal_network"`
@@ -413,17 +421,19 @@ type QuotaManager interface {
 
 // TradeFeature 表示 PIT 约束下的单条历史成交特征。
 type TradeFeature struct {
-	Coin         string          `json:"coin"`
-	Side         string          `json:"side"`
-	Dir          string          `json:"dir"`
-	Px           decimal.Decimal `json:"px"`
-	Sz           decimal.Decimal `json:"sz"`
-	NotionalUSD  decimal.Decimal `json:"notional_usd"`
-	ClosedPnl    decimal.Decimal `json:"closed_pnl"`
-	Fee          decimal.Decimal `json:"fee"`
-	Crossed      bool            `json:"crossed"`
-	FillTimeMs   int64           `json:"fill_time_ms"`
-	IngestedAtMs int64           `json:"ingested_at_ms"`
+	Tid           uint64          `json:"tid,omitempty"`
+	Coin          string          `json:"coin"`
+	Side          string          `json:"side"`
+	Dir           string          `json:"dir"`
+	Px            decimal.Decimal `json:"px"`
+	Sz            decimal.Decimal `json:"sz"`
+	NotionalUSD   decimal.Decimal `json:"notional_usd"`
+	StartPosition decimal.Decimal `json:"start_position,omitempty"`
+	ClosedPnl     decimal.Decimal `json:"closed_pnl"`
+	Fee           decimal.Decimal `json:"fee"`
+	Crossed       bool            `json:"crossed"`
+	FillTimeMs    int64           `json:"fill_time_ms"`
+	IngestedAtMs  int64           `json:"ingested_at_ms"`
 }
 
 // CandleFeature 表示 PIT 约束下的单根已收盘 K 线特征。
@@ -566,10 +576,23 @@ type GeminiCaller interface {
 	Evaluate(ctx context.Context, req GeminiRequest) (GeminiResponse, error)
 }
 
+// OpenDecisionWire 与 copy_engine wireDecisionPayload 契约逐字段对齐。
+type OpenDecisionWire struct {
+	DecisionID          string `json:"decision_id"`
+	Action              string `json:"action"`
+	SlippageBand        string `json:"slippage_band"`
+	MaxOpenSlippageBps  uint32 `json:"max_open_slippage_bps"`
+	PositionSizeFactor  string `json:"position_size_factor,omitempty"`
+	DegradedToRuleLayer bool   `json:"degraded_to_rule_layer,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+}
+
 // OpenCopyOrderEvent 为放行开/加仓后回流 fast.copy.open 的载荷。
 type OpenCopyOrderEvent struct {
 	DecisionID           string                        `json:"decision_id"`
 	SignalID             string                        `json:"signal_id"`
+	SourceTID            int64                         `json:"source_tid,omitempty"`
+	LegSeq               uint32                        `json:"leg_seq,omitempty"`
 	UserID               string                        `json:"user_id"`
 	SubscriptionID       string                        `json:"subscription_id"`
 	SignalNetwork        string                        `json:"signal_network"`
@@ -577,6 +600,7 @@ type OpenCopyOrderEvent struct {
 	WhaleAddress         string                        `json:"whale_address"`
 	Coin                 string                        `json:"coin"`
 	Side                 string                        `json:"side"`
+	SignalKind           string                        `json:"signal_kind"`
 	SignalAction         string                        `json:"signal_action"`
 	SignalTimeMs         int64                         `json:"signal_time_ms"`
 	WhalePx              decimal.Decimal               `json:"whale_px"`
@@ -592,7 +616,9 @@ type OpenCopyOrderEvent struct {
 	DegradedToRuleLayer  bool                          `json:"degraded_to_rule_layer"`
 	CacheHit             bool                          `json:"cache_hit"`
 	ConfigDigest         string                        `json:"config_digest"`
+	ContractDigest       string                        `json:"contract_digest,omitempty"`
 	DecidedAtMs          int64                         `json:"decided_at_ms"`
+	Decision             *OpenDecisionWire             `json:"decision,omitempty"`
 }
 
 // DecisionRecordedEvent 为回流 evt.decision.recorded 的精简事件载荷。

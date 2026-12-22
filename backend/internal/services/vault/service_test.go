@@ -281,15 +281,90 @@ func TestServiceHMACAndProbesAndAllRPCs(t *testing.T) {
 		t.Fatalf("health error leaked ciphertext: %s", healthResp.Msg.GetLastRenewError())
 	}
 
-	// RPC 10: VaultForceRotateAgent。
+	// RPC 10: VaultForceRotateAgent（越权拦截 + 管理员放行）。
+	otherUser, err := repo.GetOrCreateUserByAddress(ctx, "0x7777777777777777777777777777777777777777", "privy-other", now)
+	if err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	if _, permErr := client.VaultForceRotateAgent(ctx, connect.NewRequest(&internalpb.VaultForceRotateAgentRequest{
+		AccountId:        ens1.Msg.GetFundingAccountId(),
+		ExecutionNetwork: common.NetworkMode_NETWORK_MODE_TESTNET,
+		Actor:            otherUser.ID,
+		Reason:           "unauthorized rotation attempt",
+		IdempotencyKey:   "rot-unauth",
+	})); connect.CodeOf(permErr) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied for cross-user rotate, got %v", permErr)
+	}
+	adminUser, err := repo.GetOrCreateUserByAddress(ctx, "0x8888888888888888888888888888888888888888", "privy-admin", now)
+	if err != nil {
+		t.Fatalf("create admin user: %v", err)
+	}
+	adminUser.Role = "admin"
+	repo.users[adminUser.ID] = adminUser
+
 	rotResp, err := client.VaultForceRotateAgent(ctx, connect.NewRequest(&internalpb.VaultForceRotateAgentRequest{
 		AccountId:        ens1.Msg.GetFundingAccountId(),
 		ExecutionNetwork: common.NetworkMode_NETWORK_MODE_TESTNET,
-		Actor:            "admin-1",
+		Actor:            adminUser.ID,
 		Reason:           "manual rotation test",
 		IdempotencyKey:   "rot-1",
 	}))
 	if err != nil || rotResp.Msg.GetFenceToken() != 2 || rotResp.Msg.GetRenewState() != string(RenewPhaseSucceeded) {
 		t.Fatalf("VaultForceRotateAgent failed: resp=%v err=%v", rotResp, err)
+	}
+
+	// 安全回归：ReclaimIsolatedAccount 拒绝非隔离子账户、跨网与任意外部目标地址。
+	if _, badTypeErr := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
+		SubjectId:            userID,
+		ExecutionNetwork:     common.NetworkMode_NETWORK_MODE_TESTNET,
+		SourceAccountId:      ens1.Msg.GetFundingAccountId(),
+		TargetFundingAddress: ens1.Msg.GetFundingAddress(),
+		IdempotencyKey:       "reclaim-bad-type",
+	})); connect.CodeOf(badTypeErr) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected CodeFailedPrecondition for non-isolated source, got %v", badTypeErr)
+	}
+	if _, badNetErr := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
+		SubjectId:            userID,
+		ExecutionNetwork:     common.NetworkMode_NETWORK_MODE_MAINNET,
+		SourceAccountId:      isoResp.Msg.GetIsolatedAccountId(),
+		TargetFundingAddress: ens1.Msg.GetFundingAddress(),
+		IdempotencyKey:       "reclaim-bad-net",
+	})); connect.CodeOf(badNetErr) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected CodeFailedPrecondition for cross-network reclaim, got %v", badNetErr)
+	}
+	if _, badDestErr := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
+		SubjectId:            userID,
+		ExecutionNetwork:     common.NetworkMode_NETWORK_MODE_TESTNET,
+		SourceAccountId:      isoResp.Msg.GetIsolatedAccountId(),
+		TargetFundingAddress: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+		IdempotencyKey:       "reclaim-bad-dest",
+	})); connect.CodeOf(badDestErr) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied for arbitrary target address, got %v", badDestErr)
+	}
+
+	// 安全回归：IssueSessionToken 超大 TTL 拒绝。
+	if _, ttlErr := client.IssueSessionToken(ctx, connect.NewRequest(&internalpb.IssueSessionTokenRequest{
+		SubjectId:  "sub-direct",
+		Roles:      []string{"user"},
+		TtlSeconds: 999999,
+	})); connect.CodeOf(ttlErr) != connect.CodeInvalidArgument {
+		t.Fatalf("expected CodeInvalidArgument for excessive TTL, got %v", ttlErr)
+	}
+
+	// 安全回归：提现验签兼容带尾零金额 "100.00"。
+	wdMsgZeros := BuildWithdrawMessage(userID, dest, "100.00", NetworkTestnet, "wd-zeros")
+	wdSigZeros, err := vaultcore.SignPersonalMessage(walletPriv, wdMsgZeros)
+	if err != nil {
+		t.Fatalf("sign withdraw zeros: %v", err)
+	}
+	if _, wdZerosErr := client.ExecuteWithdraw(ctx, connect.NewRequest(&internalpb.ExecuteWithdrawRequest{
+		SubjectId:          userID,
+		ExecutionNetwork:   common.NetworkMode_NETWORK_MODE_TESTNET,
+		AmountUsdc:         "100.00",
+		DestinationAddress: dest,
+		OwnerSignature:     wdSigZeros,
+		IdempotencyKey:     "wd-zeros",
+	})); wdZerosErr != nil {
+		t.Fatalf("ExecuteWithdraw with trailing zeros failed: %v", wdZerosErr)
 	}
 }

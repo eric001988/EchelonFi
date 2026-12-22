@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"echelonfi/internal/model/ch"
+	"echelonfi/internal/model/pg"
 	"echelonfi/internal/platform/metrics"
 	"echelonfi/pkg/marketcandles"
 	"echelonfi/pkg/netpool"
@@ -23,7 +24,17 @@ import (
 const (
 	CandleRuntimeConfigNamespace = "collector.candles.runtime"
 	runtimeConfigReloadInterval  = 30 * time.Second
+	maxConsecutiveRenewFailures  = 3
 )
+
+type candleRuntimeSnapshot struct {
+	CandleConcurrency            int
+	CandleWriteBatchRows         int
+	HistoryBackfillDays          int
+	HistoryBackfillCoinsPerCycle int
+	FallbackCandles              marketcandles.Config
+	ProxyPool                    netpool.Config
+}
 
 // CandleRuntimeOverrides 映射 ops.runtime_configs 中 collector.candles.runtime 的可热调字段。
 type CandleRuntimeOverrides struct {
@@ -133,8 +144,9 @@ type Worker struct {
 	coinsMu          sync.RWMutex
 	coins            []string
 	backfillCursor   int
-	fundingCursor    int
-	traderCursor     int
+	fundingCursor    atomic.Int64
+	traderCursor     atomic.Int64
+	candleRTCfg      atomic.Pointer[candleRuntimeSnapshot]
 	rtMu             sync.Mutex
 	lastConfigCheck  time.Time
 	lastConfigDigest string
@@ -189,6 +201,14 @@ func New(cfg Config, deps Deps, logger *slog.Logger) (*Worker, error) {
 		fundingCfg:     defaultFundingRuntimeConfig(),
 		tradersCfg:     defaultTradersRuntimeConfig(),
 	}
+	w.candleRTCfg.Store(&candleRuntimeSnapshot{
+		CandleConcurrency:            norm.CandleConcurrency,
+		CandleWriteBatchRows:         norm.CandleWriteBatchRows,
+		HistoryBackfillDays:          norm.HistoryBackfillDays,
+		HistoryBackfillCoinsPerCycle: norm.HistoryBackfillCoinsPerCycle,
+		FallbackCandles:              norm.FallbackCandles,
+		ProxyPool:                    norm.ProxyPool,
+	})
 
 	sender := &tradeBatchSender{
 		writer: deps.CHWriter,
@@ -269,8 +289,6 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.coinsMu.Unlock()
 	w.metrics.AssignedCoins.Set(int64(len(shardCoins)))
 
-	w.batchW.Start(ctx)
-
 	cb := HandoverCallbacks{
 		WarmupSubscribe: func(subCtx context.Context, coins []string) error {
 			return w.source.SubscribeTrades(subCtx, coins, w.onTrade)
@@ -292,10 +310,15 @@ func (w *Worker) Run(ctx context.Context) error {
 		if err == nil {
 			break
 		}
+		if unsubErr := w.source.UnsubscribeAll(context.Background()); unsubErr != nil {
+			w.logger.Warn("unsubscribe after failed lease acquire failed", slog.String("error", unsubErr.Error()))
+		}
 		if ctx.Err() != nil {
-			if drainErr := w.batchW.Close(context.Background()); drainErr != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), w.cfg.DrainTimeout)
+			if drainErr := w.batchW.Close(cleanupCtx); drainErr != nil {
 				w.logger.Warn("trade_collector cleanup flush failed", slog.String("error", drainErr.Error()))
 			}
+			cancel()
 			return ctx.Err()
 		}
 		w.logger.Warn("acquire shard lease failed, retrying after backoff",
@@ -306,13 +329,17 @@ func (w *Worker) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			if drainErr := w.batchW.Close(context.Background()); drainErr != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), w.cfg.DrainTimeout)
+			if drainErr := w.batchW.Close(cleanupCtx); drainErr != nil {
 				w.logger.Warn("trade_collector cleanup flush failed", slog.String("error", drainErr.Error()))
 			}
+			cancel()
 			return ctx.Err()
 		case <-timer.C:
 		}
 	}
+	// 确认持有分片租约后才启动后台批刷循环，防止未持租约期间向 CH 双写。
+	w.batchW.Start(ctx)
 	w.metrics.FenceToken.Set(lease.FenceToken)
 
 	w.logger.Info("worker started",
@@ -358,6 +385,7 @@ func (w *Worker) Run(ctx context.Context) error {
 
 	renewTicker := time.NewTicker(w.cfg.RenewInterval)
 	defer renewTicker.Stop()
+	consecutiveRenewFailures := 0
 
 	for {
 		select {
@@ -373,9 +401,28 @@ func (w *Worker) Run(ctx context.Context) error {
 				int32(len(shardCoins)), //nolint:gosec // 币种数量在正常范围内
 			)
 			if renewErr != nil {
-				w.logger.Error("trade_collector renew lease failed", slog.String("error", renewErr.Error()))
+				if pg.IsNotFound(renewErr) {
+					w.logger.Warn("shard lease lost (owner or fence_token changed), draining immediately",
+						slog.String("shard_id", w.cfg.ShardID()),
+						slog.String("error", renewErr.Error()),
+					)
+					return stopAndDrain()
+				}
+				consecutiveRenewFailures++
+				w.logger.Error("trade_collector renew lease failed",
+					slog.Int("consecutive_failures", consecutiveRenewFailures),
+					slog.String("error", renewErr.Error()),
+				)
+				if consecutiveRenewFailures >= maxConsecutiveRenewFailures {
+					w.logger.Error("shard lease renew failed consecutively, stopping and draining to avoid split-brain",
+						slog.String("shard_id", w.cfg.ShardID()),
+						slog.Int("consecutive_failures", consecutiveRenewFailures),
+					)
+					return stopAndDrain()
+				}
 				continue
 			}
+			consecutiveRenewFailures = 0
 			if renewed.DrainingOwner == w.cfg.InstanceID {
 				w.logger.Info("shard lease transferred, entering graceful handover drain",
 					slog.String("shard_id", w.cfg.ShardID()),
@@ -388,6 +435,20 @@ func (w *Worker) Run(ctx context.Context) error {
 				}
 			}
 		}
+	}
+}
+
+func (w *Worker) candleRuntimeSnapshot() candleRuntimeSnapshot {
+	if snap := w.candleRTCfg.Load(); snap != nil {
+		return *snap
+	}
+	return candleRuntimeSnapshot{
+		CandleConcurrency:            w.cfg.CandleConcurrency,
+		CandleWriteBatchRows:         w.cfg.CandleWriteBatchRows,
+		HistoryBackfillDays:          w.cfg.HistoryBackfillDays,
+		HistoryBackfillCoinsPerCycle: w.cfg.HistoryBackfillCoinsPerCycle,
+		FallbackCandles:              w.cfg.FallbackCandles,
+		ProxyPool:                    w.cfg.ProxyPool,
 	}
 }
 
@@ -428,19 +489,20 @@ func (w *Worker) reloadRuntimeConfig(ctx context.Context) {
 	}
 
 	w.rtMu.Lock()
+	next := w.candleRuntimeSnapshot()
 	if ov.CandleConcurrency != nil && *ov.CandleConcurrency >= 1 && *ov.CandleConcurrency <= 32 {
-		w.cfg.CandleConcurrency = *ov.CandleConcurrency
+		next.CandleConcurrency = *ov.CandleConcurrency
 	}
 	if ov.CandleWriteBatchRows != nil && *ov.CandleWriteBatchRows > 0 {
-		w.cfg.CandleWriteBatchRows = *ov.CandleWriteBatchRows
+		next.CandleWriteBatchRows = *ov.CandleWriteBatchRows
 	}
 	if ov.HistoryBackfillDays != nil && *ov.HistoryBackfillDays >= 0 {
-		w.cfg.HistoryBackfillDays = *ov.HistoryBackfillDays
+		next.HistoryBackfillDays = *ov.HistoryBackfillDays
 	}
 	if ov.HistoryBackfillCoinsPerCycle != nil && *ov.HistoryBackfillCoinsPerCycle >= 0 {
-		w.cfg.HistoryBackfillCoinsPerCycle = *ov.HistoryBackfillCoinsPerCycle
+		next.HistoryBackfillCoinsPerCycle = *ov.HistoryBackfillCoinsPerCycle
 	}
-	nextFB := w.cfg.FallbackCandles
+	nextFB := next.FallbackCandles
 	if ov.FallbackCandleSources != nil {
 		nextFB.EnabledChannels = ov.FallbackCandleSources
 	}
@@ -448,31 +510,31 @@ func (w *Worker) reloadRuntimeConfig(ctx context.Context) {
 		nextFB.MaxPriceDiffPct = *ov.FallbackMaxDiffPct
 	}
 	if normFB, normErr := nextFB.Normalized(); normErr == nil {
-		w.cfg.FallbackCandles = normFB
+		next.FallbackCandles = normFB
 	}
-	nextProxy := w.cfg.ProxyPool
+	nextProxy := next.ProxyPool
 	if ov.HTTPProxyPool != nil {
 		nextProxy.Endpoints = ov.HTTPProxyPool
 	}
 	if ov.HTTPProxyCooldownSec != nil && *ov.HTTPProxyCooldownSec > 0 {
 		nextProxy.Cooldown = time.Duration(*ov.HTTPProxyCooldownSec) * time.Second
 	}
-	w.cfg.ProxyPool = nextProxy
+	next.ProxyPool = nextProxy
+	w.candleRTCfg.Store(&next)
 	w.lastConfigDigest = digest
-	curCfg := w.cfg
 	w.rtMu.Unlock()
 
 	if updater, ok := w.source.(runtimeOptionsUpdater); ok {
-		updater.UpdateRuntimeOptions(curCfg.FallbackCandles, curCfg.ProxyPool)
+		updater.UpdateRuntimeOptions(next.FallbackCandles, next.ProxyPool)
 	}
 	w.logger.Info("trade_collector runtime config hot reloaded",
 		slog.String("config_digest", digest),
-		slog.Int("candle_concurrency", curCfg.CandleConcurrency),
-		slog.Int("candle_write_batch_rows", curCfg.CandleWriteBatchRows),
-		slog.Int("history_backfill_days", curCfg.HistoryBackfillDays),
-		slog.Int("history_backfill_coins_per_cycle", curCfg.HistoryBackfillCoinsPerCycle),
-		slog.String("fallback_channels", strings.Join(curCfg.FallbackCandles.EnabledChannels, ",")),
-		slog.String("proxy_pool", curCfg.ProxyPool.Summary()),
+		slog.Int("candle_concurrency", next.CandleConcurrency),
+		slog.Int("candle_write_batch_rows", next.CandleWriteBatchRows),
+		slog.Int("history_backfill_days", next.HistoryBackfillDays),
+		slog.Int("history_backfill_coins_per_cycle", next.HistoryBackfillCoinsPerCycle),
+		slog.String("fallback_channels", strings.Join(next.FallbackCandles.EnabledChannels, ",")),
+		slog.String("proxy_pool", next.ProxyPool.Summary()),
 	)
 }
 
@@ -524,6 +586,7 @@ func (w *Worker) SyncClosedCandlesOnce(ctx context.Context) error {
 	w.coinsMu.RLock()
 	coins := append([]string(nil), w.coins...)
 	w.coinsMu.RUnlock()
+	snap := w.candleRuntimeSnapshot()
 
 	nowMs := w.nowFn().UnixMilli()
 	var tasks []candleTask
@@ -554,14 +617,14 @@ func (w *Worker) SyncClosedCandlesOnce(ctx context.Context) error {
 
 	var firstErr error
 	if len(tasks) > 0 {
-		if err := w.executeCandleTasks(ctx, tasks, nowMs); err != nil {
+		if err := w.executeCandleTasks(ctx, tasks, nowMs, snap); err != nil {
 			firstErr = err
 		}
 	}
-	if ctx.Err() == nil && w.cfg.HistoryBackfillDays > 0 && w.cfg.HistoryBackfillCoinsPerCycle > 0 && nowMs > 0 {
-		targetEarliestMs := nowMs - int64(w.cfg.HistoryBackfillDays)*24*60*60*1000
+	if ctx.Err() == nil && snap.HistoryBackfillDays > 0 && snap.HistoryBackfillCoinsPerCycle > 0 && nowMs > 0 {
+		targetEarliestMs := nowMs - int64(snap.HistoryBackfillDays)*24*60*60*1000
 		if targetEarliestMs > 0 {
-			if bfErr := w.backfillHistoricalCandlesOnce(ctx, coins, nowMs); bfErr != nil && firstErr == nil {
+			if bfErr := w.backfillHistoricalCandlesOnce(ctx, coins, nowMs, snap); bfErr != nil && firstErr == nil {
 				firstErr = bfErr
 			}
 		}
@@ -585,17 +648,17 @@ func backfillChunkSpanMs(interval string) int64 {
 	}
 }
 
-func (w *Worker) backfillHistoricalCandlesOnce(ctx context.Context, coins []string, nowMs int64) error {
+func (w *Worker) backfillHistoricalCandlesOnce(ctx context.Context, coins []string, nowMs int64, snap candleRuntimeSnapshot) error {
 	totalPairs := len(coins) * len(w.cfg.CandleIntervals)
 	if totalPairs == 0 {
 		return nil
 	}
-	targetEarliestMs := max(nowMs-int64(w.cfg.HistoryBackfillDays)*24*60*60*1000, 0)
+	targetEarliestMs := max(nowMs-int64(snap.HistoryBackfillDays)*24*60*60*1000, 0)
 	startIdx := w.backfillCursor % totalPairs
 	var tasks []candleTask
 	scanned := 0
 
-	for scanned < totalPairs && len(tasks) < w.cfg.HistoryBackfillCoinsPerCycle {
+	for scanned < totalPairs && len(tasks) < snap.HistoryBackfillCoinsPerCycle {
 		idx := (startIdx + scanned) % totalPairs
 		scanned++
 		coin := coins[idx/len(w.cfg.CandleIntervals)]
@@ -638,13 +701,13 @@ func (w *Worker) backfillHistoricalCandlesOnce(ctx context.Context, coins []stri
 	}
 	w.logger.Info("starting historical candle backfill batch",
 		slog.Int("tasks", len(tasks)),
-		slog.Int("target_days", w.cfg.HistoryBackfillDays),
+		slog.Int("target_days", snap.HistoryBackfillDays),
 	)
-	return w.executeCandleTasks(ctx, tasks, nowMs)
+	return w.executeCandleTasks(ctx, tasks, nowMs, snap)
 }
 
-func (w *Worker) executeCandleTasks(ctx context.Context, tasks []candleTask, nowMs int64) error {
-	workers := min(max(w.cfg.CandleConcurrency, 1), len(tasks))
+func (w *Worker) executeCandleTasks(ctx context.Context, tasks []candleTask, nowMs int64, snap candleRuntimeSnapshot) error {
+	workers := min(max(snap.CandleConcurrency, 1), len(tasks))
 	jobs := make(chan candleTask, len(tasks))
 	results := make(chan candleTaskResult, workers*2)
 	for _, t := range tasks {
@@ -675,22 +738,20 @@ func (w *Worker) executeCandleTasks(ctx context.Context, tasks []candleTask, now
 		close(results)
 	}()
 
-	batchRows := max(w.cfg.CandleWriteBatchRows, 1)
+	batchRows := max(snap.CandleWriteBatchRows, 1)
 	var buffer []MarketCandle
 	var firstErr error
 	var flushedTotal int
+	failedScopes := make(map[string]struct{})
 
 	flushBuf := func() error {
 		if len(buffer) == 0 {
 			return nil
 		}
-		if err := w.flushCandlesChunked(ctx, buffer); err != nil {
-			buffer = buffer[:0]
-			return err
-		}
-		flushedTotal += len(buffer)
+		flushed, err := w.flushCandlesChunked(ctx, buffer, batchRows, failedScopes)
+		flushedTotal += flushed
 		buffer = buffer[:0]
-		return nil
+		return err
 	}
 
 	for res := range results {
@@ -717,6 +778,9 @@ func (w *Worker) executeCandleTasks(ctx context.Context, tasks []candleTask, now
 				}
 				continue
 			}
+			if _, failed := failedScopes[res.task.scopeKey]; failed {
+				continue
+			}
 			if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskCandles, w.cfg.Network, res.task.scopeKey, 0, res.task.fromMs, 0); advErr != nil {
 				w.logger.Warn("advance backfill earliest watermark failed", slog.String("scope", res.task.scopeKey), slog.String("error", advErr.Error()))
 			}
@@ -739,15 +803,30 @@ func (w *Worker) executeCandleTasks(ctx context.Context, tasks []candleTask, now
 	return firstErr
 }
 
-func (w *Worker) flushCandlesChunked(ctx context.Context, rows []MarketCandle) error {
-	batchSize := max(w.cfg.CandleWriteBatchRows, 1)
+func (w *Worker) flushCandlesChunked(ctx context.Context, rows []MarketCandle, batchSize int, failedScopes map[string]struct{}) (int, error) {
+	batchSize = max(batchSize, 1)
+	flushed := 0
 	for start := 0; start < len(rows); start += batchSize {
 		end := min(start+batchSize, len(rows))
 		chunk := rows[start:end]
 		if err := w.chWriter.WriteMarketCandles(ctx, chunk); err != nil {
 			w.metrics.FlushErrors.Inc()
-			return fmt.Errorf("write closed candles batch (%d rows): %w", len(chunk), err)
+			// 将失败批及后续未写批涉及的全部 scope 标记失败，避免水位跳过未落盘空洞。
+			seenScope := make(map[string]struct{})
+			for _, r := range rows[start:] {
+				scope := r.Coin + ":" + r.Interval
+				if _, dup := seenScope[scope]; dup {
+					continue
+				}
+				seenScope[scope] = struct{}{}
+				failedScopes[scope] = struct{}{}
+				if markErr := w.store.MarkSyncWatermarkFailed(ctx, TaskCandles, w.cfg.Network, scope, err.Error()); markErr != nil {
+					w.logger.Warn("mark candle watermark failed error", slog.String("scope", scope), slog.String("error", markErr.Error()))
+				}
+			}
+			return flushed, fmt.Errorf("write closed candles batch (%d rows): %w", len(chunk), err)
 		}
+		flushed += len(chunk)
 		w.metrics.CandlesFlushed.Add(uint64(len(chunk)))
 
 		maxByScope := make(map[string]int64)
@@ -755,6 +834,9 @@ func (w *Worker) flushCandlesChunked(ctx context.Context, rows []MarketCandle) e
 		countByScope := make(map[string]int64)
 		for _, c := range chunk {
 			scope := c.Coin + ":" + c.Interval
+			if _, failed := failedScopes[scope]; failed {
+				continue
+			}
 			if c.CloseTimeMs > maxByScope[scope] {
 				maxByScope[scope] = c.CloseTimeMs
 			}
@@ -769,7 +851,7 @@ func (w *Worker) flushCandlesChunked(ctx context.Context, rows []MarketCandle) e
 			}
 		}
 	}
-	return nil
+	return flushed, nil
 }
 
 func (w *Worker) loadShardCoins(ctx context.Context) ([]string, error) {

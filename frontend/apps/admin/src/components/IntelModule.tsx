@@ -9,24 +9,20 @@ import type {
 } from "../lib/adminTypes.js";
 import {
   formatTimestamp,
+  mapTaxonomySeverity,
   severityBadgeClass,
   shortenHash,
   summarizeJsonChanges,
   validateJsonObject,
 } from "../lib/adminUtils.js";
 
-export type IntelTab = "sources" | "taxonomy" | "aliases";
-
-const TAB_NAMESPACE: Record<IntelTab, string> = {
-  sources: "intel.source_registry",
-  taxonomy: "intel.risk_taxonomy",
-  aliases: "intel.asset_aliases",
-};
+export type IntelTab = "sources" | "taxonomy" | "configs";
 
 export interface IntelModuleProps {
   readonly sources: readonly IntelSourceView[];
   readonly taxonomies: readonly IntelTaxonomyView[];
   readonly runtimeConfigs: readonly RuntimeConfigView[];
+  readonly canMutate?: boolean;
   readonly onRequestConfirm: (req: ConfirmDialogRequest) => void;
   readonly onSaveRuntimeConfig: (params: {
     configNamespace: string;
@@ -40,28 +36,36 @@ export function IntelModule({
   sources,
   taxonomies,
   runtimeConfigs,
+  canMutate = true,
   onRequestConfirm,
   onSaveRuntimeConfig,
 }: IntelModuleProps) {
   const [tab, setTab] = useState<IntelTab>("sources");
-  const namespace = TAB_NAMESPACE[tab];
-  const currentConfig = runtimeConfigs.find((c) => c.configNamespace === namespace);
+  const [selectedNs, setSelectedNs] = useState<string>(runtimeConfigs[0]?.configNamespace ?? "");
+  const currentConfig =
+    runtimeConfigs.find((c) => c.configNamespace === selectedNs) ?? runtimeConfigs[0];
+  const activeNamespace = currentConfig?.configNamespace ?? "";
 
   const [draftJson, setDraftJson] = useState(currentConfig?.payloadJson ?? "{}");
   const [changeReason, setChangeReason] = useState("");
 
   useEffect(() => {
+    if (!activeNamespace) {
+      setDraftJson("{}");
+      setChangeReason("");
+      return;
+    }
     setDraftJson(currentConfig?.payloadJson ?? "{}");
     setChangeReason("");
-  }, [currentConfig?.payloadJson]);
+  }, [activeNamespace, currentConfig?.payloadJson]);
 
   const jsonCheck = validateJsonObject(draftJson);
   const diffSummary = currentConfig
     ? summarizeJsonChanges(currentConfig.payloadJson, draftJson)
-    : "新增运行时热配置";
+    : "暂无可编辑配置";
 
   const handleOpenSaveConfirm = () => {
-    if (!currentConfig || !jsonCheck.valid) return;
+    if (!canMutate || !currentConfig || !jsonCheck.valid) return;
     const summaryText = changeReason.trim() || "运维热更新情报治理配置";
     onRequestConfirm({
       title: `确认热更新 ${currentConfig.configNamespace}`,
@@ -120,15 +124,15 @@ export function IntelModule({
           </button>
           <button
             type="button"
-            onClick={() => setTab("aliases")}
+            onClick={() => setTab("configs")}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              tab === "aliases"
+              tab === "configs"
                 ? "bg-ops-teal/15 text-ops-teal border border-ops-teal/40"
                 : "text-terminal-muted hover:text-terminal-text border border-transparent"
             }`}
           >
             <Tags className="h-3.5 w-3.5" />
-            资产别名映射表
+            运行时热配置
           </button>
         </div>
         <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ops-ok">
@@ -153,6 +157,13 @@ export function IntelModule({
                 </tr>
               </thead>
               <tbody className="divide-y divide-ops-border/60">
+                {sources.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-6 text-center text-xs text-terminal-muted">
+                      暂无已注册情报采集源数据。
+                    </td>
+                  </tr>
+                )}
                 {sources.map((s) => (
                   <tr key={s.sourceKey} className="hover:bg-ops-panel-alt/60">
                     <td className="py-2.5 pr-4 font-semibold text-terminal-text">{s.sourceKey}</td>
@@ -194,11 +205,15 @@ export function IntelModule({
                 </tr>
               </thead>
               <tbody className="divide-y divide-ops-border/60">
+                {taxonomies.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-xs text-terminal-muted">
+                      暂无情报风险分类字典数据。
+                    </td>
+                  </tr>
+                )}
                 {taxonomies.map((t) => {
-                  const sev =
-                    t.defaultSeverity === "P0" || t.defaultSeverity === "P1"
-                      ? t.defaultSeverity
-                      : "P2";
+                  const sevMeta = mapTaxonomySeverity(t.defaultSeverity);
                   return (
                     <tr key={t.eventCategory} className="hover:bg-ops-panel-alt/60">
                       <td className="py-2.5 pr-4 font-semibold text-terminal-text">
@@ -213,9 +228,9 @@ export function IntelModule({
                       </td>
                       <td className="py-2.5 pr-4">
                         <span
-                          className={`rounded border px-2 py-0.5 text-[11px] font-medium ${severityBadgeClass(sev)}`}
+                          className={`rounded border px-2 py-0.5 text-[11px] font-medium ${severityBadgeClass(sevMeta.severity)}`}
                         >
-                          {t.defaultSeverity}
+                          {sevMeta.label}
                         </span>
                       </td>
                       <td className="py-2.5 text-right">
@@ -233,8 +248,48 @@ export function IntelModule({
         </Card>
       )}
 
+      {tab === "configs" && (
+        <Card
+          title="已生效 ops.runtime_configs 命名空间"
+          className="border-ops-border bg-ops-panel"
+        >
+          {runtimeConfigs.length === 0 ? (
+            <p className="py-6 text-center text-xs text-terminal-muted">
+              暂无活跃运行时热配置记录。
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {runtimeConfigs.map((cfg) => {
+                const selected = cfg.configNamespace === activeNamespace;
+                return (
+                  <button
+                    key={cfg.configNamespace}
+                    type="button"
+                    onClick={() => setSelectedNs(cfg.configNamespace)}
+                    className={`rounded-md border px-3 py-2 text-left font-mono text-xs transition-colors cursor-pointer ${
+                      selected
+                        ? "border-ops-teal/60 bg-ops-teal/15 text-ops-teal"
+                        : "border-ops-border bg-ops-canvas text-terminal-muted hover:text-terminal-text"
+                    }`}
+                  >
+                    <div className="font-semibold">{cfg.configNamespace}</div>
+                    <div className="mt-0.5 text-[10px] opacity-80">
+                      {shortenHash(cfg.configDigest, 10, 4)} · {cfg.applyMode}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
+
       <Card
-        title={`ops.runtime_configs 热更新表单 · ${namespace}`}
+        title={
+          activeNamespace
+            ? `ops.runtime_configs 热更新表单 · ${activeNamespace}`
+            : "ops.runtime_configs 热更新表单"
+        }
         action={
           currentConfig ? (
             <span className="font-mono text-[11px] text-terminal-muted">
@@ -248,11 +303,34 @@ export function IntelModule({
         className="border-ops-border bg-ops-panel"
       >
         <div className="space-y-3 text-xs">
+          {runtimeConfigs.length > 0 && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="runtime-config-namespace"
+                className="block font-medium text-terminal-text"
+              >
+                目标命名空间（动态读取后端活跃配置）
+              </label>
+              <select
+                id="runtime-config-namespace"
+                value={activeNamespace}
+                onChange={(e) => setSelectedNs(e.target.value)}
+                className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text focus:border-ops-teal focus:outline-none"
+              >
+                {runtimeConfigs.map((cfg) => (
+                  <option key={cfg.configNamespace} value={cfg.configNamespace}>
+                    {cfg.configNamespace} ({cfg.applyMode})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {currentConfig && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-ops-border bg-ops-canvas px-3 py-2 text-terminal-muted">
               <span>{currentConfig.description}</span>
               <span className="font-mono text-[11px]">
-                上次更新：{currentConfig.updatedBy} · {formatTimestamp(currentConfig.activatedAtMs)}
+                上次更新：{currentConfig.updatedBy || "—"} ·{" "}
+                {formatTimestamp(currentConfig.activatedAtMs)}
               </span>
             </div>
           )}
@@ -266,8 +344,9 @@ export function IntelModule({
               rows={10}
               value={draftJson}
               onChange={(e) => setDraftJson(e.target.value)}
+              disabled={!currentConfig}
               spellCheck={false}
-              className={`w-full rounded-md border bg-ops-canvas px-3 py-2.5 font-mono text-xs leading-relaxed text-terminal-text focus:outline-none ${
+              className={`w-full rounded-md border bg-ops-canvas px-3 py-2.5 font-mono text-xs leading-relaxed text-terminal-text focus:outline-none disabled:opacity-60 ${
                 jsonCheck.valid
                   ? "border-ops-border-strong focus:border-ops-teal"
                   : "border-ops-p0 focus:border-ops-p0"
@@ -291,8 +370,9 @@ export function IntelModule({
                 type="text"
                 value={changeReason}
                 onChange={(e) => setChangeReason(e.target.value)}
-                placeholder="例如：补充 kPEPE 别名映射或调整轮询间隔"
-                className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 text-xs text-terminal-text placeholder:text-terminal-muted/60 focus:border-ops-teal focus:outline-none"
+                disabled={!currentConfig}
+                placeholder="例如：调整采集并发度、重算周期或回补参数"
+                className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 text-xs text-terminal-text placeholder:text-terminal-muted/60 focus:border-ops-teal focus:outline-none disabled:opacity-60"
               />
             </div>
             <div className="flex flex-col justify-end">
@@ -302,10 +382,10 @@ export function IntelModule({
               <Button
                 variant="primary"
                 onClick={handleOpenSaveConfirm}
-                disabled={!jsonCheck.valid || !currentConfig}
+                disabled={!canMutate || !jsonCheck.valid || !currentConfig}
               >
                 <Save className="h-3.5 w-3.5" />
-                校验并提交热更新
+                {canMutate ? "校验并提交热更新" : "登录后可提交热更新"}
               </Button>
             </div>
           </div>

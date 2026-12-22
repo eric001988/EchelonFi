@@ -5,6 +5,33 @@ const BASE_NOW = Date.UTC(2026, 11, 21, 11, 0, 0);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
+/**
+ * 返回不含任何假数据的空管理快照，用于未登录或实时模式空态展示。
+ */
+export function createEmptyAdminSnapshot(nowMs: number = Date.now()): AdminSnapshot {
+  return {
+    observedAtMs: nowMs,
+    services: [],
+    disks: [],
+    tables: [],
+    watermarks: [],
+    coinSync: null,
+    rulesets: [],
+    candidates: [],
+    intelSources: [],
+    intelTaxonomies: [],
+    runtimeConfigs: [],
+    promptSkills: [],
+    promptCacheEntries: [],
+    geminiQuota: null,
+    experiments: [],
+    proposals: [],
+    alerts: [],
+    deadLetters: [],
+    agents: [],
+  };
+}
+
 export function createAdminSnapshot(nowMs: number = BASE_NOW): AdminSnapshot {
   return {
     observedAtMs: nowMs,
@@ -500,7 +527,7 @@ export function createAdminSnapshot(nowMs: number = BASE_NOW): AdminSnapshot {
     promptCacheEntries: [
       {
         promptHash: "ph_8f1c9a2e4b7d0135a6c8e2f4b9d1a3c5",
-        modelName: "gemini-2.5-flash",
+        modelName: "gemini-decision-2",
         questionsHash: "qh_a1b2c3d4e5f6",
         hitCount: 148,
         sizeBytes: 18_420,
@@ -509,7 +536,7 @@ export function createAdminSnapshot(nowMs: number = BASE_NOW): AdminSnapshot {
       },
       {
         promptHash: "ph_2d7e4b9a1c5f8032e6a1d4c7b0f3e8a2",
-        modelName: "gemini-2.5-flash",
+        modelName: "gemini-decision-2",
         questionsHash: "qh_b7c8d9e0f1a2",
         hitCount: 93,
         sizeBytes: 14_960,
@@ -518,7 +545,7 @@ export function createAdminSnapshot(nowMs: number = BASE_NOW): AdminSnapshot {
       },
       {
         promptHash: "ph_5a0e8c3d7b1f4926c4a7e0d3b6f9a2c8",
-        modelName: "gemini-2.5-flash",
+        modelName: "gemini-decision-2",
         questionsHash: "qh_c3d4e5f6a7b8",
         hitCount: 61,
         sizeBytes: 22_140,

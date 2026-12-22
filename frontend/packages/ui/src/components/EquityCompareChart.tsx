@@ -37,7 +37,7 @@ function toChartTime(value: number | string): Time {
 }
 
 function sortPoints(points: readonly EquityPoint[]) {
-  return [...points]
+  const sorted = [...points]
     .sort((a, b) => {
       const av = typeof a.time === "number" ? a.time : Date.parse(a.time);
       const bv = typeof b.time === "number" ? b.time : Date.parse(b.time);
@@ -47,6 +47,13 @@ function sortPoints(points: readonly EquityPoint[]) {
       time: toChartTime(p.time),
       value: p.value,
     }));
+
+  // lightweight-charts 要求时间严格升序且唯一，同时间戳保留最后一条。
+  const deduped = new Map<string, (typeof sorted)[number]>();
+  for (const pt of sorted) {
+    deduped.set(String(pt.time), pt);
+  }
+  return Array.from(deduped.values());
 }
 
 /**

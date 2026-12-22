@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -24,7 +23,8 @@ type pgEngineAdapters struct {
 var (
 	_ copy_engine.AgentKeyViewStore   = (*pgEngineAdapters)(nil)
 	_ copy_engine.PositionFenceStore  = (*pgEngineAdapters)(nil)
-	_ copy_engine.OrderStore          = (*pgEngineAdapters)(nil)
+	_ copy_engine.OrderStore                 = (*pgEngineAdapters)(nil)
+	_ copy_engine.AccountPendingOrderChecker = (*pgEngineAdapters)(nil)
 	_ copy_engine.SubscriptionStore   = (*pgEngineAdapters)(nil)
 	_ copy_engine.AllocationStore     = (*pgEngineAdapters)(nil)
 	_ copy_engine.StopLossRepairStore = (*pgEngineAdapters)(nil)
@@ -231,7 +231,7 @@ func (a *pgEngineAdapters) InsertOrder(ctx context.Context, params copy_engine.I
 		v := int32(min(*params.EffectiveSlippageBps, math.MaxInt32)) //nolint:gosec // 已夹紧
 		effBps = &v
 	}
-	row, err := a.store.InsertOrder(ctx, pg.InsertOrderParams{
+	row, err := a.store.InsertOrderOnConflictDoNothing(ctx, pg.InsertOrderParams{
 		SubscriptionID:       params.SubscriptionID,
 		SignalID:             params.SignalID,
 		ExecutionNetwork:     string(params.ExecutionNetwork),
@@ -254,6 +254,9 @@ func (a *pgEngineAdapters) InsertOrder(ctx context.Context, params copy_engine.I
 		DecisionID:           params.DecisionID,
 	})
 	if err != nil {
+		if pg.IsNotFound(err) {
+			return copy_engine.OrderRecord{}, copy_engine.ErrOrderAlreadyExists
+		}
 		return copy_engine.OrderRecord{}, fmt.Errorf("insert order: %w", err)
 	}
 	return fromPGOrder(row), nil
@@ -324,6 +327,14 @@ func (a *pgEngineAdapters) ListPendingVerifyOrders(ctx context.Context, execNet 
 		out[i] = fromPGOrder(rows[i])
 	}
 	return out, nil
+}
+
+func (a *pgEngineAdapters) HasPendingSubmittingOrVerifyForAccount(ctx context.Context, execNet copy_engine.Network, accountAddr string) (bool, error) {
+	has, err := a.store.HasPendingSubmittingOrVerifyForAccount(ctx, string(execNet), strings.ToLower(strings.TrimSpace(accountAddr)))
+	if err != nil {
+		return false, fmt.Errorf("has pending submitting or verify for account: %w", err)
+	}
+	return has, nil
 }
 
 func (a *pgEngineAdapters) ListActiveSubscriptionsBySignalWhale(ctx context.Context, signalNetwork copy_engine.Network, whaleAddr string) ([]copy_engine.SubscriptionView, error) {
@@ -440,6 +451,9 @@ func (a *pgEngineAdapters) InsertStopLossRepairTask(ctx context.Context, params 
 		LastError:        params.LastError,
 	})
 	if err != nil {
+		if pg.IsNotFound(err) {
+			return copy_engine.StopLossRepairTask{SourceOrderID: params.SourceOrderID, Status: copy_engine.RepairStatusPending}, nil
+		}
 		return copy_engine.StopLossRepairTask{}, fmt.Errorf("insert stop loss repair task: %w", err)
 	}
 	return fromPGRepairTask(row), nil
@@ -473,9 +487,16 @@ func (a *pgEngineAdapters) RetryOrEscalateStopLossRepairTask(ctx context.Context
 	return fromPGRepairTask(row), nil
 }
 
-func (a *pgEngineAdapters) ListPendingRepairTasks(_ context.Context, _ int32) ([]copy_engine.StopLossRepairTask, error) {
-	// 仅只读诊断 RPC 调用；待 sql/queries/engine_allocations_repairs.sql 补充只读 ListPendingRepairTasks 查询前返回显式不可用错误，避免误调 Claim 产生副作用。
-	return nil, errors.New("readonly ListPendingRepairTasks sqlc query is not yet exposed")
+func (a *pgEngineAdapters) ListPendingRepairTasks(ctx context.Context, limit int32) ([]copy_engine.StopLossRepairTask, error) {
+	rows, err := a.store.ListPendingRepairTasks(ctx, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list pending repair tasks: %w", err)
+	}
+	out := make([]copy_engine.StopLossRepairTask, len(rows))
+	for i := range rows {
+		out[i] = fromPGRepairTask(rows[i])
+	}
+	return out, nil
 }
 
 func (a *pgEngineAdapters) InsertReclaimTask(ctx context.Context, params copy_engine.InsertReclaimParams) (copy_engine.ReclaimTask, error) {
@@ -489,6 +510,9 @@ func (a *pgEngineAdapters) InsertReclaimTask(ctx context.Context, params copy_en
 		IdempotencyKey:       params.IdempotencyKey,
 	})
 	if err != nil {
+		if pg.IsNotFound(err) {
+			return copy_engine.ReclaimTask{IdempotencyKey: params.IdempotencyKey, Status: copy_engine.ReclaimStatusPending}, nil
+		}
 		return copy_engine.ReclaimTask{}, fmt.Errorf("insert reclaim task: %w", err)
 	}
 	return fromPGReclaimTask(row), nil

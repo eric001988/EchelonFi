@@ -2,16 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"echelonfi/internal/controller"
 	"echelonfi/internal/controller/streamcore"
 	"echelonfi/internal/model/ch"
+	"echelonfi/internal/model/envelope"
 	"echelonfi/internal/model/mq"
 	"echelonfi/internal/model/pg"
 	"echelonfi/internal/model/valkey"
@@ -19,7 +22,6 @@ import (
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
-	"github.com/google/uuid"
 )
 
 func main() {
@@ -103,6 +105,7 @@ func main() {
 		webOrigins = strings.Split(raw, ",")
 	}
 
+	wikiDir := resolveWikiDir(config.String("WIKI_DIR", ""))
 	gw := controller.NewGateway(controller.Dependencies{
 		PG:             pgStore,
 		CH:             chCli,
@@ -114,7 +117,9 @@ func main() {
 		Metrics:        reg,
 		AllowedOrigins: allowedOrigins,
 		WebOrigins:     webOrigins,
-		WikiDir:        config.String("WIKI_DIR", "../docs/llm-wiki"),
+		WikiDir:        wikiDir,
+		JWTIssuer:      config.String("VAULT_JWT_ISSUER", "echelonfi-account-vault"),
+		JWTAudience:    config.String("VAULT_JWT_AUDIENCE", "echelonfi-gateway"),
 	})
 
 	// 内层 ServeMux 挂载全部 14 个 ConnectRPC Service、/.well-known/jwks.json、/ws/stream。
@@ -146,8 +151,8 @@ func main() {
 			if mqCli == nil {
 				return nil
 			}
-			// 每个网关副本独立 Durable Pull Consumer 订阅 EVT_DOMAIN，天然无 Sticky 多副本广播。
-			durable := "gateway-stream-" + uuid.NewString()[:8]
+			// 使用固定 durable 名（可按实例覆盖），避免重启不断泄漏孤儿 JetStream consumer。
+			durable := config.String("GATEWAY_STREAM_DURABLE", "gateway-stream-default")
 			cons, consErr := mqCli.NewPullConsumer(workCtx, mq.ConsumerConfig{
 				Stream:        mq.StreamEvtDomain,
 				Durable:       durable,
@@ -160,13 +165,18 @@ func main() {
 				return nil
 			}
 			go func() {
-				if runConsErr := cons.Run(workCtx, workCtx, func(_ context.Context, msg mq.Message) error {
+				if runConsErr := cons.Run(workCtx, workCtx, func(msgCtx context.Context, msg mq.Message) error {
 					subject := msg.Subject()
+					rawPayload := msg.Payload()
+					if subject == "evt.backtest.progress" {
+						routeBacktestProgress(msgCtx, pgStore, gw.Hub(), msg.ID(), rawPayload)
+						return nil
+					}
 					gw.Hub().Publish(streamcore.Event{
 						EventID:   msg.ID(),
 						Topic:     subject,
-						AdminOnly: strings.HasPrefix(subject, "evt.ops.") || strings.HasPrefix(subject, "evt.alert."),
-						Payload:   msg.Payload(),
+						AdminOnly: true,
+						Payload:   rawPayload,
 					})
 					return nil
 				}); runConsErr != nil {
@@ -183,4 +193,58 @@ func main() {
 		logger.Error("service terminated with error", slog.String("error", runErr.Error()))
 		os.Exit(1)
 	}
+}
+
+func resolveWikiDir(configured string) string {
+	candidates := make([]string, 0, 4)
+	if strings.TrimSpace(configured) != "" {
+		candidates = append(candidates, configured)
+	}
+	candidates = append(candidates, "../docs/llm-wiki", "docs/llm-wiki", "/Users/qwusr/Documents/EchelonFi/docs/llm-wiki")
+	for _, c := range candidates {
+		abs, err := filepath.Abs(c)
+		if err != nil {
+			continue
+		}
+		if info, statErr := os.Stat(abs); statErr == nil && info.IsDir() {
+			return abs
+		}
+	}
+	if strings.TrimSpace(configured) != "" {
+		return configured
+	}
+	return "../docs/llm-wiki"
+}
+
+func routeBacktestProgress(ctx context.Context, pgStore *pg.Store, hub *streamcore.Hub, msgID string, raw []byte) {
+	payload := raw
+	if len(bytesTrimSpace(raw)) > 0 && bytesTrimSpace(raw)[0] != '{' {
+		if envMsg, err := envelope.Unmarshal(raw); err == nil {
+			payload = envMsg.GetPayload()
+		}
+	}
+	var body struct {
+		JobID  string `json:"job_id"`
+		UserID string `json:"user_id"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil || strings.TrimSpace(body.JobID) == "" {
+		return
+	}
+	targetUser := strings.TrimSpace(body.UserID)
+	if targetUser == "" && pgStore != nil {
+		if job, err := pgStore.GetBacktestJob(ctx, body.JobID); err == nil {
+			targetUser = job.UserID
+		}
+	}
+	hub.Publish(streamcore.Event{
+		EventID:         msgID,
+		Topic:           "backtest." + body.JobID,
+		TargetSubjectID: targetUser,
+		AdminOnly:       targetUser == "",
+		Payload:         payload,
+	})
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
 }

@@ -3,6 +3,7 @@ package trade_collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"echelonfi/internal/model/ch"
 	"echelonfi/pkg/hlsdk"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -185,5 +187,104 @@ func TestWorker_FundingAndTraderFourTableSync(t *testing.T) {
 	}
 	if len(extCH.fundings) != beforeF {
 		t.Fatalf("expected funding sync skipped when disabled")
+	}
+}
+
+type failingExtendedCH struct {
+	fakeExtendedCH
+	err error
+}
+
+func (f *failingExtendedCH) WriteFundingRates(_ context.Context, _ []ch.FundingRateRow) error {
+	return f.err
+}
+
+func (f *failingExtendedCH) WriteTraderFills(_ context.Context, _ []ch.TraderFillRow) error {
+	return f.err
+}
+
+func (f *failingExtendedCH) WriteTraderFundingPayments(_ context.Context, _ []ch.TraderFundingPaymentRow) error {
+	return f.err
+}
+
+func (f *failingExtendedCH) WriteTraderLedgerUpdates(_ context.Context, _ []ch.TraderLedgerUpdateRow) error {
+	return f.err
+}
+
+func (f *failingExtendedCH) WriteTraderPositionSnapshots(_ context.Context, _ []ch.TraderPositionSnapshotRow) error {
+	return f.err
+}
+
+func TestWorker_WriteFailureCountsFlushErrorsAndMarksFundingFailed(t *testing.T) {
+	const trader = "0x2222222222222222222222222222222222222222"
+	store := newFakeLeaseStore()
+	writeErr := errors.New("code: 241 memory limit")
+	extCH := &failingExtendedCH{err: writeErr}
+	reg := &fakeTraderRegistry{targets: []string{trader}}
+	now := time.UnixMilli(1766365200000)
+
+	w, err := New(DefaultConfig(), Deps{
+		LeaseStore:     store,
+		CHWriter:       &fakeCHWriter{},
+		ExtendedCH:     extCH,
+		TraderRegistry: reg,
+		MarketSource:   &fakeMarketSource{},
+		ExtendedSource: &fakeExtendedSource{},
+		Clock:          func() time.Time { return now },
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New worker: %v", err)
+	}
+	w.coins = []string{"BTC", "ETH"}
+
+	if err = w.SyncFundingRatesOnce(context.Background()); !errors.Is(err, writeErr) {
+		t.Fatalf("expected funding write error, got %v", err)
+	}
+	if len(store.failedMarks) == 0 || len(store.advancedMarks) != 0 {
+		t.Fatalf("expected funding failed marks without advancing watermark, failed=%v advanced=%v", store.failedMarks, store.advancedMarks)
+	}
+	beforeErrs := w.metrics.FlushErrors.Load()
+	if err = w.SyncTradersOnce(context.Background()); err != nil {
+		t.Fatalf("SyncTradersOnce unexpected err: %v", err)
+	}
+	if got := w.metrics.FlushErrors.Load() - beforeErrs; got != 4 {
+		t.Fatalf("expected 4 FlushErrors incremented for 4 trader tables, got %d", got)
+	}
+}
+
+type lostLeaseStore struct {
+	*fakeLeaseStore
+}
+
+func (s *lostLeaseStore) RenewShardLease(_ context.Context, _, _ string, _ int64, _, _ int32) (ShardLease, error) {
+	return ShardLease{}, pgx.ErrNoRows
+}
+
+func TestWorker_RenewLeaseNotFoundDrainsImmediately(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ShardCount = 1
+	cfg.WarmupDuration = 0
+	cfg.OverlapDuration = 0
+	cfg.RenewInterval = 15 * time.Millisecond
+	cfg.CandleSyncInterval = time.Hour
+	cfg.DrainTimeout = time.Second
+
+	store := &lostLeaseStore{fakeLeaseStore: newFakeLeaseStore()}
+	w, err := New(cfg, Deps{
+		LeaseStore:   store,
+		CHWriter:     &fakeCHWriter{},
+		MarketSource: &fakeMarketSource{assets: []UniverseCoin{{Network: "mainnet", Coin: "BTC", IsActive: true}}},
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New worker: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err = w.Run(ctx); err != nil {
+		t.Fatalf("expected graceful drain on lease loss, got %v", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("expected worker to drain before context deadline")
 	}
 }

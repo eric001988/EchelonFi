@@ -115,6 +115,12 @@ func BuildRuntimeFromEnv(ctx context.Context, logger *slog.Logger) (*Runtime, er
 		Reader: reader,
 		Logger: logger,
 	})
+	if windows, wErr := repo.ListExperimentRoundWindows(ctx); wErr != nil {
+		logger.Warn("restore blind lock windows from postgres failed", slog.String("error", wErr.Error()))
+	} else {
+		orch.BlindLock().RestoreWindows(windows)
+		logger.Info("restored blind lock windows", slog.Int("count", len(windows)))
+	}
 	dispatcher := NewWebhookDispatcher(cfg, pub, nil, nil)
 	svc, err := NewService(cfg, repo, orch, logger, WithReleaseDispatcher(dispatcher))
 	if err != nil {

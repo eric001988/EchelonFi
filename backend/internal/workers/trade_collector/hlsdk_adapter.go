@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -21,9 +22,12 @@ import (
 type HLMarketSource struct {
 	apiURL   string
 	wsURL    string
+	network  string
 	optMu    sync.RWMutex
 	info     *hlsdk.InfoClient
 	fallback *marketcandles.FallbackClient
+	hlHTTP   *http.Client
+	fbHTTP   *http.Client
 	logger   *slog.Logger
 
 	mu     sync.Mutex
@@ -32,13 +36,25 @@ type HLMarketSource struct {
 	wg     sync.WaitGroup
 }
 
+// SetNetwork 设置 WS 成交切片解析使用的网络标签（默认 mainnet）。
+func (s *HLMarketSource) SetNetwork(network string) {
+	n := strings.ToLower(strings.TrimSpace(network))
+	if n == "" {
+		n = DefaultNetwork
+	}
+	s.optMu.Lock()
+	s.network = n
+	s.optMu.Unlock()
+}
+
 // NewHLMarketSource 创建基于 pkg/hlsdk 的 Hyperliquid 行情源（默认直连、无外部回退）。
 func NewHLMarketSource(apiURL, wsURL string) *HLMarketSource {
 	return &HLMarketSource{
-		apiURL: apiURL,
-		wsURL:  wsURL,
-		info:   hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: apiURL}),
-		logger: slog.Default(),
+		apiURL:  apiURL,
+		wsURL:   wsURL,
+		network: DefaultNetwork,
+		info:    hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: apiURL}),
+		logger:  slog.Default(),
 	}
 }
 
@@ -58,10 +74,12 @@ func NewHLMarketSourceWithOptions(
 		hlHTTP = nil
 	}
 	src := &HLMarketSource{
-		apiURL: apiURL,
-		wsURL:  wsURL,
-		info:   hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: apiURL, HTTPClient: hlHTTP}),
-		logger: logger,
+		apiURL:  apiURL,
+		wsURL:   wsURL,
+		network: DefaultNetwork,
+		info:    hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: apiURL, HTTPClient: hlHTTP}),
+		hlHTTP:  hlHTTP,
+		logger:  logger,
 	}
 	if len(fbCfg.EnabledChannels) > 0 {
 		fbHTTP, fbHTTPErr := netpool.NewHTTPClient(fbCfg.HTTPTimeout, proxyCfg)
@@ -72,8 +90,12 @@ func NewHLMarketSourceWithOptions(
 		fb, fbErr := marketcandles.NewFallbackClient(fbCfg, fbHTTP)
 		if fbErr != nil {
 			logger.Warn("init marketcandles fallback client failed, running HL-only", slog.String("error", fbErr.Error()))
+			if fbHTTP != nil {
+				fbHTTP.CloseIdleConnections()
+			}
 		} else {
 			src.fallback = fb
+			src.fbHTTP = fbHTTP
 		}
 	}
 	return src
@@ -89,6 +111,7 @@ func (s *HLMarketSource) UpdateRuntimeOptions(fbCfg marketcandles.Config, proxyC
 	nextInfo := hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: s.apiURL, HTTPClient: hlHTTP})
 
 	var nextFB *marketcandles.FallbackClient
+	var nextFBHTTP *http.Client
 	if len(fbCfg.EnabledChannels) > 0 {
 		fbHTTP, fbHTTPErr := netpool.NewHTTPClient(fbCfg.HTTPTimeout, proxyCfg)
 		if fbHTTPErr != nil {
@@ -97,15 +120,30 @@ func (s *HLMarketSource) UpdateRuntimeOptions(fbCfg marketcandles.Config, proxyC
 		}
 		if fb, fbErr := marketcandles.NewFallbackClient(fbCfg, fbHTTP); fbErr == nil {
 			nextFB = fb
+			nextFBHTTP = fbHTTP
 		} else {
 			s.logger.Warn("hot reload fallback candle client failed", slog.String("error", fbErr.Error()))
+			if fbHTTP != nil {
+				fbHTTP.CloseIdleConnections()
+			}
 		}
 	}
 
 	s.optMu.Lock()
+	oldHLHTTP := s.hlHTTP
+	oldFBHTTP := s.fbHTTP
 	s.info = nextInfo
 	s.fallback = nextFB
+	s.hlHTTP = hlHTTP
+	s.fbHTTP = nextFBHTTP
 	s.optMu.Unlock()
+
+	if oldHLHTTP != nil {
+		oldHLHTTP.CloseIdleConnections()
+	}
+	if oldFBHTTP != nil {
+		oldFBHTTP.CloseIdleConnections()
+	}
 }
 
 func (s *HLMarketSource) snapshotClients() (*hlsdk.InfoClient, *marketcandles.FallbackClient) {
@@ -228,7 +266,10 @@ func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, inte
 		return hlCandles, nil
 	}
 
-	anchor := s.buildPriceAnchor(ctx, info, coin, interval, hlCandles, nowMs)
+	var anchor marketcandles.PriceAnchor
+	if hlErr == nil || !strings.Contains(hlErr.Error(), "429") {
+		anchor = s.buildPriceAnchor(ctx, info, coin, interval, hlCandles, nowMs)
+	}
 	extRows, fbErr := fallback.FetchCandles(ctx, coin, interval, missingStart, missingEnd, anchor)
 	if fbErr != nil && len(extRows) == 0 {
 		if hlErr != nil {
@@ -487,6 +528,12 @@ func (s *HLMarketSource) FetchPositionSnapshot(ctx context.Context, network, tra
 
 // SubscribeTrades 启动 WS 连接并订阅指定币种 trades 频道。
 func (s *HLMarketSource) SubscribeTrades(ctx context.Context, coins []string, onTrade func(MarketTrade)) error {
+	s.optMu.RLock()
+	network := s.network
+	s.optMu.RUnlock()
+	if network == "" {
+		network = DefaultNetwork
+	}
 	s.mu.Lock()
 	if s.cancel != nil {
 		s.cancel()
@@ -499,7 +546,7 @@ func (s *HLMarketSource) SubscribeTrades(ctx context.Context, coins []string, on
 			if msg.Channel != "trades" {
 				return
 			}
-			trades, err := ParseWSTrades(DefaultNetwork, msg.Data, time.Now().UnixMilli(), false)
+			trades, err := ParseWSTrades(network, msg.Data, time.Now().UnixMilli(), false)
 			if err != nil {
 				return
 			}

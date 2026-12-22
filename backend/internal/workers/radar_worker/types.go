@@ -229,6 +229,7 @@ type TraderCandidate struct {
 	FillsEarliestMs            *int64
 	FillsLatestMs              *int64
 	FillsCount90d              int
+	FillsTruncated             bool
 	AntiCheatStatus            string
 	AntiCheatReasons           []string
 	CopyabilityScore           float64
@@ -278,10 +279,14 @@ type EvaluationResult struct {
 	Tier                  string
 	StyleTag              string // aggressive | balanced | conservative
 	CandidateStyleTag     string // 映射至 trader_candidates CHECK 枚举
-	AntiCheatStatus       string
-	AntiCheatReasons      []string
-	DemotionReason        string
-	Trades7d              int
+	AntiCheatStatus        string
+	AntiCheatReasons       []string
+	PrimaryAntiCheatReason string
+	DemotionReason         string
+	AccountValueUSDC       float64
+	ROIPct                 *float64
+	FillsTruncated         bool
+	Trades7d               int
 	Trades90d             int
 	ClosedTrades          int
 	WinCount              int

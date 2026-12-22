@@ -21,15 +21,16 @@ type Deps struct {
 }
 
 type ingestMetrics struct {
-	ReceivedWS    *metrics.Counter
-	InsertedOpen  *metrics.Counter
-	InsertedUrg   *metrics.Counter
-	SkippedStale  *metrics.Counter
-	Duplicates    *metrics.Counter
-	SnapshotsDrop *metrics.Counter
-	PersistErrors *metrics.Counter
-	ActiveWhales  *metrics.Gauge
-	ActiveConns   *metrics.Gauge
+	ReceivedWS      *metrics.Counter
+	InsertedOpen    *metrics.Counter
+	InsertedUrg     *metrics.Counter
+	SkippedStale    *metrics.Counter
+	Duplicates      *metrics.Counter
+	SnapshotsDrop   *metrics.Counter
+	NormalizeErrors *metrics.Counter
+	PersistErrors   *metrics.Counter
+	ActiveWhales    *metrics.Gauge
+	ActiveConns     *metrics.Gauge
 }
 
 func newIngestMetrics(reg *metrics.Registry) ingestMetrics {
@@ -37,17 +38,20 @@ func newIngestMetrics(reg *metrics.Registry) ingestMetrics {
 		reg = metrics.NewRegistry("whale-ingest")
 	}
 	return ingestMetrics{
-		ReceivedWS:    reg.Counter("whale_ingest_ws_fills_received_total", "接收到的 WS userFills 原始成交数"),
-		InsertedOpen:  reg.Counter("whale_ingest_open_signals_total", "落库并路由至 fast.copy.open 的信号数"),
-		InsertedUrg:   reg.Counter("whale_ingest_urgent_signals_total", "落库并路由至 fast.copy.urgent 的信号数"),
-		SkippedStale:  reg.Counter("whale_ingest_skipped_stale_total", "因超龄跳过 EXEC_FAST 的开仓信号数"),
-		Duplicates:    reg.Counter("whale_ingest_duplicate_signals_total", "PG 唯一键幂等去重的重复信号数"),
-		SnapshotsDrop: reg.Counter("whale_ingest_snapshot_dropped_total", "丢弃的 WS 首帧快照或订阅前历史成交数"),
-		PersistErrors: reg.Counter("whale_ingest_persist_error_total", "信号事务落库失败次数"),
-		ActiveWhales:  reg.Gauge("whale_ingest_active_whales", "当前监听的去重活跃巨鲸数"),
-		ActiveConns:   reg.Gauge("whale_ingest_active_ws_conns", "当前活跃 WS 连接数"),
+		ReceivedWS:      reg.Counter("whale_ingest_ws_fills_received_total", "接收到的 WS userFills 原始成交数"),
+		InsertedOpen:    reg.Counter("whale_ingest_open_signals_total", "落库并路由至 fast.copy.open 的信号数"),
+		InsertedUrg:     reg.Counter("whale_ingest_urgent_signals_total", "落库并路由至 fast.copy.urgent 的信号数"),
+		SkippedStale:    reg.Counter("whale_ingest_skipped_stale_total", "因超龄跳过 EXEC_FAST 的开仓信号数"),
+		Duplicates:      reg.Counter("whale_ingest_duplicate_signals_total", "PG 唯一键幂等去重的重复信号数"),
+		SnapshotsDrop:   reg.Counter("whale_ingest_snapshot_dropped_total", "丢弃的 WS 首帧快照或订阅前历史成交数"),
+		NormalizeErrors: reg.Counter("whale_ingest_normalize_error_total", "WS 或回补成交归一化失败次数"),
+		PersistErrors:   reg.Counter("whale_ingest_persist_error_total", "信号事务落库失败次数"),
+		ActiveWhales:    reg.Gauge("whale_ingest_active_whales", "当前监听的去重活跃巨鲸数"),
+		ActiveConns:     reg.Gauge("whale_ingest_active_ws_conns", "当前活跃 WS 连接数"),
 	}
 }
+
+const defaultWSQueueCap = 1024
 
 // Worker 整合多 WS 连接池、冷启动恢复、30s 增量对账与窄窗 REST 回补。
 type Worker struct {
@@ -58,6 +62,9 @@ type Worker struct {
 	logger   *slog.Logger
 	metrics  ingestMetrics
 	nowFn    func() time.Time
+	wsQueue  chan NormalizedWhaleFill
+	wsStopCh chan struct{}
+	stopOnce sync.Once
 	wg       sync.WaitGroup
 }
 
@@ -79,17 +86,20 @@ func New(cfg Config, deps Deps, logger *slog.Logger) (*Worker, error) {
 	}
 
 	w := &Worker{
-		cfg:     norm,
-		store:   deps.Store,
-		logger:  logger,
-		metrics: newIngestMetrics(deps.Metrics),
-		nowFn:   nowFn,
+		cfg:      norm,
+		store:    deps.Store,
+		logger:   logger,
+		metrics:  newIngestMetrics(deps.Metrics),
+		nowFn:    nowFn,
+		wsQueue:  make(chan NormalizedWhaleFill, defaultWSQueueCap),
+		wsStopCh: make(chan struct{}),
 	}
 
 	if deps.WSFactory != nil {
 		w.pool = NewShardPoolManager(norm, deps.WSFactory, w.handleWSFill, w.handleWSReconnect, nowFn)
 	}
-	w.backfill = NewGapBackfiller(norm, deps.Store, deps.BackfillFetcher, w.PersistFill, logger, nowFn)
+	w.backfill = NewGapBackfiller(norm, deps.Store, deps.BackfillFetcher, w.persistFillNoWatermark, logger, nowFn)
+	w.backfill.onNormalizeErr = func() { w.metrics.NormalizeErrors.Inc() }
 	return w, nil
 }
 
@@ -135,6 +145,12 @@ func (w *Worker) Run(ctx context.Context) error {
 		slog.String("signal_network", string(w.cfg.SignalNetwork)),
 		slog.Duration("reconcile_interval", w.cfg.ReconcileInterval),
 	)
+
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		w.runWSWriterLoop()
+	}()
 
 	w.wg.Add(1)
 	go func() {
@@ -188,6 +204,24 @@ func (w *Worker) ReconcileOnce(ctx context.Context, reason string) error {
 		}
 		desired = append(desired, WhaleKey{SignalNetwork: w.cfg.SignalNetwork, WhaleAddress: addr})
 	}
+	if w.cfg.ShardCount > 1 {
+		filtered := make([]WhaleKey, 0, len(desired))
+		for _, k := range desired {
+			if k.SignalNetwork != w.cfg.SignalNetwork {
+				filtered = append(filtered, k)
+				continue
+			}
+			addr, normErr := NormalizeAddress(k.WhaleAddress)
+			if normErr != nil {
+				filtered = append(filtered, k)
+				continue
+			}
+			if int(fnv32(addr)%uint32(w.cfg.ShardCount)) == w.cfg.ShardIndex { //nolint:gosec // ShardCount 已校验 1..64
+				filtered = append(filtered, k)
+			}
+		}
+		desired = filtered
+	}
 
 	if w.pool == nil {
 		return nil
@@ -235,8 +269,28 @@ func (w *Worker) ReconcileOnce(ctx context.Context, reason string) error {
 
 // PersistFill 归一化后将单条信号与 Outbox 信封同事务写入 PG，并单调推进水位。
 func (w *Worker) PersistFill(ctx context.Context, fill NormalizedWhaleFill) error {
+	inserted, err := w.persistFillBundle(ctx, fill)
+	if err != nil || !inserted {
+		return err
+	}
+	key := WhaleKey{SignalNetwork: fill.SignalNetwork, WhaleAddress: fill.WhaleAddress}
+	if advErr := w.store.AdvanceWatermark(ctx, key, fill.SignalTimeMs); advErr != nil {
+		w.logger.Warn("advance whale watermark failed",
+			slog.String("whale", fill.WhaleAddress),
+			slog.String("error", advErr.Error()),
+		)
+	}
+	return nil
+}
+
+func (w *Worker) persistFillNoWatermark(ctx context.Context, fill NormalizedWhaleFill) error {
+	_, err := w.persistFillBundle(ctx, fill)
+	return err
+}
+
+func (w *Worker) persistFillBundle(ctx context.Context, fill NormalizedWhaleFill) (bool, error) {
 	if fill.SignalNetwork != w.cfg.SignalNetwork {
-		return fmt.Errorf("%w: worker=%s fill=%s", ErrNetworkMismatch, w.cfg.SignalNetwork, fill.SignalNetwork)
+		return false, fmt.Errorf("%w: worker=%s fill=%s", ErrNetworkMismatch, w.cfg.SignalNetwork, fill.SignalNetwork)
 	}
 	bundle, err := BuildSignalOutboxBundle(
 		fill,
@@ -246,16 +300,16 @@ func (w *Worker) PersistFill(ctx context.Context, fill NormalizedWhaleFill) erro
 		w.nowFn().UnixMilli(),
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, inserted, err := w.store.PersistBundle(ctx, bundle)
 	if err != nil {
 		w.metrics.PersistErrors.Inc()
-		return fmt.Errorf("persist signal bundle: %w", err)
+		return false, fmt.Errorf("persist signal bundle: %w", err)
 	}
 	if !inserted {
 		w.metrics.Duplicates.Inc()
-		return nil
+		return false, nil
 	}
 
 	switch {
@@ -266,15 +320,49 @@ func (w *Worker) PersistFill(ctx context.Context, fill NormalizedWhaleFill) erro
 	default:
 		w.metrics.InsertedOpen.Inc()
 	}
+	return true, nil
+}
 
-	key := WhaleKey{SignalNetwork: fill.SignalNetwork, WhaleAddress: fill.WhaleAddress}
-	if advErr := w.store.AdvanceWatermark(ctx, key, fill.SignalTimeMs); advErr != nil {
-		w.logger.Warn("advance whale watermark failed",
-			slog.String("whale", fill.WhaleAddress),
-			slog.String("error", advErr.Error()),
-		)
+func (w *Worker) runWSWriterLoop() {
+	for {
+		select {
+		case leg := <-w.wsQueue:
+			w.persistWSFill(leg)
+		case <-w.wsStopCh:
+			for {
+				select {
+				case leg := <-w.wsQueue:
+					w.persistWSFill(leg)
+				default:
+					return
+				}
+			}
+		}
 	}
-	return nil
+}
+
+func (w *Worker) persistWSFill(leg NormalizedWhaleFill) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if pErr := w.PersistFill(ctx, leg); pErr != nil {
+		w.logger.Error("whale_ingest persist ws fill failed",
+			slog.String("whale", leg.WhaleAddress),
+			slog.Int64("tid", leg.SourceTID),
+			slog.String("error", pErr.Error()),
+		)
+		w.scheduleFallbackBackfill(leg.WhaleAddress, leg.SignalTimeMs, "ws_persist_retry")
+	}
+}
+
+func (w *Worker) scheduleFallbackBackfill(whale string, signalTimeMs int64, reason string) {
+	nowMs := w.nowFn().UnixMilli()
+	fromMs := max(signalTimeMs-w.cfg.BackfillOverlap.Milliseconds(), max(nowMs-w.cfg.BackfillMaxLookback.Milliseconds(), 0))
+	w.backfill.Schedule(BackfillRequest{
+		Key:        WhaleKey{SignalNetwork: w.cfg.SignalNetwork, WhaleAddress: whale},
+		FromTimeMs: fromMs,
+		ToTimeMs:   max(nowMs, signalTimeMs),
+		Reason:     reason,
+	})
 }
 
 func (w *Worker) handleWSFill(whale string, fill hlsdk.UserFill, isSnapshot bool, subscribedAtMs int64) {
@@ -290,6 +378,7 @@ func (w *Worker) handleWSFill(whale string, fill hlsdk.UserFill, isSnapshot bool
 		IngestSourceWS,
 	)
 	if err != nil {
+		w.metrics.NormalizeErrors.Inc()
 		w.logger.Warn("whale_ingest normalize ws fill failed",
 			slog.String("whale", whale),
 			slog.String("error", err.Error()),
@@ -300,51 +389,69 @@ func (w *Worker) handleWSFill(whale string, fill hlsdk.UserFill, isSnapshot bool
 		w.metrics.SnapshotsDrop.Inc()
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	for _, leg := range legs {
-		if pErr := w.PersistFill(ctx, leg); pErr != nil {
-			w.logger.Error("whale_ingest persist ws fill failed",
+		select {
+		case w.wsQueue <- leg:
+		default:
+			w.metrics.PersistErrors.Inc()
+			w.logger.Error("whale_ingest ws queue full, scheduling backfill",
 				slog.String("whale", leg.WhaleAddress),
 				slog.Int64("tid", leg.SourceTID),
-				slog.String("error", pErr.Error()),
 			)
+			w.scheduleFallbackBackfill(leg.WhaleAddress, leg.SignalTimeMs, "ws_queue_full")
 		}
 	}
 }
 
 func (w *Worker) handleWSReconnect(whales []string) {
-	nowMs := w.nowFn().UnixMilli()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	for _, rawAddr := range whales {
-		addr, err := NormalizeAddress(rawAddr)
-		if err != nil {
-			continue
-		}
-		key := WhaleKey{SignalNetwork: w.cfg.SignalNetwork, WhaleAddress: addr}
-		wmMs, found, wmErr := w.store.LoadWatermark(ctx, key)
-		if wmErr != nil {
-			w.logger.Warn("load watermark on ws reconnect failed", slog.String("whale", addr), slog.String("error", wmErr.Error()))
-			continue
-		}
-		fromMs, toMs, _ := ComputeBackfillWindow(wmMs, found, nowMs, w.cfg.BackfillOverlap, w.cfg.BackfillMaxLookback)
-		w.backfill.Schedule(BackfillRequest{
-			Key:        key,
-			FromTimeMs: fromMs,
-			ToTimeMs:   toMs,
-			Reason:     "ws_reconnect",
-		})
+	if len(whales) == 0 {
+		return
 	}
+	nowMs := w.nowFn().UnixMilli()
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		var subWG sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for _, rawAddr := range whales {
+			addr, err := NormalizeAddress(rawAddr)
+			if err != nil {
+				continue
+			}
+			subWG.Add(1)
+			go func(whaleAddr string) {
+				defer subWG.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				key := WhaleKey{SignalNetwork: w.cfg.SignalNetwork, WhaleAddress: whaleAddr}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				wmMs, found, wmErr := w.store.LoadWatermark(ctx, key)
+				cancel()
+				if wmErr != nil {
+					w.logger.Warn("load watermark on ws reconnect failed", slog.String("whale", whaleAddr), slog.String("error", wmErr.Error()))
+					return
+				}
+				fromMs, toMs, _ := ComputeBackfillWindow(wmMs, found, nowMs, w.cfg.BackfillOverlap, w.cfg.BackfillMaxLookback)
+				w.backfill.Schedule(BackfillRequest{
+					Key:        key,
+					FromTimeMs: fromMs,
+					ToTimeMs:   toMs,
+					Reason:     "ws_reconnect",
+				})
+			}(addr)
+		}
+		subWG.Wait()
+	}()
 }
 
-// Drain 进入优雅排水态，关闭全部 WS 连接并等待后台回补协程退出。
+// Drain 进入优雅排水态，关闭全部 WS 连接并等待后台写库/回补协程退出。
 func (w *Worker) Drain(ctx context.Context) error {
 	var poolErr error
 	if w.pool != nil {
 		w.pool.MarkDraining()
 		poolErr = w.pool.WaitAndClose(ctx)
 	}
+	w.stopOnce.Do(func() { close(w.wsStopCh) })
 	done := make(chan struct{})
 	go func() {
 		w.wg.Wait()

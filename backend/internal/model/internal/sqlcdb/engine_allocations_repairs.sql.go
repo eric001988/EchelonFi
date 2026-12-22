@@ -328,6 +328,51 @@ func (q *Queries) ListOpenAllocationsByAccount(ctx context.Context, arg ListOpen
 	return items, nil
 }
 
+const listPendingRepairTasks = `-- name: ListPendingRepairTasks :many
+SELECT id, execution_network, subscription_id, account_addr, coin, source_order_id, remaining_sz, target_stop_px, side, status, attempt_count, max_attempts, last_error, restored_cloid, next_retry_at, created_at, updated_at FROM engine.stop_loss_repair_tasks
+WHERE status IN ('pending', 'processing')
+ORDER BY next_retry_at ASC, created_at ASC
+LIMIT $1
+`
+
+func (q *Queries) ListPendingRepairTasks(ctx context.Context, limit int32) ([]EngineStopLossRepairTask, error) {
+	rows, err := q.db.Query(ctx, listPendingRepairTasks, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EngineStopLossRepairTask{}
+	for rows.Next() {
+		var i EngineStopLossRepairTask
+		if err := rows.Scan(
+			&i.ID,
+			&i.ExecutionNetwork,
+			&i.SubscriptionID,
+			&i.AccountAddr,
+			&i.Coin,
+			&i.SourceOrderID,
+			&i.RemainingSz,
+			&i.TargetStopPx,
+			&i.Side,
+			&i.Status,
+			&i.AttemptCount,
+			&i.MaxAttempts,
+			&i.LastError,
+			&i.RestoredCloid,
+			&i.NextRetryAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const resolveStopLossRepairTask = `-- name: ResolveStopLossRepairTask :one
 UPDATE engine.stop_loss_repair_tasks
 SET status = $2,

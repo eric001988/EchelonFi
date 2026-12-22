@@ -299,6 +299,18 @@ func (s *Store) GetBacktestJob(ctx context.Context, id string) (BacktestJob, err
 	return toBacktestJob(row), nil
 }
 
+// GetBacktestJobByUserAndIdempotencyKey 按 (user_id, idempotency_key) 精确查询回测任务（自动感知 txCtx）。
+func (s *Store) GetBacktestJobByUserAndIdempotencyKey(ctx context.Context, userID, idempotencyKey string) (BacktestJob, error) {
+	row, err := s.Queries(ctx).GetBacktestJobByUserAndIdempotencyKey(ctx, sqlcdb.GetBacktestJobByUserAndIdempotencyKeyParams{
+		UserID:         userID,
+		IdempotencyKey: idempotencyKey,
+	})
+	if err != nil {
+		return BacktestJob{}, fmt.Errorf("get backtest job by user and idempotency key: %w", err)
+	}
+	return toBacktestJob(row), nil
+}
+
 // ListBacktestJobsByUser 分页列出用户的回测任务（自动感知 txCtx）。
 func (s *Store) ListBacktestJobsByUser(ctx context.Context, userID string, limit, offset int32) ([]BacktestJob, error) {
 	rows, err := s.Queries(ctx).ListBacktestJobsByUser(ctx, sqlcdb.ListBacktestJobsByUserParams{
@@ -478,6 +490,22 @@ func (s *Store) ListBacktestJobEventsAfter(ctx context.Context, jobID string, af
 	return out, nil
 }
 
+// GetBacktestTradeEventBySignalID 按 job_id 与 signal_id 查询单笔模拟交易事件（含 prompt_text / raw_response）（自动感知 txCtx）。
+func (s *Store) GetBacktestTradeEventBySignalID(ctx context.Context, jobID, signalID string) (BacktestJobEvent, error) {
+	jid, err := parseRequiredUUID("backtest_job_id", jobID)
+	if err != nil {
+		return BacktestJobEvent{}, err
+	}
+	row, err := s.Queries(ctx).GetBacktestTradeEventBySignalID(ctx, sqlcdb.GetBacktestTradeEventBySignalIDParams{
+		JobID:    jid,
+		SignalID: signalID,
+	})
+	if err != nil {
+		return BacktestJobEvent{}, fmt.Errorf("get backtest trade event by signal id: %w", err)
+	}
+	return toBacktestJobEvent(row), nil
+}
+
 // InsertExperimentRound 创建研究实验轮次（自动感知 txCtx）。
 func (s *Store) InsertExperimentRound(ctx context.Context, arg InsertExperimentRoundParams) (ResearchExperimentRound, error) {
 	row, err := s.Queries(ctx).InsertExperimentRound(ctx, sqlcdb.InsertExperimentRoundParams{
@@ -512,6 +540,52 @@ func (s *Store) GetExperimentRound(ctx context.Context, id string) (ResearchExpe
 		return ResearchExperimentRound{}, fmt.Errorf("get experiment round: %w", err)
 	}
 	return toResearchExperimentRound(row), nil
+}
+
+// ListExperimentRounds 按可选 status 与 experimentType 分页列出实验轮次（自动感知 txCtx）。
+func (s *Store) ListExperimentRounds(ctx context.Context, status, experimentType string, limit, offset int32) ([]ResearchExperimentRound, error) {
+	rows, err := s.Queries(ctx).ListExperimentRounds(ctx, sqlcdb.ListExperimentRoundsParams{
+		Column1: status,
+		Column2: experimentType,
+		Limit:   limit,
+		Offset:  offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list experiment rounds: %w", err)
+	}
+	out := make([]ResearchExperimentRound, len(rows))
+	for i := range rows {
+		out[i] = toResearchExperimentRound(rows[i])
+	}
+	return out, nil
+}
+
+// ExperimentRoundWindow 描述用于盲测锁启动回填的历史实验窗口。
+type ExperimentRoundWindow struct {
+	ExperimentType  string
+	DatasetSplit    string
+	WindowStartMs   int64
+	WindowEndMs     int64
+	HoldoutConsumed bool
+}
+
+// ListExperimentRoundWindows 列出全部历史实验窗口，供 BlindLock 启动恢复（自动感知 txCtx）。
+func (s *Store) ListExperimentRoundWindows(ctx context.Context) ([]ExperimentRoundWindow, error) {
+	rows, err := s.Queries(ctx).ListExperimentRoundWindows(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list experiment round windows: %w", err)
+	}
+	out := make([]ExperimentRoundWindow, len(rows))
+	for i := range rows {
+		out[i] = ExperimentRoundWindow{
+			ExperimentType:  rows[i].ExperimentType,
+			DatasetSplit:    rows[i].DatasetSplit,
+			WindowStartMs:   rows[i].WindowStartMs,
+			WindowEndMs:     rows[i].WindowEndMs,
+			HoldoutConsumed: rows[i].HoldoutConsumed,
+		}
+	}
+	return out, nil
 }
 
 // ClaimExperimentRounds 批量抢占可执行实验轮次（自动感知 txCtx）。

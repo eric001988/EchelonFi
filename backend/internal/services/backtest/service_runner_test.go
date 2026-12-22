@@ -78,6 +78,17 @@ func (r *memJobRepo) GetBacktestJob(_ context.Context, id string) (pg.BacktestJo
 	return j, nil
 }
 
+func (r *memJobRepo) GetBacktestJobByUserAndIdempotencyKey(_ context.Context, userID, idempotencyKey string) (pg.BacktestJob, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, j := range r.jobs {
+		if j.UserID == userID && j.IdempotencyKey == idempotencyKey {
+			return j, nil
+		}
+	}
+	return pg.BacktestJob{}, ErrJobNotFound
+}
+
 func (r *memJobRepo) ListBacktestJobsByUser(_ context.Context, userID string, limit, offset int32) ([]pg.BacktestJob, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -152,7 +163,7 @@ func (r *memJobRepo) UpdateBacktestJobProgress(_ context.Context, arg pg.UpdateB
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	j, ok := r.jobs[arg.ID]
-	if !ok || j.StateEpoch != arg.StateEpoch {
+	if !ok || j.StateEpoch != arg.StateEpoch || j.Status != "running" {
 		return pg.BacktestJob{}, ErrStaleEpoch
 	}
 	j.ProgressPct = arg.ProgressPct
@@ -399,6 +410,44 @@ func TestSixInternalRPCsAndHMACMiddleware(t *testing.T) {
 	}))
 	if err != nil || cancelResp.Msg.GetStatus() != "cancelled" {
 		t.Fatalf("cancel failed: resp=%v err=%v", cancelResp, err)
+	}
+}
+
+func TestParseJobConfig_SizingModeMutualExclusion(t *testing.T) {
+	const w = `"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"proportional with fixed_margin", `{"whale_addresses":[` + w + `],"sizing_mode":"proportional","fixed_margin_usdc":"100"}`},
+		{"proportional with equity_pct", `{"whale_addresses":[` + w + `],"sizing_mode":"proportional","equity_pct":"0.05"}`},
+		{"fixed_margin with both", `{"whale_addresses":[` + w + `],"sizing_mode":"fixed_margin","fixed_margin_usdc":"100","equity_pct":"0.05"}`},
+	}
+	for _, tc := range cases {
+		if _, err := ParseJobConfig([]byte(tc.raw)); err == nil {
+			t.Fatalf("%s: expected mutual exclusion error", tc.name)
+		}
+	}
+	okCfg, err := ParseJobConfig([]byte(`{"whale_addresses":[` + w + `],"sizing_mode":"proportional"}`))
+	if err != nil || okCfg.SizingMode != "proportional" {
+		t.Fatalf("valid proportional config rejected: cfg=%+v err=%v", okCfg, err)
+	}
+}
+
+type rateLimitModel struct{}
+
+func (rateLimitModel) Evaluate(_ context.Context, _ DecisionRequest) (DecisionResponse, error) {
+	return DecisionResponse{}, fmt.Errorf("%w: status=429 too many requests", ErrRetryableGemini)
+}
+
+func TestCachedDecisionEvaluator_DegradesOn429(t *testing.T) {
+	eval := NewCachedDecisionEvaluator(DefaultModelName, newMemPromptCache(), nil, rateLimitModel{}, 1, 100, nil)
+	res, err := eval.Evaluate(context.Background(), "u1", "p", "ph", "{}", "qh", 100)
+	if err != nil {
+		t.Fatalf("expected graceful rule-layer degrade on 429, got err=%v", err)
+	}
+	if !res.Decision.Degraded || res.Decision.Action != "follow" {
+		t.Fatalf("expected degraded follow decision, got %+v", res.Decision)
 	}
 }
 

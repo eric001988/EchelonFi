@@ -1,6 +1,17 @@
 export type NetworkMode = "testnet" | "mainnet";
 
+export type ProtoNetworkMode =
+  "NETWORK_MODE_UNSPECIFIED" | "NETWORK_MODE_MAINNET" | "NETWORK_MODE_TESTNET";
+
 export type OpenSlippageBand = "tight" | "normal" | "wide" | "extended" | "reject";
+
+export type ProtoOpenSlippageBand =
+  | "OPEN_SLIPPAGE_BAND_UNSPECIFIED"
+  | "OPEN_SLIPPAGE_BAND_TIGHT"
+  | "OPEN_SLIPPAGE_BAND_NORMAL"
+  | "OPEN_SLIPPAGE_BAND_WIDE"
+  | "OPEN_SLIPPAGE_BAND_EXTENDED"
+  | "OPEN_SLIPPAGE_BAND_REJECT";
 
 export type AsyncTaskStatus =
   "pending" | "running" | "paused" | "succeeded" | "failed" | "cancelled";
@@ -17,8 +28,6 @@ export interface TimeRange {
 export interface PaginationRequest {
   readonly pageSize?: number;
   readonly cursor?: string;
-  /** 兼容历史调用方的字段别名 */
-  readonly limit?: number;
 }
 
 export interface PaginationMeta {

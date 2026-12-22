@@ -127,6 +127,9 @@ func (c *GeminiHTTPClient) Evaluate(ctx context.Context, req GeminiRequest) (Gem
 		if retryHint > delay {
 			delay = retryHint
 		}
+		if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
+			return GeminiResponse{}, fmt.Errorf("%w: retry_after=%s exceeds remaining=%s (%w)", ErrRateLimitedGemini, delay, time.Until(deadline).Round(time.Millisecond), lastErr)
+		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

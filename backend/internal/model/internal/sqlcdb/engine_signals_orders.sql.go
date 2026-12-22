@@ -125,6 +125,27 @@ func (q *Queries) GetOrderByCloid(ctx context.Context, lower string) (EngineOrde
 	return i, err
 }
 
+const hasPendingSubmittingOrVerifyForAccount = `-- name: HasPendingSubmittingOrVerifyForAccount :one
+SELECT EXISTS (
+    SELECT 1 FROM engine.orders
+    WHERE execution_network = $1
+      AND account_addr = LOWER($2)
+      AND status IN ('SUBMITTING', 'SUBMITTED_PENDING_VERIFY')
+) AS has_pending
+`
+
+type HasPendingSubmittingOrVerifyForAccountParams struct {
+	ExecutionNetwork string `json:"execution_network"`
+	Lower            string `json:"lower"`
+}
+
+func (q *Queries) HasPendingSubmittingOrVerifyForAccount(ctx context.Context, arg HasPendingSubmittingOrVerifyForAccountParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPendingSubmittingOrVerifyForAccount, arg.ExecutionNetwork, arg.Lower)
+	var has_pending bool
+	err := row.Scan(&has_pending)
+	return has_pending, err
+}
+
 const insertExecutionOnConflictDoNothing = `-- name: InsertExecutionOnConflictDoNothing :one
 INSERT INTO engine.executions (
     order_id, subscription_id, execution_network, account_addr, coin,
@@ -228,6 +249,105 @@ type InsertOrderParams struct {
 
 func (q *Queries) InsertOrder(ctx context.Context, arg InsertOrderParams) (EngineOrder, error) {
 	row := q.db.QueryRow(ctx, insertOrder,
+		arg.SubscriptionID,
+		arg.SignalID,
+		arg.ExecutionNetwork,
+		arg.Lower,
+		arg.Coin,
+		arg.Leg,
+		arg.LegSeq,
+		arg.Side,
+		arg.OrderType,
+		arg.ReduceOnly,
+		arg.Lower_2,
+		arg.LimitPx,
+		arg.RequestedSz,
+		arg.Status,
+		arg.CrossNetworkMode,
+		arg.ConfigDigest,
+		arg.ObservedOpenEpoch,
+		arg.EffectiveSlippageBps,
+		arg.SlippageSource,
+		arg.DecisionID,
+	)
+	var i EngineOrder
+	err := row.Scan(
+		&i.ID,
+		&i.SubscriptionID,
+		&i.SignalID,
+		&i.ExecutionNetwork,
+		&i.AccountAddr,
+		&i.Coin,
+		&i.Leg,
+		&i.LegSeq,
+		&i.Side,
+		&i.OrderType,
+		&i.ReduceOnly,
+		&i.Cloid,
+		&i.HlOid,
+		&i.ObservedOpenEpoch,
+		&i.FenceToken,
+		&i.ExpiresAfterMs,
+		&i.EffectiveSlippageBps,
+		&i.SlippageSource,
+		&i.LimitPx,
+		&i.RequestedSz,
+		&i.FilledSz,
+		&i.AvgFillPx,
+		&i.Status,
+		&i.CrossNetworkMode,
+		&i.ConfigDigest,
+		&i.DecisionID,
+		&i.ErrorCode,
+		&i.ErrorMessage,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertOrderOnConflictDoNothing = `-- name: InsertOrderOnConflictDoNothing :one
+INSERT INTO engine.orders (
+    subscription_id, signal_id, execution_network, account_addr, coin,
+    leg, leg_seq, side, order_type, reduce_only, cloid,
+    observed_open_epoch, effective_slippage_bps, slippage_source,
+    limit_px, requested_sz, status, cross_network_mode, config_digest, decision_id
+)
+VALUES (
+    $1, $2, $3, LOWER($4), $5,
+    $6, $7, $8, $9, $10, LOWER($11),
+    $17, $18, $19,
+    $12, $13, $14, $15, $16, $20
+)
+ON CONFLICT (cloid) DO NOTHING
+RETURNING id, subscription_id, signal_id, execution_network, account_addr, coin, leg, leg_seq, side, order_type, reduce_only, cloid, hl_oid, observed_open_epoch, fence_token, expires_after_ms, effective_slippage_bps, slippage_source, limit_px, requested_sz, filled_sz, avg_fill_px, status, cross_network_mode, config_digest, decision_id, error_code, error_message, created_at, updated_at
+`
+
+type InsertOrderOnConflictDoNothingParams struct {
+	SubscriptionID       pgtype.UUID     `json:"subscription_id"`
+	SignalID             pgtype.UUID     `json:"signal_id"`
+	ExecutionNetwork     string          `json:"execution_network"`
+	Lower                string          `json:"lower"`
+	Coin                 string          `json:"coin"`
+	Leg                  string          `json:"leg"`
+	LegSeq               int32           `json:"leg_seq"`
+	Side                 string          `json:"side"`
+	OrderType            string          `json:"order_type"`
+	ReduceOnly           bool            `json:"reduce_only"`
+	Lower_2              string          `json:"lower_2"`
+	LimitPx              decimal.Decimal `json:"limit_px"`
+	RequestedSz          decimal.Decimal `json:"requested_sz"`
+	Status               string          `json:"status"`
+	CrossNetworkMode     bool            `json:"cross_network_mode"`
+	ConfigDigest         string          `json:"config_digest"`
+	ObservedOpenEpoch    pgtype.Int8     `json:"observed_open_epoch"`
+	EffectiveSlippageBps pgtype.Int4     `json:"effective_slippage_bps"`
+	SlippageSource       pgtype.Text     `json:"slippage_source"`
+	DecisionID           pgtype.UUID     `json:"decision_id"`
+}
+
+func (q *Queries) InsertOrderOnConflictDoNothing(ctx context.Context, arg InsertOrderOnConflictDoNothingParams) (EngineOrder, error) {
+	row := q.db.QueryRow(ctx, insertOrderOnConflictDoNothing,
 		arg.SubscriptionID,
 		arg.SignalID,
 		arg.ExecutionNetwork,

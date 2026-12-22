@@ -13,6 +13,7 @@ export type NetworkModeLabel = "NETWORK_MODE_MAINNET" | "NETWORK_MODE_TESTNET";
 
 export interface AdminSession {
   readonly accessToken: string;
+  readonly refreshToken?: string;
   readonly walletAddress: string;
   readonly subjectId: string;
   readonly roles: readonly string[];
@@ -36,7 +37,7 @@ export interface DiskWatermarkView {
   readonly totalBytes: number;
   readonly freeBytes: number;
   readonly chFreePct: number;
-  readonly hostFreePct: number;
+  readonly hostFreePct: number | null;
   readonly effectiveFreePct: number;
   readonly alertLevel: DiskAlertLevel;
 }
@@ -150,7 +151,7 @@ export interface PromptCacheEntryView {
   readonly modelName: string;
   readonly questionsHash: string;
   readonly hitCount: number;
-  readonly sizeBytes: number;
+  readonly sizeBytes: number | null;
   readonly cachedAtMs: number;
   readonly lastHitAtMs: number;
 }
@@ -271,7 +272,7 @@ export interface AdminSnapshot {
   readonly disks: readonly DiskWatermarkView[];
   readonly tables: readonly TableStorageView[];
   readonly watermarks: readonly SyncWatermarkView[];
-  readonly coinSync: CoinSyncSummary;
+  readonly coinSync: CoinSyncSummary | null;
   readonly rulesets: readonly RulesetView[];
   readonly candidates: readonly RadarCandidateView[];
   readonly intelSources: readonly IntelSourceView[];
@@ -279,7 +280,7 @@ export interface AdminSnapshot {
   readonly runtimeConfigs: readonly RuntimeConfigView[];
   readonly promptSkills: readonly PromptSkillView[];
   readonly promptCacheEntries: readonly PromptCacheEntryView[];
-  readonly geminiQuota: GeminiQuotaView;
+  readonly geminiQuota: GeminiQuotaView | null;
   readonly experiments: readonly ExperimentRoundView[];
   readonly proposals: readonly ProposalView[];
   readonly alerts: readonly AlertEventView[];

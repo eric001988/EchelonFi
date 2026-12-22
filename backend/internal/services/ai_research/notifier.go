@@ -76,6 +76,14 @@ func NewWebhookDispatcher(cfg Config, publisher mq.Publisher, httpClient *http.C
 	}
 }
 
+// Enabled 报告当前是否至少配置了 CI Webhook URL 或 MQ Publisher。
+func (d *WebhookDispatcher) Enabled() bool {
+	if d == nil {
+		return false
+	}
+	return d.webhookURL != "" || d.publisher != nil
+}
+
 // Dispatch 发送签名 CI Webhook 或安全 MQ 事件；两者均未配置时安全空操作。
 func (d *WebhookDispatcher) Dispatch(ctx context.Context, payload ReleaseTriggerPayload) error {
 	body, err := json.Marshal(payload)

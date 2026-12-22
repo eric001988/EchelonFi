@@ -1368,3 +1368,77 @@ func TestDualContextDrainEvaluatingNaksAndSubmittingCompletes(t *testing.T) {
 		t.Fatalf("expected both consumers drained")
 	}
 }
+
+func TestDecodeOpenSignal_FlatDecisionWorkerPayload(t *testing.T) {
+	raw := []byte(`{
+		"signal_id": "sig-flat-1",
+		"signal_network": "mainnet",
+		"whale_address": "0x1111111111111111111111111111111111111111",
+		"coin": "BTC",
+		"source_tid": 42,
+		"leg_seq": 0,
+		"signal_action": "open",
+		"side": "buy",
+		"whale_px": 95000.5,
+		"whale_sz": "0.1",
+		"signal_time_ms": 1790000000000,
+		"decision_id": "dec-1",
+		"final_action": "follow_reduced",
+		"slippage_band": "normal",
+		"max_open_slippage_bps": 50,
+		"size_multiplier": 0.5,
+		"degraded_to_rule_layer": false
+	}`)
+	sig, err := DecodeOpenSignal(raw)
+	if err != nil {
+		t.Fatalf("DecodeOpenSignal flat payload failed: %v", err)
+	}
+	if sig.Kind != OpenKindOpen || sig.Decision == nil || !sig.Decision.Follow || !sig.Decision.HasModelSlippageCap {
+		t.Fatalf("unexpected decoded open signal: %+v", sig)
+	}
+	if !sig.Decision.PositionSizeFactor.Equal(decimal.RequireFromString("0.5")) {
+		t.Fatalf("unexpected position size factor: %s", sig.Decision.PositionSizeFactor)
+	}
+}
+
+func TestParseExchangeOrderResponse_NoFalseAccepted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"invalid_json", `{"status":"ok","response":"broken"}`},
+		{"empty_statuses", `{"status":"ok","response":{"type":"order","data":{"statuses":[]}}}`},
+		{"unknown_entry", `{"status":"ok","response":{"type":"order","data":{"statuses":[{"weird":1}]}}}`},
+	} {
+		resp := parseExchangeOrderResponse([]byte(tc.raw))
+		if resp.Accepted {
+			t.Errorf("%s: expected Accepted=false, got %+v", tc.name, resp)
+		}
+	}
+	partial := parseExchangeOrderResponse([]byte(`{"status":"ok","response":{"type":"order","data":{"statuses":[{"partial":{"totalSz":"0.2","avgPx":"101.5","oid":7}}]}}}`))
+	if !partial.Accepted || !partial.Partial || !partial.FilledSz.Equal(decimal.RequireFromString("0.2")) {
+		t.Fatalf("unexpected partial response: %+v", partial)
+	}
+}
+
+func TestMapHLOrderStatus_DoesNotMisuseLimitPxAsAvgFillPx(t *testing.T) {
+	raw := hlsdk.OrderStatusResponse{
+		Status: "order",
+		Order:  json.RawMessage(`{"status":"filled","order":{"oid":99,"sz":"0","origSz":"1.0","limitPx":"50000"}}`),
+	}
+	st := mapHLOrderStatus(raw)
+	if st.State != HLOrderStateFilled {
+		t.Fatalf("expected filled state, got %s", st.State)
+	}
+	if st.AvgFillPx != nil {
+		t.Fatalf("expected nil AvgFillPx when payload only has limitPx, got %s", st.AvgFillPx)
+	}
+}
+
+func TestUniqueLeaseOwner(t *testing.T) {
+	a := uniqueLeaseOwner("copy-engine-1")
+	b := uniqueLeaseOwner("copy-engine-1")
+	if a == b || !strings.HasPrefix(a, "copy-engine-1:") {
+		t.Fatalf("expected unique owners with prefix, got a=%q b=%q", a, b)
+	}
+}

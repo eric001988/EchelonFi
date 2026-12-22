@@ -191,17 +191,24 @@ func (p *ShardPoolManager) removeOne(ctx context.Context, addr string) error {
 		return nil
 	}
 	pc := p.conns[connID]
-	delete(p.whaleToConn, addr)
-	delete(pc.whales, addr)
-	if len(pc.whales) == 0 {
-		pc.idleSince = p.nowFn().UnixMilli()
-	}
 	conn := pc.conn
 	p.mu.Unlock()
 
 	if err := conn.UnsubscribeUserFills(ctx, addr); err != nil {
 		return fmt.Errorf("unsubscribe userFills %s on %s: %w", addr, connID, err)
 	}
+
+	p.mu.Lock()
+	if curID, exists := p.whaleToConn[addr]; exists && curID == connID {
+		delete(p.whaleToConn, addr)
+		if curPC, pcOK := p.conns[connID]; pcOK {
+			delete(curPC.whales, addr)
+			if len(curPC.whales) == 0 {
+				curPC.idleSince = p.nowFn().UnixMilli()
+			}
+		}
+	}
+	p.mu.Unlock()
 	return nil
 }
 

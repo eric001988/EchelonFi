@@ -5,7 +5,6 @@ import {
   ADMIN_RADAR_ROUTES,
 } from "@echelonfi/proto-client/admin";
 import { PUBLIC_AUTH_ROUTES } from "@echelonfi/proto-client/public";
-import { WS_STREAM_PATH } from "@echelonfi/proto-client/stream";
 import type {
   AdminSession,
   AdminSnapshot,
@@ -28,8 +27,13 @@ import type {
   SyncWatermarkView,
   TableStorageView,
 } from "./adminTypes.js";
-import { makeIdempotencyKey, normalizeDiskWatermark, parseNumber } from "./adminUtils.js";
-import { createAdminSnapshot } from "./mockData.js";
+import {
+  decodeJwtPayload,
+  makeIdempotencyKey,
+  normalizeDiskWatermark,
+  parseNumber,
+} from "./adminUtils.js";
+import { createEmptyAdminSnapshot } from "./mockData.js";
 
 export interface RpcError extends Error {
   readonly code?: string;
@@ -113,6 +117,7 @@ export async function issueAdminSiweNonce(
 export async function verifyAdminSiwe(message: string, signature: string): Promise<AdminSession> {
   const resp = await callConnectJson<{
     accessToken?: string;
+    refreshToken?: string;
     walletAddress?: string;
     subjectId?: string;
     roles?: string[];
@@ -123,11 +128,36 @@ export async function verifyAdminSiwe(message: string, signature: string): Promi
   }
   return {
     accessToken: resp.accessToken,
+    refreshToken: resp.refreshToken || undefined,
     walletAddress: resp.walletAddress ?? "",
     subjectId: resp.subjectId ?? "admin",
-    roles: resp.roles ?? ["admin"],
+    roles: resp.roles ?? [],
     expiresAtMs: parseNumber(resp.expiresAtMs, Date.now() + 3_600_000),
     authMode: "siwe",
+  };
+}
+
+export async function validateBearerSession(
+  rawToken: string,
+  walletLabel?: string,
+): Promise<AdminSession> {
+  const trimmed = rawToken.trim();
+  const claims = decodeJwtPayload(trimmed);
+  if (!claims) {
+    throw makeRpcError("令牌格式无效，请粘贴完整的三段式 JWT");
+  }
+  if (claims.expMs && claims.expMs <= Date.now()) {
+    throw makeRpcError("该 JWT 已过期，请重新签发管理员会话令牌");
+  }
+  // 先向网关实调一次只读管理接口，确认签名有效且具备 admin 角色。
+  await callConnectJson(ADMIN_OPS_ROUTES.getSystemStatus, {}, trimmed);
+  return {
+    accessToken: trimmed,
+    walletAddress: walletLabel || claims.walletAddress || claims.sub || "Bearer-Session",
+    subjectId: claims.sub ?? "admin-bearer",
+    roles: claims.roles ?? ["admin"],
+    expiresAtMs: claims.expMs ?? Date.now() + 3_600_000,
+    authMode: "bearer",
   };
 }
 
@@ -177,360 +207,358 @@ interface RawRecord {
 
 export interface SnapshotLoadResult {
   readonly snapshot: AdminSnapshot;
-  readonly source: "live" | "snapshot";
+  readonly source: "live" | "empty" | "error";
   readonly warning?: string;
+  readonly errors: readonly string[];
+  readonly unauthorized?: boolean;
+}
+
+function isUnauthorizedError(reason: unknown): boolean {
+  return Boolean(reason && typeof reason === "object" && (reason as RpcError).status === 401);
+}
+
+function formatSettledError(label: string, reason: unknown): string {
+  const msg = reason instanceof Error ? reason.message : "请求失败";
+  return `${label}: ${msg}`;
 }
 
 export async function fetchAdminSnapshot(accessToken?: string): Promise<SnapshotLoadResult> {
-  const fallback = createAdminSnapshot();
+  const empty = createEmptyAdminSnapshot();
   if (!accessToken) {
     return {
-      snapshot: fallback,
-      source: "snapshot",
-      warning: "未连接管理员会话，当前展示离线治理演练快照；登录后自动拉取网关实时数据。",
+      snapshot: empty,
+      source: "empty",
+      errors: [],
+      warning: "当前未登录管理员会话，请点击右上角登录后同步网关实时数据。",
     };
   }
 
-  try {
-    const [
-      sysStatus,
-      coverage,
-      syncStatus,
-      rulesetsResp,
-      sourcesResp,
-      taxonomyResp,
-      configsResp,
-      skillsResp,
-      cacheResp,
-      experimentsResp,
-      proposalsResp,
-      alertsResp,
-      dlqResp,
-    ] = await Promise.all([
-      callConnectJson<{ services?: RawRecord[]; disks?: RawRecord[]; observedAtMs?: unknown }>(
-        ADMIN_OPS_ROUTES.getSystemStatus,
-        {},
-        accessToken,
-      ),
-      callConnectJson<{ tables?: RawRecord[]; disks?: RawRecord[] }>(
-        ADMIN_OPS_ROUTES.getDataCoverage,
-        { databaseFilter: "echelon" },
-        accessToken,
-      ).catch(() => ({ tables: [] as RawRecord[], disks: [] as RawRecord[] })),
-      callConnectJson<{ watermarks?: RawRecord[] }>(
-        ADMIN_OPS_ROUTES.getSyncStatus,
-        {},
-        accessToken,
-      ).catch(() => ({ watermarks: [] as RawRecord[] })),
-      callConnectJson<{ rulesets?: RawRecord[] }>(
-        ADMIN_RADAR_ROUTES.listFilterRulesets,
-        {},
-        accessToken,
-      ).catch(() => ({ rulesets: [] as RawRecord[] })),
-      callConnectJson<{ sources?: RawRecord[] }>(
-        ADMIN_INTEL_ROUTES.listIntelSources,
-        {},
-        accessToken,
-      ).catch(() => ({ sources: [] as RawRecord[] })),
-      callConnectJson<{ items?: RawRecord[] }>(
-        ADMIN_INTEL_ROUTES.listIntelTaxonomy,
-        {},
-        accessToken,
-      ).catch(() => ({ items: [] as RawRecord[] })),
-      callConnectJson<{ configs?: RawRecord[] }>(
-        ADMIN_OPS_ROUTES.listRuntimeConfigs,
-        { activeOnly: true },
-        accessToken,
-      ).catch(() => ({ configs: [] as RawRecord[] })),
-      callConnectJson<{ skills?: RawRecord[] }>(
-        ADMIN_DECISION_ROUTES.listPromptSkills,
-        {},
-        accessToken,
-      ).catch(() => ({ skills: [] as RawRecord[] })),
-      callConnectJson<{ entries?: RawRecord[] }>(
-        ADMIN_DECISION_ROUTES.listPromptCacheEntries,
-        {},
-        accessToken,
-      ).catch(() => ({ entries: [] as RawRecord[] })),
-      callConnectJson<{ rounds?: RawRecord[] }>(
-        ADMIN_OPS_ROUTES.listExperimentRounds,
-        {},
-        accessToken,
-      ).catch(() => ({ rounds: [] as RawRecord[] })),
-      callConnectJson<{ proposals?: RawRecord[] }>(
-        ADMIN_OPS_ROUTES.listProposals,
-        {},
-        accessToken,
-      ).catch(() => ({ proposals: [] as RawRecord[] })),
-      callConnectJson<{ alerts?: RawRecord[] }>(
-        ADMIN_OPS_ROUTES.listAlertEvents,
-        {},
-        accessToken,
-      ).catch(() => ({ alerts: [] as RawRecord[] })),
-      callConnectJson<{ items?: RawRecord[] }>(
-        ADMIN_OPS_ROUTES.listDeadLetters,
-        {},
-        accessToken,
-      ).catch(() => ({ items: [] as RawRecord[] })),
-    ]);
+  const results = await Promise.allSettled([
+    callConnectJson<{ services?: RawRecord[]; disks?: RawRecord[]; observedAtMs?: unknown }>(
+      ADMIN_OPS_ROUTES.getSystemStatus,
+      {},
+      accessToken,
+    ),
+    callConnectJson<{ tables?: RawRecord[]; disks?: RawRecord[] }>(
+      ADMIN_OPS_ROUTES.getDataCoverage,
+      { databaseFilter: "echelonfi" },
+      accessToken,
+    ),
+    callConnectJson<{ watermarks?: RawRecord[] }>(ADMIN_OPS_ROUTES.getSyncStatus, {}, accessToken),
+    callConnectJson<{ rulesets?: RawRecord[] }>(
+      ADMIN_RADAR_ROUTES.listFilterRulesets,
+      {},
+      accessToken,
+    ),
+    callConnectJson<{ sources?: RawRecord[] }>(
+      ADMIN_INTEL_ROUTES.listIntelSources,
+      {},
+      accessToken,
+    ),
+    callConnectJson<{ items?: RawRecord[] }>(ADMIN_INTEL_ROUTES.listIntelTaxonomy, {}, accessToken),
+    callConnectJson<{ configs?: RawRecord[] }>(
+      ADMIN_OPS_ROUTES.listRuntimeConfigs,
+      { activeOnly: true },
+      accessToken,
+    ),
+    callConnectJson<{ skills?: RawRecord[] }>(
+      ADMIN_DECISION_ROUTES.listPromptSkills,
+      {},
+      accessToken,
+    ),
+    callConnectJson<{ entries?: RawRecord[] }>(
+      ADMIN_DECISION_ROUTES.listPromptCacheEntries,
+      {},
+      accessToken,
+    ),
+    callConnectJson<{ rounds?: RawRecord[] }>(
+      ADMIN_OPS_ROUTES.listExperimentRounds,
+      {},
+      accessToken,
+    ),
+    callConnectJson<{ proposals?: RawRecord[] }>(ADMIN_OPS_ROUTES.listProposals, {}, accessToken),
+    callConnectJson<{ alerts?: RawRecord[] }>(ADMIN_OPS_ROUTES.listAlertEvents, {}, accessToken),
+    callConnectJson<{ items?: RawRecord[] }>(ADMIN_OPS_ROUTES.listDeadLetters, {}, accessToken),
+  ]);
 
-    const services: ServiceStatusView[] =
-      (sysStatus.services ?? []).length > 0
-        ? (sysStatus.services ?? []).map((s) => ({
-            serviceName: String(s.serviceName ?? "unknown"),
-            instanceId: String(s.instanceId ?? "—"),
-            status: mapServiceStatus(s.status),
-            buildSha: String(s.buildSha ?? "—"),
-            configDigest: String(s.configDigest ?? "—"),
-            startedAtMs: parseNumber(s.startedAtMs),
-            version: s.version ? String(s.version) : undefined,
-          }))
-        : [...fallback.services];
+  const labels = [
+    "GetSystemStatus",
+    "GetDataCoverage",
+    "GetSyncStatus",
+    "ListFilterRulesets",
+    "ListIntelSources",
+    "ListIntelTaxonomy",
+    "ListRuntimeConfigs",
+    "ListPromptSkills",
+    "ListPromptCacheEntries",
+    "ListExperimentRounds",
+    "ListProposals",
+    "ListAlertEvents",
+    "ListDeadLetters",
+  ];
 
-    const rawDisks = (coverage.disks ?? []).length > 0 ? coverage.disks : sysStatus.disks;
-    const disks: DiskWatermarkView[] =
-      (rawDisks ?? []).length > 0
-        ? (rawDisks ?? []).map((d) =>
-            normalizeDiskWatermark({
-              diskName: String(d.diskName ?? "disk"),
-              mountPath: String(d.mountPath ?? "/"),
-              totalBytes: parseNumber(d.totalBytes),
-              freeBytes: parseNumber(d.freeBytes),
-              chFreePct: parseNumber(d.chFreePct, parseNumber(d.effectiveFreePct, 100)),
-              hostFreePct: parseNumber(d.hostFreePct, parseNumber(d.effectiveFreePct, 100)),
-            }),
-          )
-        : [...fallback.disks];
+  let unauthorized = false;
+  const errors: string[] = [];
+  results.forEach((res, idx) => {
+    if (res.status === "rejected") {
+      if (isUnauthorizedError(res.reason)) unauthorized = true;
+      errors.push(formatSettledError(labels[idx] ?? "RPC", res.reason));
+    }
+  });
 
-    const tables: TableStorageView[] =
-      (coverage.tables ?? []).length > 0
-        ? (coverage.tables ?? []).map((t) => ({
-            database: String(t.database ?? "echelon"),
-            tableName: String(t.tableName ?? "—"),
-            approxRows: parseNumber(t.approxRows),
-            bytesOnDisk: parseNumber(t.bytesOnDisk),
-            bytesUncompressed: parseNumber(t.bytesUncompressed),
-            compressRatio: String(t.compressRatio ?? "1.00x"),
-            activeParts: parseNumber(t.activeParts),
-            minPartitionTimeMs: parseNumber(t.minPartitionTimeMs),
-            maxPartitionTimeMs: parseNumber(t.maxPartitionTimeMs),
-            lastModifiedAtMs: parseNumber(t.lastModifiedAtMs),
-          }))
-        : [...fallback.tables];
-
-    const watermarks: SyncWatermarkView[] =
-      (syncStatus.watermarks ?? []).length > 0
-        ? (syncStatus.watermarks ?? []).map((w) => ({
-            taskType: String(w.taskType ?? "—"),
-            shardId: String(w.shardId ?? "global"),
-            network: String(w.network ?? "NETWORK_MODE_MAINNET") as NetworkModeLabel,
-            watermarkTimeMs: parseNumber(w.watermarkTimeMs),
-            ownerInstanceId: String(w.ownerInstanceId ?? "—"),
-            leaseExpiresAtMs: parseNumber(w.leaseExpiresAtMs),
-            updatedAtMs: parseNumber(w.updatedAtMs),
-          }))
-        : [...fallback.watermarks];
-
-    const rulesets: RulesetView[] =
-      (rulesetsResp.rulesets ?? []).length > 0
-        ? (rulesetsResp.rulesets ?? []).map((r) => ({
-            rulesetHash: String(r.rulesetHash ?? ""),
-            name: String(r.name ?? "未命名规则集"),
-            description: String(r.description ?? ""),
-            status: String(r.status ?? "draft"),
-            preFilterConfigJson: String(r.preFilterConfigJson ?? "{}"),
-            antiCheatThresholdsJson: String(r.antiCheatThresholdsJson ?? "{}"),
-            copyabilityWeightsJson: String(r.copyabilityWeightsJson ?? "{}"),
-            styleClassifierConfigJson: String(r.styleClassifierConfigJson ?? "{}"),
-            oosValidationSummaryJson: String(r.oosValidationSummaryJson ?? "{}"),
-            parentHash: String(r.parentHash ?? ""),
-            activatedAtMs: parseNumber(r.activatedAtMs),
-            createdAtMs: parseNumber(r.createdAtMs),
-          }))
-        : [...fallback.rulesets];
-
-    const intelSources: IntelSourceView[] =
-      (sourcesResp.sources ?? []).length > 0
-        ? (sourcesResp.sources ?? []).map((s) => ({
-            sourceKey: String(s.sourceKey ?? ""),
-            sourceCategory: String(s.sourceCategory ?? "general"),
-            lang: String(s.lang ?? "en"),
-            sourceUrl: String(s.sourceUrl ?? ""),
-            pollIntervalSec: parseNumber(s.pollIntervalSec, 60),
-            pubLagMs: parseNumber(s.pubLagMs),
-            enabled: Boolean(s.enabled),
-            lastStatus: String(s.lastStatus ?? "unknown"),
-            lastFetchedAtMs: parseNumber(s.lastFetchedAtMs),
-          }))
-        : [...fallback.intelSources];
-
-    const intelTaxonomies: IntelTaxonomyView[] =
-      (taxonomyResp.items ?? []).length > 0
-        ? (taxonomyResp.items ?? []).map((t) => ({
-            eventCategory: String(t.eventCategory ?? ""),
-            defaultImpactScope: String(t.defaultImpactScope ?? "market_wide"),
-            defaultPubLagMs: parseNumber(t.defaultPubLagMs),
-            riskWeight: String(t.riskWeight ?? "0.50"),
-            defaultSeverity: String(t.defaultSeverity ?? "P2"),
-            isActive: Boolean(t.isActive),
-          }))
-        : [...fallback.intelTaxonomies];
-
-    const runtimeConfigs: RuntimeConfigView[] =
-      (configsResp.configs ?? []).length > 0
-        ? (configsResp.configs ?? []).map((c) => ({
-            configNamespace: String(c.configNamespace ?? ""),
-            configDigest: String(c.configDigest ?? ""),
-            applyMode: c.applyMode === "code_release" ? "code_release" : "config_hot_reload",
-            payloadJson: String(c.payloadJson ?? "{}"),
-            isActive: Boolean(c.isActive),
-            status: String(c.status ?? "active"),
-            description: String(c.description ?? ""),
-            updatedBy: String(c.updatedBy ?? ""),
-            reason: String(c.reason ?? ""),
-            activatedAtMs: parseNumber(c.activatedAtMs),
-            createdAtMs: parseNumber(c.createdAtMs),
-          }))
-        : [...fallback.runtimeConfigs];
-
-    const promptSkills: PromptSkillView[] =
-      (skillsResp.skills ?? []).length > 0
-        ? (skillsResp.skills ?? []).map((sk) => ({
-            skillId: String(sk.skillId ?? ""),
-            skillDigest: String(sk.skillDigest ?? ""),
-            title: String(sk.title ?? ""),
-            contentMarkdown: String(sk.contentMarkdown ?? ""),
-            isActive: Boolean(sk.isActive),
-            updatedAtMs: parseNumber(sk.updatedAtMs),
-          }))
-        : [...fallback.promptSkills];
-
-    const promptCacheEntries: PromptCacheEntryView[] =
-      (cacheResp.entries ?? []).length > 0
-        ? (cacheResp.entries ?? []).map((e) => ({
-            promptHash: String(e.promptHash ?? ""),
-            modelName: String(e.modelName ?? "gemini-2.5-flash"),
-            questionsHash: String(e.questionsHash ?? ""),
-            hitCount: parseNumber(e.hitCount),
-            sizeBytes: parseNumber(e.sizeBytes, 12_000),
-            cachedAtMs: parseNumber(e.cachedAtMs),
-            lastHitAtMs: parseNumber(e.lastHitAtMs),
-          }))
-        : [...fallback.promptCacheEntries];
-
-    const experiments: ExperimentRoundView[] =
-      (experimentsResp.rounds ?? []).length > 0
-        ? (experimentsResp.rounds ?? []).map((r) => ({
-            roundId: String(r.roundId ?? ""),
-            roundCode: String(r.roundCode ?? ""),
-            experimentType: String(r.experimentType ?? ""),
-            datasetSplit: String(r.datasetSplit ?? "validation"),
-            holdoutConsumed: Boolean(r.holdoutConsumed),
-            koiRulesetHash: String(r.koiRulesetHash ?? ""),
-            status: String(r.status ?? "completed"),
-            leakageAuditPassed: Boolean(r.leakageAuditPassed),
-            overfitCheckPassed: Boolean(r.overfitCheckPassed),
-            hypothesis: String(r.hypothesis ?? ""),
-            conclusion: String(r.conclusion ?? ""),
-            reviewerNote: String(r.reviewerNote ?? "独立评审记录已归档"),
-            wikiPagePath: String(r.wikiPagePath ?? ""),
-            createdAtMs: parseNumber(r.createdAtMs),
-            completedAtMs: parseNumber(r.completedAtMs),
-          }))
-        : [...fallback.experiments];
-
-    const proposals: ProposalView[] =
-      (proposalsResp.proposals ?? []).length > 0
-        ? (proposalsResp.proposals ?? []).map((p) => ({
-            proposalId: String(p.proposalId ?? ""),
-            roundId: String(p.roundId ?? ""),
-            targetService: String(p.targetService ?? ""),
-            proposalType: String(p.proposalType ?? ""),
-            title: String(p.title ?? ""),
-            status: mapProposalStatus(p.status),
-            targetArtifactDigest: String(p.targetArtifactDigest ?? ""),
-            baselineArtifactDigest: String(p.baselineArtifactDigest ?? ""),
-            gitBranch: String(p.gitBranch ?? ""),
-            prUrl: String(p.prUrl ?? ""),
-            gitCommitSha: String(p.gitCommitSha ?? ""),
-            prevCommitSha: String(p.prevCommitSha ?? ""),
-            deployedImageTag: String(p.deployedImageTag ?? ""),
-            diffSummaryJson: String(p.diffSummaryJson ?? "{}"),
-            metricsComparisonJson: String(p.metricsComparisonJson ?? "{}"),
-            reviewedBy: String(p.reviewedBy ?? ""),
-            reviewComment: String(p.reviewComment ?? ""),
-            createdAtMs: parseNumber(p.createdAtMs),
-            updatedAtMs: parseNumber(p.updatedAtMs),
-          }))
-        : [...fallback.proposals];
-
-    const alerts: AlertEventView[] =
-      (alertsResp.alerts ?? []).length > 0
-        ? (alertsResp.alerts ?? []).map((a) => ({
-            alertId: String(a.alertId ?? ""),
-            dedupKey: String(a.dedupKey ?? ""),
-            severity: mapSeverity(a.severity),
-            sourceService: String(a.sourceService ?? ""),
-            category: String(a.category ?? ""),
-            title: String(a.title ?? ""),
-            summary: String(a.summary ?? ""),
-            status: a.status === "acknowledged" || a.status === "resolved" ? a.status : "open",
-            occurrenceCount: parseNumber(a.occurrenceCount, 1),
-            suppressedCount: parseNumber(a.suppressedCount),
-            acknowledgedBy: String(a.acknowledgedBy ?? ""),
-            firstSeenAtMs: parseNumber(a.firstSeenAtMs),
-            lastSeenAtMs: parseNumber(a.lastSeenAtMs),
-          }))
-        : [...fallback.alerts];
-
-    const deadLetters: DeadLetterView[] =
-      (dlqResp.items ?? []).length > 0
-        ? (dlqResp.items ?? []).map((d) => ({
-            id: String(d.id ?? ""),
-            eventId: String(d.eventId ?? ""),
-            originalStream: String(d.originalStream ?? "DLQ_EVENTS"),
-            originalSubject: String(d.originalSubject ?? ""),
-            consumerName: String(d.consumerName ?? ""),
-            contractDigest: String(d.contractDigest ?? ""),
-            schemaFingerprint: String(d.schemaFingerprint ?? ""),
-            failureReason: String(d.failureReason ?? ""),
-            deliverCount: parseNumber(d.deliverCount, 1),
-            status: d.status === "replayed" || d.status === "discarded" ? d.status : "pending",
-            replayedBy: String(d.replayedBy ?? ""),
-            createdAtMs: parseNumber(d.createdAtMs),
-            replayedAtMs: parseNumber(d.replayedAtMs),
-          }))
-        : [...fallback.deadLetters];
-
+  if (unauthorized) {
     return {
-      source: "live",
-      snapshot: {
-        ...fallback,
-        observedAtMs: parseNumber(sysStatus.observedAtMs, Date.now()),
-        services,
-        disks,
-        tables,
-        watermarks,
-        rulesets,
-        intelSources,
-        intelTaxonomies,
-        runtimeConfigs,
-        promptSkills,
-        promptCacheEntries,
-        experiments,
-        proposals,
-        alerts,
-        deadLetters,
-      },
-    };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "网关拉取失败";
-    return {
-      snapshot: fallback,
-      source: "snapshot",
-      warning: `实时拉取失败（${message}），暂展示离线治理演练快照。`,
+      snapshot: empty,
+      source: "error",
+      errors,
+      unauthorized: true,
+      warning: "管理员会话已失效或无权限（401），请重新登录。",
     };
   }
+
+  const pick = <T>(idx: number, fallback: T): T => {
+    const res = results[idx];
+    return res && res.status === "fulfilled" ? (res.value as T) : fallback;
+  };
+
+  const sysStatus = pick<{ services?: RawRecord[]; disks?: RawRecord[]; observedAtMs?: unknown }>(
+    0,
+    {},
+  );
+  const coverage = pick<{ tables?: RawRecord[]; disks?: RawRecord[] }>(1, {});
+  const syncStatus = pick<{ watermarks?: RawRecord[] }>(2, {});
+  const rulesetsResp = pick<{ rulesets?: RawRecord[] }>(3, {});
+  const sourcesResp = pick<{ sources?: RawRecord[] }>(4, {});
+  const taxonomyResp = pick<{ items?: RawRecord[] }>(5, {});
+  const configsResp = pick<{ configs?: RawRecord[] }>(6, {});
+  const skillsResp = pick<{ skills?: RawRecord[] }>(7, {});
+  const cacheResp = pick<{ entries?: RawRecord[] }>(8, {});
+  const experimentsResp = pick<{ rounds?: RawRecord[] }>(9, {});
+  const proposalsResp = pick<{ proposals?: RawRecord[] }>(10, {});
+  const alertsResp = pick<{ alerts?: RawRecord[] }>(11, {});
+  const dlqResp = pick<{ items?: RawRecord[] }>(12, {});
+
+  const services: ServiceStatusView[] = (sysStatus.services ?? []).map((s) => ({
+    serviceName: String(s.serviceName ?? "unknown"),
+    instanceId: String(s.instanceId ?? "—"),
+    status: mapServiceStatus(s.status),
+    buildSha: String(s.buildSha ?? "—"),
+    configDigest: String(s.configDigest ?? "—"),
+    startedAtMs: parseNumber(s.startedAtMs),
+    version: s.version ? String(s.version) : undefined,
+  }));
+
+  const rawDisks = (coverage.disks ?? []).length > 0 ? coverage.disks : sysStatus.disks;
+  const disks: DiskWatermarkView[] = (rawDisks ?? []).map((d) => {
+    const rawHost = d.hostFreePct;
+    const hostFreePct =
+      rawHost !== undefined && rawHost !== null && String(rawHost).trim() !== ""
+        ? parseNumber(rawHost)
+        : null;
+    return normalizeDiskWatermark({
+      diskName: String(d.diskName ?? "disk"),
+      mountPath: String(d.mountPath ?? "/"),
+      totalBytes: parseNumber(d.totalBytes),
+      freeBytes: parseNumber(d.freeBytes),
+      chFreePct: parseNumber(d.chFreePct, parseNumber(d.effectiveFreePct, 0)),
+      hostFreePct,
+    });
+  });
+
+  const tables: TableStorageView[] = (coverage.tables ?? []).map((t) => ({
+    database: String(t.database ?? "echelonfi"),
+    tableName: String(t.tableName ?? "—"),
+    approxRows: parseNumber(t.approxRows),
+    bytesOnDisk: parseNumber(t.bytesOnDisk),
+    bytesUncompressed: parseNumber(t.bytesUncompressed),
+    compressRatio: String(t.compressRatio ?? "—"),
+    activeParts: parseNumber(t.activeParts),
+    minPartitionTimeMs: parseNumber(t.minPartitionTimeMs),
+    maxPartitionTimeMs: parseNumber(t.maxPartitionTimeMs),
+    lastModifiedAtMs: parseNumber(t.lastModifiedAtMs),
+  }));
+
+  const watermarks: SyncWatermarkView[] = (syncStatus.watermarks ?? []).map((w) => ({
+    taskType: String(w.taskType ?? "—"),
+    shardId: String(w.shardId ?? "global"),
+    network: String(w.network ?? "NETWORK_MODE_MAINNET") as NetworkModeLabel,
+    watermarkTimeMs: parseNumber(w.watermarkTimeMs),
+    ownerInstanceId: String(w.ownerInstanceId ?? "—"),
+    leaseExpiresAtMs: parseNumber(w.leaseExpiresAtMs),
+    updatedAtMs: parseNumber(w.updatedAtMs),
+  }));
+
+  const rulesets: RulesetView[] = (rulesetsResp.rulesets ?? []).map((r) => ({
+    rulesetHash: String(r.rulesetHash ?? ""),
+    name: String(r.name ?? "未命名规则集"),
+    description: String(r.description ?? ""),
+    status: String(r.status ?? "draft"),
+    preFilterConfigJson: String(r.preFilterConfigJson ?? "{}"),
+    antiCheatThresholdsJson: String(r.antiCheatThresholdsJson ?? "{}"),
+    copyabilityWeightsJson: String(r.copyabilityWeightsJson ?? "{}"),
+    styleClassifierConfigJson: String(r.styleClassifierConfigJson ?? "{}"),
+    oosValidationSummaryJson: String(r.oosValidationSummaryJson ?? "{}"),
+    parentHash: String(r.parentHash ?? ""),
+    activatedAtMs: parseNumber(r.activatedAtMs),
+    createdAtMs: parseNumber(r.createdAtMs),
+  }));
+
+  const intelSources: IntelSourceView[] = (sourcesResp.sources ?? []).map((s) => ({
+    sourceKey: String(s.sourceKey ?? ""),
+    sourceCategory: String(s.sourceCategory ?? "general"),
+    lang: String(s.lang ?? "en"),
+    sourceUrl: String(s.sourceUrl ?? ""),
+    pollIntervalSec: parseNumber(s.pollIntervalSec, 60),
+    pubLagMs: parseNumber(s.pubLagMs),
+    enabled: Boolean(s.enabled),
+    lastStatus: String(s.lastStatus ?? "unknown"),
+    lastFetchedAtMs: parseNumber(s.lastFetchedAtMs),
+  }));
+
+  const intelTaxonomies: IntelTaxonomyView[] = (taxonomyResp.items ?? []).map((t) => ({
+    eventCategory: String(t.eventCategory ?? ""),
+    defaultImpactScope: String(t.defaultImpactScope ?? "market_wide"),
+    defaultPubLagMs: parseNumber(t.defaultPubLagMs),
+    riskWeight: String(t.riskWeight ?? "0"),
+    defaultSeverity: String(t.defaultSeverity ?? "P2"),
+    isActive: Boolean(t.isActive),
+  }));
+
+  const runtimeConfigs: RuntimeConfigView[] = (configsResp.configs ?? []).map((c) => ({
+    configNamespace: String(c.configNamespace ?? ""),
+    configDigest: String(c.configDigest ?? ""),
+    applyMode: c.applyMode === "code_release" ? "code_release" : "config_hot_reload",
+    payloadJson: String(c.payloadJson ?? "{}"),
+    isActive: Boolean(c.isActive),
+    status: String(c.status ?? "active"),
+    description: String(c.description ?? ""),
+    updatedBy: String(c.updatedBy ?? ""),
+    reason: String(c.reason ?? ""),
+    activatedAtMs: parseNumber(c.activatedAtMs),
+    createdAtMs: parseNumber(c.createdAtMs),
+  }));
+
+  const promptSkills: PromptSkillView[] = (skillsResp.skills ?? []).map((sk) => ({
+    skillId: String(sk.skillId ?? ""),
+    skillDigest: String(sk.skillDigest ?? ""),
+    title: String(sk.title ?? ""),
+    contentMarkdown: String(sk.contentMarkdown ?? ""),
+    isActive: Boolean(sk.isActive),
+    updatedAtMs: parseNumber(sk.updatedAtMs),
+  }));
+
+  const promptCacheEntries: PromptCacheEntryView[] = (cacheResp.entries ?? []).map((e) => ({
+    promptHash: String(e.promptHash ?? ""),
+    modelName: String(e.modelName ?? "—"),
+    questionsHash: String(e.questionsHash ?? ""),
+    hitCount: parseNumber(e.hitCount),
+    sizeBytes: e.sizeBytes !== undefined && e.sizeBytes !== null ? parseNumber(e.sizeBytes) : null,
+    cachedAtMs: parseNumber(e.cachedAtMs),
+    lastHitAtMs: parseNumber(e.lastHitAtMs),
+  }));
+
+  const experiments: ExperimentRoundView[] = (experimentsResp.rounds ?? []).map((r) => ({
+    roundId: String(r.roundId ?? ""),
+    roundCode: String(r.roundCode ?? ""),
+    experimentType: String(r.experimentType ?? ""),
+    datasetSplit: String(r.datasetSplit ?? "validation"),
+    holdoutConsumed: Boolean(r.holdoutConsumed),
+    koiRulesetHash: String(r.koiRulesetHash ?? ""),
+    status: String(r.status ?? "completed"),
+    leakageAuditPassed: Boolean(r.leakageAuditPassed),
+    overfitCheckPassed: Boolean(r.overfitCheckPassed),
+    hypothesis: String(r.hypothesis ?? ""),
+    conclusion: String(r.conclusion ?? ""),
+    reviewerNote: typeof r.reviewerNote === "string" ? r.reviewerNote : "",
+    wikiPagePath: String(r.wikiPagePath ?? ""),
+    createdAtMs: parseNumber(r.createdAtMs),
+    completedAtMs: parseNumber(r.completedAtMs),
+  }));
+
+  const proposals: ProposalView[] = (proposalsResp.proposals ?? []).map((p) => ({
+    proposalId: String(p.proposalId ?? ""),
+    roundId: String(p.roundId ?? ""),
+    targetService: String(p.targetService ?? ""),
+    proposalType: String(p.proposalType ?? ""),
+    title: String(p.title ?? ""),
+    status: mapProposalStatus(p.status),
+    targetArtifactDigest: String(p.targetArtifactDigest ?? ""),
+    baselineArtifactDigest: String(p.baselineArtifactDigest ?? ""),
+    gitBranch: String(p.gitBranch ?? ""),
+    prUrl: String(p.prUrl ?? ""),
+    gitCommitSha: String(p.gitCommitSha ?? ""),
+    prevCommitSha: String(p.prevCommitSha ?? ""),
+    deployedImageTag: String(p.deployedImageTag ?? ""),
+    diffSummaryJson: String(p.diffSummaryJson ?? "{}"),
+    metricsComparisonJson: String(p.metricsComparisonJson ?? "{}"),
+    reviewedBy: String(p.reviewedBy ?? ""),
+    reviewComment: String(p.reviewComment ?? ""),
+    createdAtMs: parseNumber(p.createdAtMs),
+    updatedAtMs: parseNumber(p.updatedAtMs),
+  }));
+
+  const alerts: AlertEventView[] = (alertsResp.alerts ?? []).map((a) => ({
+    alertId: String(a.alertId ?? ""),
+    dedupKey: String(a.dedupKey ?? ""),
+    severity: mapSeverity(a.severity),
+    sourceService: String(a.sourceService ?? ""),
+    category: String(a.category ?? ""),
+    title: String(a.title ?? ""),
+    summary: String(a.summary ?? ""),
+    status: a.status === "acknowledged" || a.status === "resolved" ? a.status : "open",
+    occurrenceCount: parseNumber(a.occurrenceCount, 1),
+    suppressedCount: parseNumber(a.suppressedCount),
+    acknowledgedBy: String(a.acknowledgedBy ?? ""),
+    firstSeenAtMs: parseNumber(a.firstSeenAtMs),
+    lastSeenAtMs: parseNumber(a.lastSeenAtMs),
+  }));
+
+  const deadLetters: DeadLetterView[] = (dlqResp.items ?? []).map((d) => ({
+    id: String(d.id ?? ""),
+    eventId: String(d.eventId ?? ""),
+    originalStream: String(d.originalStream ?? "DLQ_EVENTS"),
+    originalSubject: String(d.originalSubject ?? ""),
+    consumerName: String(d.consumerName ?? ""),
+    contractDigest: String(d.contractDigest ?? ""),
+    schemaFingerprint: String(d.schemaFingerprint ?? ""),
+    failureReason: String(d.failureReason ?? ""),
+    deliverCount: parseNumber(d.deliverCount, 1),
+    status: d.status === "replayed" || d.status === "discarded" ? d.status : "pending",
+    replayedBy: String(d.replayedBy ?? ""),
+    createdAtMs: parseNumber(d.createdAtMs),
+    replayedAtMs: parseNumber(d.replayedAtMs),
+  }));
+
+  const allFailed = errors.length === results.length;
+  return {
+    source: allFailed ? "error" : "live",
+    errors,
+    warning:
+      errors.length > 0
+        ? `部分管理接口拉取失败（${errors.length}/${results.length}）：${errors.join("；")}`
+        : undefined,
+    snapshot: {
+      observedAtMs: parseNumber(sysStatus.observedAtMs, Date.now()),
+      services,
+      disks,
+      tables,
+      watermarks,
+      coinSync: null,
+      rulesets,
+      candidates: [],
+      intelSources,
+      intelTaxonomies,
+      runtimeConfigs,
+      promptSkills,
+      promptCacheEntries,
+      geminiQuota: null,
+      experiments,
+      proposals,
+      alerts,
+      deadLetters,
+      agents: [],
+    },
+  };
 }
 
 export function buildApproveProposalPayload(params: {
@@ -705,25 +733,3 @@ export const adminMutations = {
       accessToken,
     ),
 };
-
-export function createAdminStreamSocket(
-  accessToken: string,
-  topics: readonly string[],
-  onEvent: (data: unknown) => void,
-): WebSocket {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  // 严格通过首帧 auth_frame 认证，绝不在 URL 查询参数中拼接 token。
-  const ws = new WebSocket(`${protocol}//${window.location.host}${WS_STREAM_PATH}`);
-  ws.addEventListener("open", () => {
-    ws.send(JSON.stringify({ kind: "auth_frame", payload: { token: accessToken } }));
-    ws.send(JSON.stringify({ kind: "subscribe", payload: { topics } }));
-  });
-  ws.addEventListener("message", (evt) => {
-    try {
-      onEvent(JSON.parse(String(evt.data)));
-    } catch {
-      // 忽略非 JSON 心跳帧
-    }
-  });
-  return ws;
-}

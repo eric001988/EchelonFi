@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,16 +69,19 @@ func (h *authPublicHandler) VerifySiwe(ctx context.Context, req *connect.Request
 }
 
 func (h *authPublicHandler) RefreshSession(ctx context.Context, req *connect.Request[public.RefreshSessionRequest]) (*connect.Response[public.RefreshSessionResponse], error) {
-	if h.gw.deps.Clients.Vault == nil {
-		return nil, MapError(ctx, ErrDependencyUnavailable)
-	}
 	rawRefresh := strings.TrimSpace(req.Msg.GetRefreshToken())
 	if rawRefresh == "" {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "missing refresh token", false, RequestIDFromContext(ctx))
 	}
-	claims, err := h.gw.verifier.Verify(ctx, rawRefresh)
+	claims, tokenType, err := h.gw.verifier.VerifyWithType(ctx, rawRefresh)
 	if err != nil {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_invalid", "invalid refresh token", false, RequestIDFromContext(ctx))
+	}
+	if tokenType != "refresh" {
+		return nil, NewConnectError(connect.CodeUnauthenticated, "token_type_invalid", "refresh token required", false, RequestIDFromContext(ctx))
+	}
+	if h.gw.deps.Clients.Vault == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	resp, err := h.gw.deps.Clients.Vault.IssueSessionToken(ctx, connect.NewRequest(&internalpb.IssueSessionTokenRequest{
 		SubjectId:     claims.SubjectID,
@@ -96,10 +100,23 @@ func (h *authPublicHandler) RefreshSession(ctx context.Context, req *connect.Req
 	}), nil
 }
 
-func (h *authPublicHandler) Logout(_ context.Context, _ *connect.Request[public.LogoutRequest]) (*connect.Response[public.LogoutResponse], error) {
+func (h *authPublicHandler) Logout(ctx context.Context, req *connect.Request[public.LogoutRequest]) (*connect.Response[public.LogoutResponse], error) {
+	now := time.Now().UTC()
+	revoked := false
+	if h.gw.verifier != nil && h.gw.revoker != nil {
+		rawAuth := strings.TrimSpace(req.Header().Get("Authorization"))
+		if strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
+			token := strings.TrimSpace(rawAuth[len("bearer "):])
+			if claims, err := h.gw.verifier.Verify(ctx, token); err == nil && claims.JTI != "" {
+				if revErr := h.gw.revoker.RevokeToken(ctx, claims.JTI, claims.ExpiresAt); revErr == nil {
+					revoked = true
+				}
+			}
+		}
+	}
 	return connect.NewResponse(&public.LogoutResponse{
-		Revoked:     true,
-		RevokedAtMs: time.Now().UTC().UnixMilli(),
+		Revoked:     revoked,
+		RevokedAtMs: now.UnixMilli(),
 	}), nil
 }
 
@@ -114,7 +131,7 @@ func (h *radarPublicHandler) ListLeaderboard(ctx context.Context, req *connect.R
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	limit, offset := parsePagination(req.Msg.GetPagination(), 20)
-	whales, err := h.gw.deps.PG.ListWhalesByStatusTier(ctx, "active", req.Msg.GetTierFilter(), limit, offset)
+	whales, err := h.gw.deps.PG.ListWhalesByStatusesTier(ctx, []string{"whitelisted", "candidate", "demoted"}, req.Msg.GetTierFilter(), limit, offset)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
@@ -145,10 +162,14 @@ func (h *radarPublicHandler) GetTraderPublicProfile(ctx context.Context, req *co
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
+	snap := parseWhaleMetricsSnapshot(w.MetricsSnapshot)
 	return connect.NewResponse(&public.GetTraderPublicProfileResponse{
-		Summary:     toPublicLeaderboardEntry(w),
-		WinRate:     formatFloatPtr(w.WinRate, 4),
-		UpdatedAtMs: w.UpdatedAt.UTC().UnixMilli(),
+		Summary:           toPublicLeaderboardEntry(w),
+		WinRate:           formatFloatPtr(w.WinRate, 4),
+		AvgHoldingSeconds: snap.AvgHoldingSeconds,
+		ProfitFactor:      snap.ProfitFactor,
+		ActiveCoinCount:   snap.ActiveCoinCount,
+		UpdatedAtMs:       w.UpdatedAt.UTC().UnixMilli(),
 	}), nil
 }
 
@@ -191,10 +212,48 @@ type intelPublicHandler struct {
 
 var _ publicconnect.IntelPublicServiceHandler = (*intelPublicHandler)(nil)
 
-func (h *intelPublicHandler) ListMacroIndices(_ context.Context, _ *connect.Request[public.ListMacroIndicesRequest]) (*connect.Response[public.ListMacroIndicesResponse], error) {
+func (h *intelPublicHandler) ListMacroIndices(ctx context.Context, req *connect.Request[public.ListMacroIndicesRequest]) (*connect.Response[public.ListMacroIndicesResponse], error) {
+	if h.gw.deps.CH == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	limit, _ := parsePagination(req.Msg.GetPagination(), 100)
+	fromMs, toMs := extractTimeRange(req.Msg.GetTimeRange(), 30*24*time.Hour)
+	keys := req.Msg.GetIndexKeys()
+	if len(keys) == 0 {
+		keys = []string{""}
+	}
+	var rows []ch.IntelMacroIndexRow
+	for _, k := range keys {
+		part, err := h.gw.deps.CH.ReadMacroIndicesPIT(ctx, k, fromMs, toMs, uint32(max(limit, 1)))
+		if err != nil {
+			return nil, MapError(ctx, err)
+		}
+		rows = append(rows, part...)
+	}
+	points := make([]*public.MacroIndexPoint, 0, len(rows))
+	prevByKey := make(map[string]float64)
+	for _, r := range rows {
+		change := "0"
+		if prev, ok := prevByKey[r.IndexName]; ok {
+			change = strconv.FormatFloat(r.ValueNum-prev, 'f', 4, 64)
+		}
+		prevByKey[r.IndexName] = r.ValueNum
+		display := r.IndexName
+		if r.Classification != "" {
+			display = r.IndexName + " (" + r.Classification + ")"
+		}
+		points = append(points, &public.MacroIndexPoint{
+			IndexKey:               r.IndexName,
+			DisplayName:            display,
+			Value:                  strconv.FormatFloat(r.ValueNum, 'f', 4, 64),
+			ChangeValue:            change,
+			PublishedAtMs:          r.PublishedAtMs,
+			EffectiveAvailableAtMs: r.EffectiveAvailableAtMs,
+		})
+	}
 	return connect.NewResponse(&public.ListMacroIndicesResponse{
-		Points:     []*public.MacroIndexPoint{},
-		Pagination: &common.PaginationMeta{},
+		Points:     points,
+		Pagination: &common.PaginationMeta{HasMore: len(points) >= int(limit), TotalCount: uint64(len(points))},
 	}), nil
 }
 
@@ -204,30 +263,66 @@ func (h *intelPublicHandler) ListAssetCategoryEvents(ctx context.Context, req *c
 	}
 	limit, _ := parsePagination(req.Msg.GetPagination(), 50)
 	fromMs, toMs := extractTimeRange(req.Msg.GetTimeRange(), 24*time.Hour)
-	category := ""
-	if cats := req.Msg.GetCategories(); len(cats) > 0 {
-		category = cats[0]
+	catFilter := make(map[string]bool)
+	includeNone := false
+	for _, c := range req.Msg.GetCategories() {
+		tc := strings.TrimSpace(c)
+		if tc == "" {
+			continue
+		}
+		catFilter[tc] = true
+		if tc == "none" {
+			includeNone = true
+		}
 	}
-	rows, err := h.gw.deps.CH.ReadAnonymizedIntelPIT(ctx, ch.AnonymizedIntelPITQuery{
-		FromMs:        fromMs,
-		CutoffMs:      toMs,
-		EventCategory: category,
-		Limit:         uint32(max(limit, 1)),
-	})
+	sevFilter := strings.TrimSpace(req.Msg.GetSeverityFilter())
+	fetchLimit := uint32(min(max(int(limit)*3, 100), 1000))
+	queryCat := ""
+	if len(catFilter) == 1 {
+		for k := range catFilter {
+			queryCat = k
+		}
+	}
+	rows, err := h.gw.deps.CH.ReadIntelAssetCategoryEventsPIT(ctx, "", queryCat, fromMs, toMs, fetchLimit)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
-	events := make([]*public.AssetCategoryEventItem, 0, len(rows))
+	events := make([]*public.AssetCategoryEventItem, 0, min(len(rows), int(limit)))
+	idxByEventID := make(map[string]int, min(len(rows), int(limit)))
 	for _, row := range rows {
-		events = append(events, &public.AssetCategoryEventItem{
+		if !includeNone && row.EventCategory == "none" {
+			continue
+		}
+		if len(catFilter) > 0 && !catFilter[row.EventCategory] {
+			continue
+		}
+		sevStr := strconv.FormatUint(uint64(row.SeverityLevel), 10)
+		if sevFilter != "" && sevStr != sevFilter {
+			continue
+		}
+		riskWeight := strconv.FormatFloat(float64(row.SeverityLevel)*0.25, 'f', 2, 64)
+		item := &public.AssetCategoryEventItem{
 			EventId:                row.ItemID,
 			EventCategory:          row.EventCategory,
-			Severity:               strconv.FormatUint(uint64(row.SeverityLevel), 10),
+			Severity:               sevStr,
 			ImpactScope:            row.ImpactScope,
-			AssetLabel:             row.PrimaryAsset,
+			AssetLabel:             row.AssetSymbol,
+			RiskWeight:             riskWeight,
+			Summary:                row.Source + " · " + row.EventCategory,
 			PublishedAtMs:          row.PublishedAtMs,
 			EffectiveAvailableAtMs: row.EffectiveAvailableAtMs,
-		})
+		}
+		if pos, exists := idxByEventID[row.ItemID]; exists {
+			if row.EffectiveAvailableAtMs >= events[pos].EffectiveAvailableAtMs {
+				events[pos] = item
+			}
+			continue
+		}
+		if len(events) >= int(limit) {
+			continue
+		}
+		idxByEventID[row.ItemID] = len(events)
+		events = append(events, item)
 	}
 	return connect.NewResponse(&public.ListAssetCategoryEventsResponse{
 		Events:     events,
@@ -283,17 +378,17 @@ type wikiPublicHandler struct {
 
 var _ publicconnect.WikiPublicServiceHandler = (*wikiPublicHandler)(nil)
 
-func (h *wikiPublicHandler) ListWikiPages(_ context.Context, req *connect.Request[public.ListWikiPagesRequest]) (*connect.Response[public.ListWikiPagesResponse], error) {
+func (h *wikiPublicHandler) ListWikiPages(ctx context.Context, req *connect.Request[public.ListWikiPagesRequest]) (*connect.Response[public.ListWikiPagesResponse], error) {
 	baseDir, err := filepath.Abs(h.gw.deps.WikiDir)
 	if err != nil {
-		return nil, MapError(context.Background(), err)
+		return nil, MapError(ctx, err)
 	}
 	entries, err := os.ReadDir(baseDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return connect.NewResponse(&public.ListWikiPagesResponse{Pagination: &common.PaginationMeta{}}), nil
 		}
-		return nil, MapError(context.Background(), err)
+		return nil, MapError(ctx, err)
 	}
 	q := strings.ToLower(strings.TrimSpace(req.Msg.GetQuery()))
 	pages := make([]*public.WikiPageSummary, 0, len(entries))
@@ -332,7 +427,7 @@ func (h *wikiPublicHandler) ListWikiPages(_ context.Context, req *connect.Reques
 
 func (h *wikiPublicHandler) GetWikiPage(ctx context.Context, req *connect.Request[public.GetWikiPageRequest]) (*connect.Response[public.GetWikiPageResponse], error) {
 	slug := strings.TrimSpace(req.Msg.GetSlug())
-	if slug == "" || strings.ContainsAny(slug, `/\..`) {
+	if slug == "" || strings.ContainsAny(slug, `/\`) || strings.Contains(slug, "..") {
 		return nil, MapError(ctx, fmt.Errorf("%w: invalid wiki slug", ErrInvalidArgument))
 	}
 	baseDir, err := filepath.Abs(h.gw.deps.WikiDir)
@@ -367,21 +462,26 @@ func (h *wikiPublicHandler) ListExperimentReports(ctx context.Context, req *conn
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	limit, offset := parsePagination(req.Msg.GetPagination(), 20)
-	proposals, err := h.gw.deps.PG.ListProposalsByStatus(ctx, "deployed", limit, offset)
+	rounds, err := h.gw.deps.PG.ListExperimentRounds(ctx, "completed", req.Msg.GetExperimentTypeFilter(), limit, offset)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
-	reports := make([]*public.PublicExperimentSummary, 0, len(proposals))
-	for _, p := range proposals {
+	reports := make([]*public.PublicExperimentSummary, 0, len(rounds))
+	for _, r := range rounds {
 		var completedMs int64
-		if p.DeployedAt != nil {
-			completedMs = p.DeployedAt.UTC().UnixMilli()
+		if r.CompletedAt != nil {
+			completedMs = r.CompletedAt.UTC().UnixMilli()
+		}
+		wikiSlug := strings.TrimSuffix(filepath.Base(strings.TrimSpace(r.WikiPagePath)), ".md")
+		if wikiSlug == "." || wikiSlug == "/" {
+			wikiSlug = ""
 		}
 		reports = append(reports, &public.PublicExperimentSummary{
-			RoundCode:        p.Title,
-			ExperimentType:   p.ProposalType,
-			Conclusion:       p.Status,
-			DeltaSummaryJson: string(p.MetricsComparison),
+			RoundCode:        r.RoundCode,
+			ExperimentType:   r.ExperimentType,
+			Conclusion:       r.Conclusion,
+			DeltaSummaryJson: string(r.DeltaVsBlind),
+			WikiSlug:         wikiSlug,
 			CompletedAtMs:    completedMs,
 		})
 	}
@@ -391,18 +491,63 @@ func (h *wikiPublicHandler) ListExperimentReports(ctx context.Context, req *conn
 	}), nil
 }
 
+type whaleMetricsView struct {
+	ReturnRatio       string
+	ProfitFactor      string
+	SampleTrades      uint64
+	AvgHoldingSeconds uint64
+	ActiveCoinCount   uint32
+}
+
+func parseWhaleMetricsSnapshot(raw []byte) whaleMetricsView {
+	var v whaleMetricsView
+	if len(raw) == 0 {
+		return v
+	}
+	var m struct {
+		Trades7d          uint64   `json:"trades_7d"`
+		Trades90d         uint64   `json:"trades_90d"`
+		ROIPct            *float64 `json:"roi_pct"`
+		ProfitFactor      *float64 `json:"profit_factor"`
+		AvgHoldingSeconds *uint64  `json:"avg_holding_seconds"`
+		DistinctCoins     uint32   `json:"distinct_coins"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return v
+	}
+	if m.Trades7d > 0 {
+		v.SampleTrades = m.Trades7d
+	} else {
+		v.SampleTrades = m.Trades90d
+	}
+	if m.ROIPct != nil {
+		v.ReturnRatio = strconv.FormatFloat(*m.ROIPct/100.0, 'f', 4, 64)
+	}
+	if m.ProfitFactor != nil {
+		v.ProfitFactor = strconv.FormatFloat(*m.ProfitFactor, 'f', 4, 64)
+	}
+	if m.AvgHoldingSeconds != nil {
+		v.AvgHoldingSeconds = *m.AvgHoldingSeconds
+	}
+	v.ActiveCoinCount = m.DistinctCoins
+	return v
+}
+
 func toPublicLeaderboardEntry(w pg.RadarWhale) *public.PublicLeaderboardEntry {
 	tags := []string{}
 	if w.StyleTag != "" {
 		tags = append(tags, w.StyleTag)
 	}
+	snap := parseWhaleMetricsSnapshot(w.MetricsSnapshot)
 	return &public.PublicLeaderboardEntry{
 		MaskedAddress:    maskAddress(w.Address),
 		Tier:             w.Tier,
 		CopyabilityScore: formatFloatPtr(w.CopyabilityScore, 2),
+		ReturnRatio:      snap.ReturnRatio,
 		MaxDrawdownRatio: formatFloatPtr(w.MaxDrawdown, 4),
 		StyleTags:        tags,
 		RulesetHash:      w.RulesetHash,
+		SampleTrades:     snap.SampleTrades,
 	}
 }
 

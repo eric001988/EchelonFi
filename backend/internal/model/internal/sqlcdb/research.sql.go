@@ -536,6 +536,118 @@ func (q *Queries) ListAgentRunsByRound(ctx context.Context, roundID pgtype.UUID)
 	return items, nil
 }
 
+const listExperimentRoundWindows = `-- name: ListExperimentRoundWindows :many
+SELECT experiment_type, dataset_split, window_start_ms, window_end_ms, holdout_consumed
+FROM research.experiment_rounds
+ORDER BY created_at ASC
+`
+
+type ListExperimentRoundWindowsRow struct {
+	ExperimentType  string `json:"experiment_type"`
+	DatasetSplit    string `json:"dataset_split"`
+	WindowStartMs   int64  `json:"window_start_ms"`
+	WindowEndMs     int64  `json:"window_end_ms"`
+	HoldoutConsumed bool   `json:"holdout_consumed"`
+}
+
+func (q *Queries) ListExperimentRoundWindows(ctx context.Context) ([]ListExperimentRoundWindowsRow, error) {
+	rows, err := q.db.Query(ctx, listExperimentRoundWindows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListExperimentRoundWindowsRow{}
+	for rows.Next() {
+		var i ListExperimentRoundWindowsRow
+		if err := rows.Scan(
+			&i.ExperimentType,
+			&i.DatasetSplit,
+			&i.WindowStartMs,
+			&i.WindowEndMs,
+			&i.HoldoutConsumed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExperimentRounds = `-- name: ListExperimentRounds :many
+SELECT id, round_code, experiment_type, dataset_split, holdout_consumed, window_start_ms, window_end_ms, koi_ruleset_hash, assembler_hash, questions_hash, skill_digests, git_commit_sha, sizing_formula_params, hypothesis, status, blind_baseline_metrics, candidate_metrics, delta_vs_blind, error_attribution_summary, leakage_audit_passed, leakage_audit_report, overfit_check_passed, artifact_manifest_path, wiki_page_path, conclusion, owner_instance_id, lease_expires_at, state_epoch, started_at, completed_at, created_at FROM research.experiment_rounds
+WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR experiment_type = $2)
+ORDER BY created_at DESC
+LIMIT $3 OFFSET $4
+`
+
+type ListExperimentRoundsParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+func (q *Queries) ListExperimentRounds(ctx context.Context, arg ListExperimentRoundsParams) ([]ResearchExperimentRound, error) {
+	rows, err := q.db.Query(ctx, listExperimentRounds,
+		arg.Column1,
+		arg.Column2,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ResearchExperimentRound{}
+	for rows.Next() {
+		var i ResearchExperimentRound
+		if err := rows.Scan(
+			&i.ID,
+			&i.RoundCode,
+			&i.ExperimentType,
+			&i.DatasetSplit,
+			&i.HoldoutConsumed,
+			&i.WindowStartMs,
+			&i.WindowEndMs,
+			&i.KoiRulesetHash,
+			&i.AssemblerHash,
+			&i.QuestionsHash,
+			&i.SkillDigests,
+			&i.GitCommitSha,
+			&i.SizingFormulaParams,
+			&i.Hypothesis,
+			&i.Status,
+			&i.BlindBaselineMetrics,
+			&i.CandidateMetrics,
+			&i.DeltaVsBlind,
+			&i.ErrorAttributionSummary,
+			&i.LeakageAuditPassed,
+			&i.LeakageAuditReport,
+			&i.OverfitCheckPassed,
+			&i.ArtifactManifestPath,
+			&i.WikiPagePath,
+			&i.Conclusion,
+			&i.OwnerInstanceID,
+			&i.LeaseExpiresAt,
+			&i.StateEpoch,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProposalEvents = `-- name: ListProposalEvents :many
 SELECT seq, proposal_id, from_status, to_status, actor, detail_json, created_at FROM research.proposal_events
 WHERE proposal_id = $1

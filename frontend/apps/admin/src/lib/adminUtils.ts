@@ -26,11 +26,16 @@ export interface DiskWatermarkEvaluation {
 
 export function evaluateDiskWatermark(
   chFreePct: number,
-  hostFreePct: number,
+  hostFreePct: number | null,
 ): DiskWatermarkEvaluation {
   const safeCh = Number.isFinite(chFreePct) ? Math.max(0, Math.min(100, chFreePct)) : 0;
-  const safeHost = Number.isFinite(hostFreePct) ? Math.max(0, Math.min(100, hostFreePct)) : 0;
-  const effectiveFreePct = Number(Math.min(safeCh, safeHost).toFixed(2));
+  const safeHost =
+    hostFreePct !== null && Number.isFinite(hostFreePct)
+      ? Math.max(0, Math.min(100, hostFreePct))
+      : null;
+  const effectiveFreePct = Number(
+    (safeHost === null ? safeCh : Math.min(safeCh, safeHost)).toFixed(2),
+  );
 
   if (effectiveFreePct < DISK_THRESHOLDS.circuitBreak) {
     return {
@@ -291,6 +296,66 @@ export function verifyExpectedDigest(expected: string, typed: string): boolean {
 export function makeIdempotencyKey(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}-${Date.now()}-${rand}`;
+}
+
+export function mapTaxonomySeverity(raw: unknown): {
+  readonly severity: AlertSeverity;
+  readonly label: string;
+} {
+  const text = String(raw ?? "").trim();
+  const upper = text.toUpperCase();
+  if (upper === "P0" || upper === "CRITICAL") return { severity: "P0", label: "P0" };
+  if (upper === "P1" || upper === "HIGH" || upper === "WARN" || upper === "WARNING") {
+    return { severity: "P1", label: "P1" };
+  }
+  if (upper === "P2") return { severity: "P2", label: "P2" };
+  if (/^\d+$/.test(text)) {
+    const level = Number(text);
+    if (level >= 3) return { severity: "P0", label: `P0 (${level})` };
+    if (level === 2) return { severity: "P1", label: `P1 (${level})` };
+    if (level === 1) return { severity: "P2", label: `P2 (${level})` };
+    return { severity: "P2", label: "常规 (0)" };
+  }
+  return { severity: "P2", label: text || "P2" };
+}
+
+export interface DecodedJwtClaims {
+  readonly sub?: string;
+  readonly walletAddress?: string;
+  readonly roles?: readonly string[];
+  readonly expMs?: number;
+}
+
+/**
+ * 仅在前端解码 JWT payload 用于界面展示与基础格式校验，真实鉴权始终以网关验签为准。
+ */
+export function decodeJwtPayload(token: string): DecodedJwtClaims | null {
+  const parts = token.trim().split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const parsed = JSON.parse(atob(padded)) as Record<string, unknown>;
+    const roles = Array.isArray(parsed.roles)
+      ? parsed.roles.filter((r): r is string => typeof r === "string")
+      : undefined;
+    return {
+      sub: typeof parsed.sub === "string" ? parsed.sub : undefined,
+      walletAddress:
+        typeof parsed.wallet_address === "string"
+          ? parsed.wallet_address
+          : typeof parsed.walletAddress === "string"
+            ? parsed.walletAddress
+            : undefined,
+      roles,
+      expMs:
+        typeof parsed.exp === "number" && Number.isFinite(parsed.exp)
+          ? parsed.exp * 1000
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function parseNumber(raw: unknown, fallback = 0): number {

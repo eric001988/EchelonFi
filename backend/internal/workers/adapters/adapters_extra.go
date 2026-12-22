@@ -489,7 +489,7 @@ func (a *WhaleIngestPGAdapter) PersistBundle(ctx context.Context, bundle whale_i
 				ContentType:       rec.ContentType,
 				HeadersJSON:       rec.HeadersJSON,
 				PayloadPB:         rec.PayloadPB,
-			}); oErr != nil {
+			}); oErr != nil && !pg.IsNotFound(oErr) {
 				return fmt.Errorf("insert signal outbox %s: %w", rec.EventID, oErr)
 			}
 		}
@@ -502,7 +502,7 @@ func (a *WhaleIngestPGAdapter) PersistBundle(ctx context.Context, bundle whale_i
 }
 
 func (a *WhaleIngestPGAdapter) LoadWatermark(ctx context.Context, key whale_ingest.WhaleKey) (int64, bool, error) {
-	row, err := a.Store.GetSyncWatermark(ctx, "whale_user_fills", string(key.SignalNetwork), strings.ToLower(key.WhaleAddress))
+	row, err := a.Store.GetSyncWatermark(ctx, whale_ingest.WatermarkTaskType, string(key.SignalNetwork), strings.ToLower(key.WhaleAddress))
 	if err != nil {
 		if pg.IsNotFound(err) {
 			return 0, false, nil
@@ -517,11 +517,11 @@ func (a *WhaleIngestPGAdapter) LoadWatermark(ctx context.Context, key whale_inge
 
 func (a *WhaleIngestPGAdapter) AdvanceWatermark(ctx context.Context, key whale_ingest.WhaleKey, syncedTimeMs int64) error {
 	if _, err := a.Store.AdvanceSyncWatermarkMonotonic(ctx, pg.AdvanceSyncWatermarkParams{
-		TaskType:           "whale_user_fills",
+		TaskType:           whale_ingest.WatermarkTaskType,
 		Network:            string(key.SignalNetwork),
 		ScopeKey:           strings.ToLower(key.WhaleAddress),
 		LastSyncedTimeMs:   &syncedTimeMs,
-		RecordsSyncedDelta: 1,
+		RecordsSyncedDelta: 0,
 	}); err != nil {
 		return fmt.Errorf("advance whale watermark: %w", err)
 	}
@@ -529,7 +529,7 @@ func (a *WhaleIngestPGAdapter) AdvanceWatermark(ctx context.Context, key whale_i
 }
 
 func (a *WhaleIngestPGAdapter) MarkWatermarkFailed(ctx context.Context, key whale_ingest.WhaleKey, errMsg string) error {
-	if err := a.Store.MarkSyncWatermarkFailed(ctx, "whale_user_fills", string(key.SignalNetwork), strings.ToLower(key.WhaleAddress), errMsg); err != nil {
+	if err := a.Store.MarkSyncWatermarkFailed(ctx, whale_ingest.WatermarkTaskType, string(key.SignalNetwork), strings.ToLower(key.WhaleAddress), errMsg); err != nil {
 		return fmt.Errorf("mark whale watermark failed: %w", err)
 	}
 	return nil
@@ -653,7 +653,7 @@ func (a *IntelPGAdapter) InsertOutboxEvent(ctx context.Context, evt intel_scrape
 		ContentType:       evt.ContentType,
 		HeadersJSON:       hdrBytes,
 		PayloadPB:         evt.PayloadPB,
-	}); err != nil {
+	}); err != nil && !pg.IsNotFound(err) {
 		return fmt.Errorf("insert intel outbox: %w", err)
 	}
 	return nil

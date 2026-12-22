@@ -17,8 +17,20 @@ import (
 	"echelonfi/internal/model/mq"
 	"echelonfi/internal/platform/buildinfo"
 	"echelonfi/pkg/copymath"
+	"echelonfi/pkg/decisionproto"
 	"github.com/google/uuid"
 )
+
+const (
+	recentSignalTTL     = 10 * time.Minute
+	recentSignalMaxSize = 2048
+)
+
+type cachedSignalDecision struct {
+	result    EvalResult
+	logRec    DecisionLogRecord
+	expiresAt time.Time
+}
 
 // Worker 实现异步决策评估、PIT 特征组装、prompt_cache 优先复用、配额扣退与双上下文优雅排水。
 type Worker struct {
@@ -33,6 +45,9 @@ type Worker struct {
 
 	draining atomic.Bool
 	wg       sync.WaitGroup
+
+	dedupMu    sync.Mutex
+	recentEval map[string]cachedSignalDecision
 }
 
 // New 创建并校验 decision-worker 实例。
@@ -65,7 +80,8 @@ func New(cfg Config, deps Deps, logger *slog.Logger) (*Worker, error) {
 		assembler: NewPITFeatureAssembler(deps.Features, cfg),
 		gemini:    geminiCaller,
 		now:       now,
-		schemaFP:  schemaFP,
+		schemaFP:   schemaFP,
+		recentEval: make(map[string]cachedSignalDecision),
 	}, nil
 }
 
@@ -328,6 +344,24 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 	}
 	nowUTC := w.now().UTC()
 
+	// 0. 短期 signal_id 去重：若此前已完成 LLM 评估但留痕/投递失败触发 Nak 重试，直接复用结果防重复扣配额与重复调用 Gemini。
+	if cached, ok := w.lookupRecentEval(req.SignalID, nowUTC); ok {
+		result := cached.result
+		logRec := cached.logRec
+		if w.deps.DecisionLogs != nil {
+			if logErr := w.deps.DecisionLogs.WriteDecisionLog(ctx, logRec); logErr != nil {
+				return result, fmt.Errorf("write model_decisions log: %w", logErr)
+			}
+		}
+		if w.deps.Outbox != nil {
+			if outboxErr := w.publishOutbox(ctx, req, nowUTC, &result, &logRec); outboxErr != nil {
+				return result, fmt.Errorf("publish decision outbox: %w", outboxErr)
+			}
+		}
+		w.deleteRecentEval(req.SignalID)
+		return result, nil
+	}
+
 	// 1. 严格 PIT 特征组装（SQL + 代码层双重 <= signal_time_ms）。
 	features, err := w.assembler.Assemble(ctx, req)
 	if err != nil {
@@ -402,9 +436,14 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 	}
 
 	if cacheHit {
-		w.handleCacheHit(ctx, req, nowUTC, quotaLimit, userCap, cachedEntry, &result, &logRec)
+		w.handleCacheHit(ctx, req, nowUTC, quotaLimit, userCap, assembled, cachedEntry, &result, &logRec)
 	} else {
 		w.handleCacheMiss(ctx, req, nowUTC, quotaLimit, userCap, assembled, &result, &logRec)
+	}
+
+	// 缓存成功评估结果供下游临时失败 Nak 重试复用（避免重复扣费）。
+	if result.ModelStatus == ModelStatusOK {
+		w.saveRecentEval(req.SignalID, result, logRec, nowUTC)
 	}
 
 	// 4. 完整留痕至 ClickHouse echelonfi.model_decisions。
@@ -420,6 +459,7 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 			return result, fmt.Errorf("publish decision outbox: %w", outboxErr)
 		}
 	}
+	w.deleteRecentEval(req.SignalID)
 
 	if w.deps.Metrics != nil {
 		w.deps.Metrics.EvaluatedTotal.Inc()
@@ -432,12 +472,96 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 	return result, nil
 }
 
+func (w *Worker) lookupRecentEval(signalID string, now time.Time) (cachedSignalDecision, bool) {
+	w.dedupMu.Lock()
+	defer w.dedupMu.Unlock()
+	if len(w.recentEval) == 0 {
+		return cachedSignalDecision{}, false
+	}
+	entry, ok := w.recentEval[signalID]
+	if !ok || now.After(entry.expiresAt) {
+		if ok {
+			delete(w.recentEval, signalID)
+		}
+		return cachedSignalDecision{}, false
+	}
+	return entry, true
+}
+
+func (w *Worker) saveRecentEval(signalID string, result EvalResult, logRec DecisionLogRecord, now time.Time) {
+	w.dedupMu.Lock()
+	defer w.dedupMu.Unlock()
+	if w.recentEval == nil {
+		w.recentEval = make(map[string]cachedSignalDecision)
+	}
+	if len(w.recentEval) >= recentSignalMaxSize {
+		for k, v := range w.recentEval {
+			if now.After(v.expiresAt) {
+				delete(w.recentEval, k)
+			}
+		}
+		if len(w.recentEval) >= recentSignalMaxSize {
+			for k := range w.recentEval {
+				delete(w.recentEval, k)
+				break
+			}
+		}
+	}
+	w.recentEval[signalID] = cachedSignalDecision{
+		result:    result,
+		logRec:    logRec,
+		expiresAt: now.Add(recentSignalTTL),
+	}
+}
+
+func (w *Worker) deleteRecentEval(signalID string) {
+	w.dedupMu.Lock()
+	delete(w.recentEval, signalID)
+	w.dedupMu.Unlock()
+}
+
+func applyPolicyGuard(req EvalRequest, parsed *StructuredDecision, userCap copymath.ValidatedSlippageBps, input decisionproto.PITInput, logRec *DecisionLogRecord) {
+	if !parsed.HasTailRisk {
+		return
+	}
+	pol := decisionproto.DefaultPolicyConfig().EvaluatePolicy(req.RiskPreference, parsed.TailLossRisk, input)
+	if pol.Skip {
+		parsed.FinalAction = ActionSkip
+		parsed.Option = SlippageOptionD
+		parsed.Band = SlippageBandReject
+		parsed.SizeMultiplier = 0
+		parsed.HasEffectiveCap = false
+		parsed.Reasoning = pol.Reason
+		logRec.HardVetoReasons = append(logRec.HardVetoReasons, pol.Reason)
+		return
+	}
+	if pol.SizeMultiplier < parsed.SizeMultiplier {
+		parsed.SizeMultiplier = pol.SizeMultiplier
+		if parsed.SizeMultiplier < 1.0 && parsed.FinalAction == ActionFollow {
+			parsed.FinalAction = ActionReduce
+		}
+	}
+	if parsed.Band != pol.SlippageBand {
+		if polCap, err := copymath.ValidatedSlippageFromBand(pol.SlippageBand); err == nil {
+			eff := copymath.EffectiveOpenSlippageBps(polCap, userCap)
+			parsed.Option = pol.SlippageOption
+			parsed.Band = pol.SlippageBand
+			parsed.ModelCap = polCap
+			parsed.HasModelCap = true
+			parsed.EffectiveCap = eff
+			parsed.HasEffectiveCap = true
+		}
+	}
+	parsed.Reasoning = pol.Reason
+}
+
 func (w *Worker) handleCacheHit(
 	ctx context.Context,
 	req EvalRequest,
 	nowUTC time.Time,
 	quotaLimit int64,
 	userCap copymath.ValidatedSlippageBps,
+	assembled AssembledPrompt,
 	entry PromptCacheEntry,
 	result *EvalResult,
 	logRec *DecisionLogRecord,
@@ -472,6 +596,7 @@ func (w *Worker) handleCacheHit(
 		return
 	}
 
+	applyPolicyGuard(req, &parsed, userCap, assembled.Input, logRec)
 	logRec.ModelStatus = ModelStatusOK
 	result.ModelStatus = ModelStatusOK
 	applyStructuredDecision(parsed, "model_band_capped", result, logRec)
@@ -539,7 +664,9 @@ func (w *Worker) handleCacheMiss(
 			w.deps.Metrics.GeminiErrorTotal.Inc()
 		}
 		status := ModelStatusError
-		if errors.Is(gErr, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(gErr, ErrRateLimitedGemini) {
+			status = ModelStatusRateLimited
+		} else if errors.Is(gErr, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 			status = ModelStatusHangGuard
 		}
 		logRec.ModelStatus = status
@@ -583,6 +710,7 @@ func (w *Worker) handleCacheMiss(
 		}
 	}
 
+	applyPolicyGuard(req, &parsed, userCap, assembled.Input, logRec)
 	logRec.ModelStatus = ModelStatusOK
 	logRec.DecisionBasis = "gemini_live"
 	result.ModelStatus = ModelStatusOK
@@ -692,6 +820,8 @@ func (w *Worker) publishOutbox(
 			openEvt := OpenCopyOrderEvent{
 				DecisionID:           result.DecisionID,
 				SignalID:             req.SignalID,
+				SourceTID:            req.SourceTID,
+				LegSeq:               req.LegSeq,
 				UserID:               req.UserID,
 				SubscriptionID:       req.SubscriptionID,
 				SignalNetwork:        req.SignalNetwork,
@@ -699,6 +829,7 @@ func (w *Worker) publishOutbox(
 				WhaleAddress:         strings.ToLower(req.WhaleAddress),
 				Coin:                 req.Coin,
 				Side:                 req.Side,
+				SignalKind:           req.SignalAction,
 				SignalAction:         req.SignalAction,
 				SignalTimeMs:         req.SignalTimeMs,
 				WhalePx:              req.WhalePx,
@@ -714,7 +845,17 @@ func (w *Worker) publishOutbox(
 				DegradedToRuleLayer:  result.DegradedToRuleLayer,
 				CacheHit:             result.CacheHit,
 				ConfigDigest:         req.ConfigDigest,
+				ContractDigest:       w.cfg.ContractDigest,
 				DecidedAtMs:          nowUTC.UnixMilli(),
+				Decision: &OpenDecisionWire{
+					DecisionID:          result.DecisionID,
+					Action:              result.FinalAction,
+					SlippageBand:        result.SlippageBand,
+					MaxOpenSlippageBps:  result.ValidatedSlippage.Uint32(),
+					PositionSizeFactor:  fmt.Sprintf("%.4f", result.SizeMultiplier),
+					DegradedToRuleLayer: result.DegradedToRuleLayer,
+					Reason:              result.DecisionBasis,
+				},
 			}
 			rec, err := w.buildOutboxRecord(StreamExecFast, SubjectFastCopyOpen, openEvt, nowUTC)
 			if err != nil {

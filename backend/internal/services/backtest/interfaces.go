@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -87,6 +88,7 @@ var (
 type JobRepository interface {
 	InsertBacktestJobOrGet(ctx context.Context, arg pg.InsertBacktestJobParams) (pg.BacktestJob, error)
 	GetBacktestJob(ctx context.Context, id string) (pg.BacktestJob, error)
+	GetBacktestJobByUserAndIdempotencyKey(ctx context.Context, userID, idempotencyKey string) (pg.BacktestJob, error)
 	ListBacktestJobsByUser(ctx context.Context, userID string, limit, offset int32) ([]pg.BacktestJob, error)
 	ClaimBacktestJobs(ctx context.Context, ownerInstanceID string, leaseSecs, limit int32) ([]pg.BacktestJob, error)
 	RenewBacktestJobLease(ctx context.Context, id, ownerInstanceID string, stateEpoch int64, leaseSecs int32) (pg.BacktestJob, error)
@@ -254,13 +256,16 @@ func LoadConfigFromEnv(logger *slog.Logger) Config {
 			break
 		}
 	}
-	hmacRaw := config.String("BACKTEST_INTERNAL_HMAC_SECRET", config.String("INTERNAL_HMAC_SECRET", ""))
+	hmacRaw := config.String("INTERNAL_HMAC_SECRET", config.String("BACKTEST_INTERNAL_HMAC_SECRET", ""))
 	if hmacRaw == "" {
 		hmacRaw = config.String("VAULT_INTERNAL_HMAC_SECRET", "")
 	}
 	modelName := config.String("BACKTEST_MODEL_NAME", config.String("GEMINI_DECISION_MODEL", DefaultModelName))
 	baseURL := config.String("GEMINI_BASE_URL", DefaultGeminiBaseURL)
 	artifactDir := config.String("BACKTEST_ARTIFACT_DIR", DefaultArtifactDir)
+	if absDir, absErr := filepath.Abs(artifactDir); absErr == nil {
+		artifactDir = absDir
+	}
 	ownerID := config.String("BACKTEST_INSTANCE_ID", defaultInstanceID())
 
 	concurrency, err := config.Int("BACKTEST_MODEL_CONCURRENCY", DefaultModelConcurrency)
@@ -389,6 +394,9 @@ func BuildRuntimeFromEnv(ctx context.Context, logger *slog.Logger) (*Runtime, er
 	if mqErr != nil {
 		logger.Warn("nats unavailable, backtest progress event publish degraded", slog.String("error", mqErr.Error()))
 	} else {
+		if ensureErr := mqClient.EnsureStreams(ctx); ensureErr != nil {
+			logger.Warn("ensure jetstream streams failed, continuing with best-effort publish", slog.String("error", ensureErr.Error()))
+		}
 		eventPub = mqClient
 		closers = append(closers, mqClient.Close)
 	}

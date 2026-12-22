@@ -1,11 +1,8 @@
 import type { OpenSlippageBand } from "@echelonfi/proto-client";
 import type {
-  BacktestStagePreset,
-  BacktestTradeRecord,
   CopyOperationRecord,
   DecisionDetailRecord,
   IntelEventRecord,
-  KlineCandle,
   MacroIndexItem,
   StreamNotification,
   WhaleCandidate,
@@ -239,7 +236,7 @@ function buildDecisionDetail(
     cacheHit,
     latencyMs,
     degradedToRuleLayer: false,
-    modelName: "gemini-flash-decision",
+    modelName: "gemini-decision-2",
     promptText,
     responseJson: JSON.stringify(responsePayload, null, 2),
     decidedAtMs: NOW_MS - seed * 600_000,
@@ -450,105 +447,3 @@ export const DEMO_STREAM_NOTIFICATIONS: readonly StreamNotification[] = [
     emittedAtMs: NOW_MS - 360_000,
   },
 ];
-
-export function generateBacktestDataset(
-  traders: readonly string[],
-  stage: BacktestStagePreset,
-  initialEquity: number,
-): { candles: readonly KlineCandle[]; trades: readonly BacktestTradeRecord[] } {
-  const defaultTrader =
-    DEMO_RAW_WHALE_POOL[0]?.address ?? "0x7fda83e2b19a04c81f62e39a4099c4d180e24316";
-  const pool = traders.length > 0 ? traders : [defaultTrader];
-  const barCount = stage === "7d" ? 42 : stage === "1m" ? 60 : stage === "3m" ? 72 : 80;
-  const stepSec = stage === "7d" ? 14_400 : stage === "1m" ? 43_200 : 86_400;
-  const startSec = Math.floor(NOW_MS / 1000) - barCount * stepSec;
-
-  const candles: KlineCandle[] = [];
-  let price = 91800;
-  for (let i = 0; i < barCount; i += 1) {
-    const wave = Math.sin(i * 0.42) * 620 + Math.cos(i * 0.19) * 340 + (i % 5 === 0 ? 480 : -110);
-    const open = price;
-    const close = Math.max(82000, Math.round((open + wave) * 100) / 100);
-    const high = Math.round((Math.max(open, close) + 280 + (i % 4) * 95) * 100) / 100;
-    const low = Math.round((Math.min(open, close) - 260 - (i % 3) * 110) * 100) / 100;
-    candles.push({
-      time: startSec + i * stepSec,
-      open,
-      high,
-      low,
-      close,
-    });
-    price = close;
-  }
-
-  const trades: BacktestTradeRecord[] = [];
-  let equityBlind = initialEquity;
-  let equityModel = initialEquity;
-  const bands: readonly { band: OpenSlippageBand; bps: number }[] = [
-    { band: "tight", bps: 30 },
-    { band: "normal", bps: 50 },
-    { band: "wide", bps: 100 },
-  ];
-
-  const tradeIndices = [2, 5, 8, 11, 14, 17, 20, 23, 27, 30, 34, 38];
-  const validIndices = tradeIndices.filter((idx) => idx < candles.length);
-
-  validIndices.forEach((candleIdx, idx) => {
-    const candle = candles[candleIdx];
-    const trader = pool[idx % pool.length] ?? defaultTrader;
-    const bandFallback: { band: OpenSlippageBand; bps: number } = { band: "normal", bps: 50 };
-    if (!candle) {
-      return;
-    }
-    const traderShort = `${trader.slice(0, 6)}...${trader.slice(-5)}`;
-    const side: "BUY" | "SELL" = idx % 2 === 0 ? "BUY" : "SELL";
-    const isTrap = idx === 2 || idx === 6 || idx === 9;
-    const action: "follow" | "skip" = isTrap ? "skip" : "follow";
-    const bandChoice =
-      action === "follow"
-        ? (bands[idx % bands.length] ?? bandFallback)
-        : { band: "reject" as const, bps: 0 };
-
-    const notionalFactor = 0.018 * (idx % 3 === 0 ? 1.3 : 1);
-    const blindDelta = isTrap
-      ? -Math.round(initialEquity * (0.019 + (idx % 2) * 0.006))
-      : Math.round(initialEquity * (notionalFactor * (idx === 4 ? -0.5 : 1.05)));
-    const modelDelta = isTrap ? 0 : Math.round(blindDelta * (blindDelta > 0 ? 1.08 : 0.85));
-
-    equityBlind = Math.max(100, Math.round((equityBlind + blindDelta) * 100) / 100);
-    equityModel = Math.max(100, Math.round((equityModel + modelDelta) * 100) / 100);
-
-    const coin = idx % 4 === 1 ? "ETH" : idx % 4 === 2 ? "SOL" : "BTC";
-    const size = coin === "BTC" ? 0.045 : coin === "ETH" ? 1.25 : 18.4;
-
-    trades.push({
-      seq: idx + 1,
-      tradeId: `bt-${idx + 1}`,
-      traderAddress: trader,
-      coin,
-      side,
-      action,
-      price: candle.close,
-      size,
-      pnlWithoutModelUsd: blindDelta,
-      pnlWithModelUsd: modelDelta,
-      equityBlindUsd: equityBlind,
-      equityModelUsd: equityModel,
-      slippageBps: action === "follow" ? Math.min(bandChoice.bps, 16 + idx * 2) : 0,
-      executedAtMs: candle.time * 1000,
-      timestampSec: candle.time,
-      decision: buildDecisionDetail(
-        idx + 10,
-        coin,
-        side,
-        action,
-        bandChoice.band,
-        bandChoice.bps,
-        traderShort,
-        candle.close,
-      ),
-    });
-  });
-
-  return { candles, trades };
-}

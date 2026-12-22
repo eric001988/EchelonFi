@@ -28,7 +28,8 @@ const (
 	headerSchemaFP        = "X-Schema-Fingerprint"
 	headerContentType     = "Content-Type"
 
-	maxErrorLen = 512
+	maxErrorLen        = 512
+	defaultBatchBudget = 20 * time.Second
 )
 
 var (
@@ -247,7 +248,15 @@ func (w *Worker) processOnceWithDrain(fetchCtx, drainCtx context.Context) (int, 
 	defer w.wg.Done()
 
 	var firstErr error
-	for _, msg := range msgs {
+	batchDeadline := w.nowFn().Add(defaultBatchBudget)
+	for i, msg := range msgs {
+		// 单批总预算控制在 20s 内（低于 ops.msg_outbox 30s 锁过期回收阈值），防止超时重复抢占。
+		if i > 0 && !w.nowFn().Before(batchDeadline) {
+			if markErr := w.store.MarkRetry(drainCtx, msg.EventID, 1, "batch time budget exceeded"); markErr != nil && firstErr == nil {
+				firstErr = fmt.Errorf("release outbox %s after batch budget exceeded: %w", msg.EventID, markErr)
+			}
+			continue
+		}
 		if handleErr := w.dispatchOne(drainCtx, msg); handleErr != nil && firstErr == nil {
 			firstErr = handleErr
 		}

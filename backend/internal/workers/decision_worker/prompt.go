@@ -193,6 +193,7 @@ type AssembledPrompt struct {
 	FeaturesJSON    string
 	MatchedSkillIDs []string
 	SkillDigests    []string
+	Input           decisionproto.PITInput
 }
 
 type questionOptionSpec struct {
@@ -212,94 +213,94 @@ func CanonicalQuestionsJSON() (jsonStr string, hashHex string) {
 	return decisionproto.CanonicalQuestions()
 }
 
-// BuildDecisionPrompt 使用共享 decisionproto 组装严格 PIT 且 100% 匿名化的提示词与哈希。
+// BuildDecisionPrompt 使用共享 decisionproto 组装严格 PIT 且 100% 匿名化的提示词与哈希（与回测字节级一致）。
 func BuildDecisionPrompt(req EvalRequest, features PITFeatures, skills []PromptSkill) AssembledPrompt {
 	matched := MatchSkills(req, skills)
 	matchedIDs := make([]string, 0, len(matched))
 	skillDigests := make([]string, 0, len(matched))
+	skillBlocks := make([]string, 0, len(matched))
 	for _, s := range matched {
 		matchedIDs = append(matchedIDs, s.SkillID)
 		skillDigests = append(skillDigests, s.SkillDigest)
+		if trimmed := strings.TrimSpace(s.PromptBlockEn); trimmed != "" {
+			skillBlocks = append(skillBlocks, trimmed)
+		}
 	}
 
-	protoCandles := make([]decisionproto.Candle, 0, len(features.Candles))
-	for _, c := range features.Candles {
-		if !c.IsClosed || c.CloseTimeMs <= 0 || c.CloseTimeMs > req.SignalTimeMs {
-			continue
-		}
-		o, _ := c.Open.Float64()
-		h, _ := c.High.Float64()
-		l, _ := c.Low.Float64()
-		cl, _ := c.Close.Float64()
-		v, _ := c.Volume.Float64()
-		protoCandles = append(protoCandles, decisionproto.Candle{
-			OpenMs:  c.OpenTimeMs,
-			CloseMs: c.CloseTimeMs,
-			Open:    o,
-			High:    h,
-			Low:     l,
-			Close:   cl,
-			Volume:  v,
+	c1h := toDecisionProtoCandles(features.Candles, req.SignalTimeMs, "1h")
+	c15m := toDecisionProtoCandles(features.Candles15m, req.SignalTimeMs, "")
+	// 兼容仅传入 15m 列表的调用方：绝不拿 15m 冒充 1h K 线计算指标。
+	if len(c1h) == 0 && len(c15m) == 0 && len(features.Candles) > 0 {
+		c15m = toDecisionProtoCandles(features.Candles, req.SignalTimeMs, "15m")
+	}
+
+	rawPrior := features.AllFills
+	if len(rawPrior) == 0 {
+		rawPrior = features.RecentFills
+	}
+	priorSnaps := make([]decisionproto.FillSnapshot, 0, len(rawPrior))
+	for _, f := range rawPrior {
+		px, _ := f.Px.Float64()
+		ntl, _ := f.NotionalUSD.Float64()
+		sp, _ := f.StartPosition.Float64()
+		pnl, _ := f.ClosedPnl.Float64()
+		priorSnaps = append(priorSnaps, decisionproto.FillSnapshot{
+			TraderAddress: req.WhaleAddress,
+			Tid:           f.Tid,
+			Coin:          f.Coin,
+			Side:          f.Side,
+			Dir:           f.Dir,
+			Px:            px,
+			NotionalUSD:   ntl,
+			StartPosition: sp,
+			ClosedPnl:     pnl,
+			Crossed:       f.Crossed,
+			FillTimeMs:    f.FillTimeMs,
 		})
 	}
-	dedupCandles := decisionproto.DedupSortedCandles(protoCandles)
-	ind := decisionproto.ComputeCandleIndicators(dedupCandles, nil)
 
-	sideStr := "LONG"
-	actionStr := "open_long"
-	isAdd := strings.EqualFold(req.SignalAction, "add")
-	isFlip := strings.EqualFold(req.SignalAction, "flip_open")
-	if strings.EqualFold(req.Side, "short") || strings.EqualFold(req.Side, "A") || strings.EqualFold(req.Side, "sell") {
-		sideStr = "SHORT"
-		if isFlip {
-			actionStr = "flip_open_short"
-		} else if isAdd {
-			actionStr = "add_short"
+	sigPx, _ := req.WhalePx.Float64()
+	if sigPx <= 0 {
+		sigPx, _ = req.CurrentPx.Float64()
+	}
+	sigSz, _ := req.WhaleSz.Float64()
+	sigSide := "B"
+	if strings.EqualFold(req.Side, "sell") || strings.EqualFold(req.Side, "short") || strings.EqualFold(req.Side, "A") {
+		sigSide = "A"
+	}
+	sigDir := "Open Long"
+	if sigSide == "A" {
+		sigDir = "Open Short"
+	}
+	startPos := 0.0
+	if strings.EqualFold(req.SignalAction, "add") {
+		if sigSide == "B" {
+			startPos = 1.0
 		} else {
-			actionStr = "open_short"
+			startPos = -1.0
 		}
-	} else if isFlip {
-		actionStr = "flip_open_long"
-	} else if isAdd {
-		actionStr = "add_long"
+	} else if strings.EqualFold(req.SignalAction, "flip_open") {
+		sigDir = "Close > " + sigDir
+	}
+	var sigTid uint64
+	if req.SourceTID > 0 {
+		sigTid = uint64(req.SourceTID)
+	}
+	sigSnap := decisionproto.FillSnapshot{
+		TraderAddress: req.WhaleAddress,
+		Tid:           sigTid,
+		Coin:          req.Coin,
+		Side:          sigSide,
+		Dir:           sigDir,
+		Px:            sigPx,
+		NotionalUSD:   sigPx * sigSz,
+		StartPosition: startPos,
+		Crossed:       false,
+		FillTimeMs:    req.SignalTimeMs,
 	}
 
-	ws := features.WhaleStats
-	sec := req.SignalTimeMs / 1000
-	if sec < 0 {
-		sec = 0
-	}
-	sinceMin := 0.0
-	if ws.LatestFillMs > 0 && req.SignalTimeMs > ws.LatestFillMs {
-		sinceMin = float64(req.SignalTimeMs-ws.LatestFillMs) / 60000.0
-	}
-	protoIn := decisionproto.PITInput{
-		AssetClass:        decisionproto.ClassifyAssetClass(req.Coin),
-		Action:            actionStr,
-		Side:              sideStr,
-		IsAdd:             isAdd,
-		TrRelSize:         1.0,
-		HourOfDayUTC:      int((sec % 86400) / 3600),
-		TrFillsTotal:      ws.TotalFills,
-		TrTradesPerDay:    float64(ws.TotalFills) / 7.0,
-		TrClosedCount:     ws.ClosingFills,
-		TrWinRate:         ws.WinRate,
-		TrProfitFactor:    1.0,
-		TrTakerRatio:      ws.TakerRatio,
-		TrCoinClosedCount: ws.SameCoinFills,
-		TrSinceLastMin:    sinceMin,
-		ATR14_1hPct:       ind.ATR14_1hPct,
-		Vol1hAnnPct:       ind.Vol1hAnnPct,
-		RSI14_1h:          ind.RSI14_1h,
-		ZScore20_1h:       ind.ZScore20_1h,
-		VolRatio1h:        ind.VolRatio1h,
-		Range24hPos:       ind.Range24hPos,
-		DDFrom24hHigh:     ind.DDFrom24hHigh,
-		RunFrom24hLow:     ind.RunFrom24hLow,
-		FundingAligned:    "neutral",
-	}
-
-	promptText := decisionproto.FormatAnonymousPrompt(protoIn, false)
+	protoIn, _ := decisionproto.BuildPITInput(req.SignalTimeMs, sigSnap, priorSnaps, c1h, c15m)
+	promptText := decisionproto.FormatAnonymousPromptWithSkills(protoIn, false, skillBlocks)
 	promptHash := decisionproto.HashText(promptText)
 	questionsJSON, questionsHash := CanonicalQuestionsJSON()
 	assemblerSum := sha256.Sum256([]byte(promptTemplateSignature))
@@ -318,7 +319,38 @@ func BuildDecisionPrompt(req EvalRequest, features PITFeatures, skills []PromptS
 		FeaturesJSON:    string(featuresBytes),
 		MatchedSkillIDs: matchedIDs,
 		SkillDigests:    skillDigests,
+		Input:           protoIn,
 	}
+}
+
+func toDecisionProtoCandles(raw []CandleFeature, cutoffMs int64, wantInterval string) []decisionproto.Candle {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]decisionproto.Candle, 0, len(raw))
+	for _, c := range raw {
+		if !c.IsClosed || c.CloseTimeMs <= 0 || c.CloseTimeMs > cutoffMs {
+			continue
+		}
+		if wantInterval != "" && c.Interval != "" && !strings.EqualFold(c.Interval, wantInterval) {
+			continue
+		}
+		o, _ := c.Open.Float64()
+		h, _ := c.High.Float64()
+		l, _ := c.Low.Float64()
+		cl, _ := c.Close.Float64()
+		v, _ := c.Volume.Float64()
+		out = append(out, decisionproto.Candle{
+			OpenMs:  c.OpenTimeMs,
+			CloseMs: c.CloseTimeMs,
+			Open:    o,
+			High:    h,
+			Low:     l,
+			Close:   cl,
+			Volume:  v,
+		})
+	}
+	return decisionproto.DedupSortedCandles(out)
 }
 
 func normalizePrompt(raw string) string {
@@ -343,6 +375,8 @@ type StructuredDecision struct {
 	Confidence            *float64
 	RiskScore1To5         *uint8
 	RawExpectedMultiplier *float64
+	TailLossRisk          float64
+	HasTailRisk           bool
 	IsBoosted             bool
 	Reasoning             string
 }
@@ -442,6 +476,7 @@ func ParseDecisionResponseJSON(raw []byte, userCap copymath.ValidatedSlippageBps
 		SizeMultiplier *float64        `json:"size_multiplier"`
 		Confidence     *float64        `json:"confidence"`
 		RiskScore1To5  *float64        `json:"risk_score_1_to_5"`
+		TailLossRisk   *float64        `json:"tail_loss_risk"`
 		Reasoning      string          `json:"reasoning"`
 		Answers        json.RawMessage `json:"answers"`
 	}
@@ -464,6 +499,10 @@ func ParseDecisionResponseJSON(raw []byte, userCap copymath.ValidatedSlippageBps
 			score := clampRiskScore(*envelope.RiskScore1To5)
 			res.RiskScore1To5 = &score
 		}
+		if envelope.TailLossRisk != nil {
+			res.TailLossRisk = decisionproto.ClampFloat(*envelope.TailLossRisk, 0, 4)
+			res.HasTailRisk = true
+		}
 		return res, nil
 	}
 
@@ -482,6 +521,7 @@ func parseLegacyAnswersJSON(rawAnswers []byte, userCap copymath.ValidatedSlippag
 		SizeMultiplier *float64 `json:"size_multiplier"`
 		Confidence     *float64 `json:"confidence"`
 		RiskScore1To5  *float64 `json:"risk_score_1_to_5"`
+		TailLossRisk   *float64 `json:"tail_loss_risk"`
 		Reasoning      string   `json:"reasoning"`
 	}
 	if err := json.Unmarshal(rawAnswers, &direct); err == nil && (direct.SlippageOption != "" || direct.SlippageBand != "") {
@@ -498,6 +538,10 @@ func parseLegacyAnswersJSON(rawAnswers []byte, userCap copymath.ValidatedSlippag
 		if direct.RiskScore1To5 != nil {
 			score := clampRiskScore(*direct.RiskScore1To5)
 			res.RiskScore1To5 = &score
+		}
+		if direct.TailLossRisk != nil {
+			res.TailLossRisk = decisionproto.ClampFloat(*direct.TailLossRisk, 0, 4)
+			res.HasTailRisk = true
 		}
 		return res, nil
 	}

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"reflect"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -107,6 +109,110 @@ type InterceptorDeps struct {
 // 1. Observability -> 2. Recover -> 3. DeadlineAndBodyLimit -> 4. Auth ->
 // 5. RBACAndOwnership (+ Admin 写操作强落 AUDIT_LOG) -> 6. Validate ->
 // 7. RateLimitAndLockQuota -> 8. IdempotencyHint。
+// dualInterceptor 同时包装 Unary 与 Streaming Handler，避免 Server Streaming RPC 绕过 8 层拦截器。
+type dualInterceptor struct {
+	unary  func(connect.UnaryFunc) connect.UnaryFunc
+	stream func(connect.StreamingHandlerFunc) connect.StreamingHandlerFunc
+}
+
+func (d dualInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	if d.unary == nil {
+		return next
+	}
+	return d.unary(next)
+}
+
+func (d dualInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return next
+}
+
+func (d dualInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	if d.stream == nil {
+		return next
+	}
+	return d.stream(next)
+}
+
+func isNilAnyResponse(resp connect.AnyResponse) bool {
+	if resp == nil {
+		return true
+	}
+	rv := reflect.ValueOf(resp)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+func authenticateProcedure(ctx context.Context, proc string, headers http.Header, deps InterceptorDeps) (context.Context, error) {
+	reqID := RequestIDFromContext(ctx)
+	if strings.HasPrefix(proc, "/echelon.public.") {
+		return ctx, nil
+	}
+	if strings.HasPrefix(proc, "/echelon.internal.") {
+		return ctx, NewConnectError(connect.CodePermissionDenied, "internal_route_forbidden", "internal procedures are not exposed via gateway", false, reqID)
+	}
+	if strings.HasPrefix(proc, "/echelon.admin.") {
+		origin := strings.TrimSpace(headers.Get(HeaderOrigin))
+		if origin != "" {
+			if deps.IsWebOrigin != nil && deps.IsWebOrigin(origin) {
+				return ctx, NewConnectError(connect.CodePermissionDenied, "origin_denied", "web origin is forbidden for admin endpoints", false, reqID)
+			}
+			if deps.IsAllowedOrigin != nil && !deps.IsAllowedOrigin(origin) {
+				return ctx, NewConnectError(connect.CodePermissionDenied, "origin_denied", "origin not allowed for admin endpoints", false, reqID)
+			}
+		}
+	}
+	rawAuth := strings.TrimSpace(headers.Get("Authorization"))
+	if rawAuth == "" || !strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
+		return ctx, NewConnectError(connect.CodeUnauthenticated, "token_missing", "missing bearer token", false, reqID)
+	}
+	token := strings.TrimSpace(rawAuth[len("bearer "):])
+	if deps.Verifier == nil {
+		return ctx, NewConnectError(connect.CodeUnavailable, "dependency_unavailable", "jwt verifier unavailable", true, reqID)
+	}
+	claims, err := deps.Verifier.Verify(ctx, token)
+	if err != nil {
+		reason := "token_invalid"
+		switch {
+		case errors.Is(err, ErrTokenMissing):
+			reason = "token_missing"
+		case errors.Is(err, ErrTokenExpired):
+			reason = "token_expired"
+		case errors.Is(err, ErrTokenRevoked):
+			reason = "token_revoked"
+		}
+		return ctx, NewConnectError(connect.CodeUnauthenticated, reason, reason, false, reqID)
+	}
+	return WithClaims(ctx, claims), nil
+}
+
+func checkRBAC(ctx context.Context, proc string) error {
+	reqID := RequestIDFromContext(ctx)
+	if strings.HasPrefix(proc, "/echelon.public.") {
+		return nil
+	}
+	claims, ok := ClaimsFromContext(ctx)
+	if !ok {
+		return NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, reqID)
+	}
+	if strings.HasPrefix(proc, "/echelon.admin.") {
+		if !claims.IsAdmin() {
+			return NewConnectError(connect.CodePermissionDenied, "forbidden_role", "admin role required", false, reqID)
+		}
+		return nil
+	}
+	if strings.HasPrefix(proc, "/echelon.app.") {
+		if !claims.HasRole("user") && !claims.IsAdmin() {
+			return NewConnectError(connect.CodePermissionDenied, "forbidden_role", "user or admin role required", false, reqID)
+		}
+		return nil
+	}
+	return NewConnectError(connect.CodePermissionDenied, "forbidden_role", "unknown procedure namespace", false, reqID)
+}
+
 func NewInterceptorChain(deps InterceptorDeps) []connect.Interceptor {
 	logger := deps.Logger
 	if logger == nil {
@@ -143,236 +249,291 @@ func NewInterceptorChain(deps InterceptorDeps) []connect.Interceptor {
 		panicTotal = deps.Metrics.Counter("echelon_gateway_panics_total", "网关捕获 panic 总数")
 	}
 
-	observability := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			reqID := strings.TrimSpace(req.Header().Get(HeaderRequestID))
-			if reqID == "" {
-				reqID = newRequestID()
-			}
-			ctx = WithRequestID(ctx, reqID)
-			start := time.Now()
-			if rpcTotal != nil {
-				rpcTotal.Inc()
-			}
-			resp, err := next(ctx, req)
-			if resp != nil {
-				resp.Header().Set(HeaderRequestID, reqID)
-			}
-			durMs := time.Since(start).Milliseconds()
-			if err != nil {
-				if rpcErrors != nil {
-					rpcErrors.Inc()
+	observability := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				reqID := strings.TrimSpace(req.Header().Get(HeaderRequestID))
+				if reqID == "" {
+					reqID = newRequestID()
 				}
-				logger.Warn("rpc failed",
+				ctx = WithRequestID(ctx, reqID)
+				start := time.Now()
+				if rpcTotal != nil {
+					rpcTotal.Inc()
+				}
+				resp, err := next(ctx, req)
+				if err == nil && !isNilAnyResponse(resp) {
+					resp.Header().Set(HeaderRequestID, reqID)
+				}
+				durMs := time.Since(start).Milliseconds()
+				if err != nil {
+					if rpcErrors != nil {
+						rpcErrors.Inc()
+					}
+					logger.Warn("rpc failed",
+						slog.String("request_id", reqID),
+						slog.String("procedure", req.Spec().Procedure),
+						slog.String("code", connect.CodeOf(err).String()),
+						slog.Int64("duration_ms", durMs),
+					)
+					return nil, MapError(ctx, err)
+				}
+				logger.Info("rpc completed",
 					slog.String("request_id", reqID),
 					slog.String("procedure", req.Spec().Procedure),
-					slog.String("code", connect.CodeOf(err).String()),
 					slog.Int64("duration_ms", durMs),
 				)
-				return nil, MapError(ctx, err)
+				return resp, nil
 			}
-			logger.Info("rpc completed",
-				slog.String("request_id", reqID),
-				slog.String("procedure", req.Spec().Procedure),
-				slog.Int64("duration_ms", durMs),
-			)
-			return resp, nil
-		}
-	})
-
-	recoverInt := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (resp connect.AnyResponse, err error) {
-			defer func() {
-				if r := recover(); r != nil {
-					if panicTotal != nil {
-						panicTotal.Inc()
+		},
+		stream: func(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+			return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+				reqID := strings.TrimSpace(conn.RequestHeader().Get(HeaderRequestID))
+				if reqID == "" {
+					reqID = newRequestID()
+				}
+				ctx = WithRequestID(ctx, reqID)
+				conn.ResponseHeader().Set(HeaderRequestID, reqID)
+				start := time.Now()
+				if rpcTotal != nil {
+					rpcTotal.Inc()
+				}
+				err := next(ctx, conn)
+				durMs := time.Since(start).Milliseconds()
+				if err != nil {
+					if rpcErrors != nil {
+						rpcErrors.Inc()
 					}
-					logger.Error("rpc panic recovered",
-						slog.String("request_id", RequestIDFromContext(ctx)),
-						slog.String("procedure", req.Spec().Procedure),
-						slog.String("panic", fmt.Sprint(r)),
-						slog.String("stack", string(debug.Stack())),
-					)
-					err = NewConnectError(connect.CodeInternal, "internal_error", "internal server error", false, RequestIDFromContext(ctx))
-				}
-			}()
-			return next(ctx, req)
-		}
-	})
-
-	deadlineLimit := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, deadline)
-				defer cancel()
-			}
-			maxSize := defaultMaxBytes
-			if strings.HasPrefix(req.Spec().Procedure, "/echelon.admin.") {
-				maxSize = defaultAdminMaxBytes
-			}
-			if pm, ok := req.Any().(proto.Message); ok && proto.Size(pm) > maxSize {
-				return nil, NewConnectError(connect.CodeResourceExhausted, "payload_too_large", "request payload exceeds limit", false, RequestIDFromContext(ctx))
-			}
-			return next(ctx, req)
-		}
-	})
-
-	authInt := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			proc := req.Spec().Procedure
-			reqID := RequestIDFromContext(ctx)
-
-			if strings.HasPrefix(proc, "/echelon.public.") {
-				return next(ctx, req)
-			}
-			if strings.HasPrefix(proc, "/echelon.internal.") {
-				return nil, NewConnectError(connect.CodePermissionDenied, "internal_route_forbidden", "internal procedures are not exposed via gateway", false, reqID)
-			}
-
-			// admin 命名空间禁止来自 web Origin 的跨域请求。
-			if strings.HasPrefix(proc, "/echelon.admin.") {
-				origin := strings.TrimSpace(req.Header().Get(HeaderOrigin))
-				if origin != "" {
-					if deps.IsWebOrigin != nil && deps.IsWebOrigin(origin) {
-						return nil, NewConnectError(connect.CodePermissionDenied, "origin_denied", "web origin is forbidden for admin endpoints", false, reqID)
-					}
-					if deps.IsAllowedOrigin != nil && !deps.IsAllowedOrigin(origin) {
-						return nil, NewConnectError(connect.CodePermissionDenied, "origin_denied", "origin not allowed for admin endpoints", false, reqID)
-					}
-				}
-			}
-
-			rawAuth := strings.TrimSpace(req.Header().Get("Authorization"))
-			if rawAuth == "" || !strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
-				return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "missing bearer token", false, reqID)
-			}
-			token := strings.TrimSpace(rawAuth[len("bearer "):])
-			if deps.Verifier == nil {
-				return nil, NewConnectError(connect.CodeUnavailable, "dependency_unavailable", "jwt verifier unavailable", true, reqID)
-			}
-			claims, err := deps.Verifier.Verify(ctx, token)
-			if err != nil {
-				reason := "token_invalid"
-				switch {
-				case errors.Is(err, ErrTokenMissing):
-					reason = "token_missing"
-				case errors.Is(err, ErrTokenExpired):
-					reason = "token_expired"
-				case errors.Is(err, ErrTokenRevoked):
-					reason = "token_revoked"
-				}
-				return nil, NewConnectError(connect.CodeUnauthenticated, reason, reason, false, reqID)
-			}
-			ctx = WithClaims(ctx, claims)
-			return next(ctx, req)
-		}
-	})
-
-	rbacAndAudit := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			proc := req.Spec().Procedure
-			reqID := RequestIDFromContext(ctx)
-			if strings.HasPrefix(proc, "/echelon.public.") {
-				return next(ctx, req)
-			}
-			claims, ok := ClaimsFromContext(ctx)
-			if !ok {
-				return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, reqID)
-			}
-			if strings.HasPrefix(proc, "/echelon.admin.") {
-				if !claims.IsAdmin() {
-					return nil, NewConnectError(connect.CodePermissionDenied, "forbidden_role", "admin role required", false, reqID)
-				}
-			} else if strings.HasPrefix(proc, "/echelon.app.") {
-				if !claims.HasRole("user") && !claims.IsAdmin() {
-					return nil, NewConnectError(connect.CodePermissionDenied, "forbidden_role", "user or admin role required", false, reqID)
-				}
-			} else {
-				return nil, NewConnectError(connect.CodePermissionDenied, "forbidden_role", "unknown procedure namespace", false, reqID)
-			}
-
-			resp, err := next(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-
-			// Admin 写操作强落 AUDIT_LOG，失败则阻断返回避免静默漏审。
-			if strings.HasPrefix(proc, "/echelon.admin.") && isAdminWriteProcedure(proc) {
-				if deps.AuditSink == nil {
-					return nil, NewConnectError(connect.CodeUnavailable, "audit_unavailable", "audit sink not configured", true, reqID)
-				}
-				ev := AuditEvent{
-					EventID:   newRequestID(),
-					Procedure: proc,
-					ActorID:   claims.SubjectID,
-					Roles:     append([]string(nil), claims.Roles...),
-					RequestID: reqID,
-					Timestamp: time.Now().UTC().UnixMilli(),
-				}
-				if auditErr := deps.AuditSink.WriteAudit(ctx, ev); auditErr != nil {
-					logger.Error("admin audit write failed",
+					logger.Warn("stream rpc failed",
 						slog.String("request_id", reqID),
-						slog.String("procedure", proc),
-						slog.String("actor_id", claims.SubjectID),
-						slog.String("error", auditErr.Error()),
+						slog.String("procedure", conn.Spec().Procedure),
+						slog.String("code", connect.CodeOf(err).String()),
+						slog.Int64("duration_ms", durMs),
 					)
-					return nil, NewConnectError(connect.CodeUnavailable, "audit_write_failed", "failed to persist audit record", true, reqID)
+					return MapError(ctx, err)
 				}
+				logger.Info("stream rpc completed",
+					slog.String("request_id", reqID),
+					slog.String("procedure", conn.Spec().Procedure),
+					slog.Int64("duration_ms", durMs),
+				)
+				return nil
 			}
-			return resp, nil
-		}
-	})
+		},
+	}
 
-	validateInt := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if validator != nil {
-				if pm, ok := req.Any().(proto.Message); ok {
-					if err := validator.Validate(pm); err != nil {
-						return nil, NewConnectError(connect.CodeInvalidArgument, "validation_failed", err.Error(), false, RequestIDFromContext(ctx))
+	recoverInt := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (resp connect.AnyResponse, err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						if panicTotal != nil {
+							panicTotal.Inc()
+						}
+						logger.Error("rpc panic recovered",
+							slog.String("request_id", RequestIDFromContext(ctx)),
+							slog.String("procedure", req.Spec().Procedure),
+							slog.String("panic", fmt.Sprint(r)),
+							slog.String("stack", string(debug.Stack())),
+						)
+						err = NewConnectError(connect.CodeInternal, "internal_error", "internal server error", false, RequestIDFromContext(ctx))
+					}
+				}()
+				return next(ctx, req)
+			}
+		},
+		stream: func(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+			return func(ctx context.Context, conn connect.StreamingHandlerConn) (err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						if panicTotal != nil {
+							panicTotal.Inc()
+						}
+						logger.Error("stream rpc panic recovered",
+							slog.String("request_id", RequestIDFromContext(ctx)),
+							slog.String("procedure", conn.Spec().Procedure),
+							slog.String("panic", fmt.Sprint(r)),
+							slog.String("stack", string(debug.Stack())),
+						)
+						err = NewConnectError(connect.CodeInternal, "internal_error", "internal server error", false, RequestIDFromContext(ctx))
+					}
+				}()
+				return next(ctx, conn)
+			}
+		},
+	}
+
+	deadlineLimit := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, deadline)
+					defer cancel()
+				}
+				maxSize := defaultMaxBytes
+				if strings.HasPrefix(req.Spec().Procedure, "/echelon.admin.") {
+					maxSize = defaultAdminMaxBytes
+				}
+				if pm, ok := req.Any().(proto.Message); ok && proto.Size(pm) > maxSize {
+					return nil, NewConnectError(connect.CodeResourceExhausted, "payload_too_large", "request payload exceeds limit", false, RequestIDFromContext(ctx))
+				}
+				return next(ctx, req)
+			}
+		},
+	}
+
+	authInt := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				ctx, err := authenticateProcedure(ctx, req.Spec().Procedure, req.Header(), deps)
+				if err != nil {
+					return nil, err
+				}
+				return next(ctx, req)
+			}
+		},
+		stream: func(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+			return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+				ctx, err := authenticateProcedure(ctx, conn.Spec().Procedure, conn.RequestHeader(), deps)
+				if err != nil {
+					return err
+				}
+				return next(ctx, conn)
+			}
+		},
+	}
+
+	rbacAndAudit := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				proc := req.Spec().Procedure
+				reqID := RequestIDFromContext(ctx)
+				if err := checkRBAC(ctx, proc); err != nil {
+					return nil, err
+				}
+
+				resp, err := next(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+
+				// Admin 写操作强落 AUDIT_LOG，失败则阻断返回避免静默漏审。
+				if strings.HasPrefix(proc, "/echelon.admin.") && isAdminWriteProcedure(proc) {
+					claims, _ := ClaimsFromContext(ctx)
+					if deps.AuditSink == nil {
+						return nil, NewConnectError(connect.CodeUnavailable, "audit_unavailable", "audit sink not configured", true, reqID)
+					}
+					ev := AuditEvent{
+						EventID:   newRequestID(),
+						Procedure: proc,
+						ActorID:   claims.SubjectID,
+						Roles:     append([]string(nil), claims.Roles...),
+						RequestID: reqID,
+						Timestamp: time.Now().UTC().UnixMilli(),
+					}
+					if auditErr := deps.AuditSink.WriteAudit(ctx, ev); auditErr != nil {
+						logger.Error("admin audit write failed",
+							slog.String("request_id", reqID),
+							slog.String("procedure", proc),
+							slog.String("actor_id", claims.SubjectID),
+							slog.String("error", auditErr.Error()),
+						)
+						return nil, NewConnectError(connect.CodeUnavailable, "audit_write_failed", "failed to persist audit record", true, reqID)
 					}
 				}
+				return resp, nil
 			}
-			return next(ctx, req)
-		}
-	})
-
-	rateLimit := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if deps.RateLimiter == nil {
-				return next(ctx, req)
-			}
-			subject := req.Peer().Addr
-			if claims, ok := ClaimsFromContext(ctx); ok {
-				subject = "u:" + claims.SubjectID
-			}
-			bucket := "rl:" + sanitizeSubjectToken(req.Spec().Procedure) + ":" + subject
-			allowed, _, err := deps.RateLimiter.AllowRateLimit(ctx, bucket, rateMax, rateWin)
-			if err != nil {
-				logger.Warn("rate limiter error, failing open with alert",
-					slog.String("request_id", RequestIDFromContext(ctx)),
-					slog.String("error", err.Error()),
-				)
-				return next(ctx, req)
-			}
-			if !allowed {
-				return nil, NewConnectError(connect.CodeResourceExhausted, "rate_limited", "rate limit exceeded", true, RequestIDFromContext(ctx))
-			}
-			return next(ctx, req)
-		}
-	})
-
-	idemHint := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if getter, ok := req.Any().(interface{ GetIdempotencyKey() string }); ok {
-				key := strings.TrimSpace(getter.GetIdempotencyKey())
-				if key != "" {
-					ctx = context.WithValue(ctx, idempotencyContextKey{}, key)
+		},
+		stream: func(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+			return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+				if err := checkRBAC(ctx, conn.Spec().Procedure); err != nil {
+					return err
 				}
+				return next(ctx, conn)
 			}
-			return next(ctx, req)
-		}
-	})
+		},
+	}
+
+	validateInt := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				if validator != nil {
+					if pm, ok := req.Any().(proto.Message); ok {
+						if err := validator.Validate(pm); err != nil {
+							return nil, NewConnectError(connect.CodeInvalidArgument, "validation_failed", err.Error(), false, RequestIDFromContext(ctx))
+						}
+					}
+				}
+				return next(ctx, req)
+			}
+		},
+	}
+
+	rateLimit := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				if deps.RateLimiter == nil {
+					return next(ctx, req)
+				}
+				subject := req.Peer().Addr
+				if claims, ok := ClaimsFromContext(ctx); ok {
+					subject = "u:" + claims.SubjectID
+				}
+				bucket := "rl:" + sanitizeSubjectToken(req.Spec().Procedure) + ":" + subject
+				allowed, _, err := deps.RateLimiter.AllowRateLimit(ctx, bucket, rateMax, rateWin)
+				if err != nil {
+					logger.Warn("rate limiter error, failing open with alert",
+						slog.String("request_id", RequestIDFromContext(ctx)),
+						slog.String("error", err.Error()),
+					)
+					return next(ctx, req)
+				}
+				if !allowed {
+					return nil, NewConnectError(connect.CodeResourceExhausted, "rate_limited", "rate limit exceeded", true, RequestIDFromContext(ctx))
+				}
+				return next(ctx, req)
+			}
+		},
+		stream: func(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+			return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+				if deps.RateLimiter == nil {
+					return next(ctx, conn)
+				}
+				subject := conn.Peer().Addr
+				if claims, ok := ClaimsFromContext(ctx); ok {
+					subject = "u:" + claims.SubjectID
+				}
+				bucket := "rl:" + sanitizeSubjectToken(conn.Spec().Procedure) + ":" + subject
+				allowed, _, err := deps.RateLimiter.AllowRateLimit(ctx, bucket, rateMax, rateWin)
+				if err != nil {
+					logger.Warn("stream rate limiter error, failing open with alert",
+						slog.String("request_id", RequestIDFromContext(ctx)),
+						slog.String("error", err.Error()),
+					)
+					return next(ctx, conn)
+				}
+				if !allowed {
+					return NewConnectError(connect.CodeResourceExhausted, "rate_limited", "rate limit exceeded", true, RequestIDFromContext(ctx))
+				}
+				return next(ctx, conn)
+			}
+		},
+	}
+
+	idemHint := dualInterceptor{
+		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				if getter, ok := req.Any().(interface{ GetIdempotencyKey() string }); ok {
+					key := strings.TrimSpace(getter.GetIdempotencyKey())
+					if key != "" {
+						ctx = context.WithValue(ctx, idempotencyContextKey{}, key)
+					}
+				}
+				return next(ctx, req)
+			}
+		},
+	}
 
 	return []connect.Interceptor{
 		observability,

@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"echelonfi/internal/model/pg"
@@ -62,8 +65,10 @@ func main() {
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
 
+	ctrl := lifecycle.NewController(service)
 	mux := http.NewServeMux()
 	// /metrics 与 /livez /readyz /health 探针保留免 HMAC；仅 ConnectRPC 路由套用 HMAC 鉴权。
+	ctrl.RegisterProbes(mux)
 	mux.Handle("GET /metrics", reg.Handler())
 	rpcPath, err := vault.MountRoutes(mux, rt.Service, rt.HMACSecret(), time.Now)
 	if err != nil {
@@ -72,43 +77,82 @@ func main() {
 	}
 	logger.Info("mounted vault internal rpc handler", slog.String("path", rpcPath))
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.Addr)
+	if err != nil {
+		logger.Error("listen failed", slog.String("addr", cfg.Addr), slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if serveErr := srv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
+			errCh <- fmt.Errorf("main http serve: %w", serveErr)
+		}
+	}()
+
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
 	var wg sync.WaitGroup
-	runErr := lifecycle.Run(lifecycle.Options{
-		Service:      service,
-		Addr:         cfg.Addr,
-		DrainTimeout: cfg.DrainTimeout,
-		Logger:       logger,
-		Mux:          mux,
-		OnStart: func(ctx context.Context) error {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if sErr := rt.Renewer.Run(ctx); sErr != nil {
-					logger.Error("agent renewer stopped with error", slog.String("error", sErr.Error()))
-				}
-			}()
-			return nil
-		},
-		OnDrain: func(ctx context.Context) error {
-			done := make(chan struct{})
-			go func() {
-				wg.Wait()
-				close(done)
-			}()
-			select {
-			case <-done:
-				rt.Clear()
-				return nil
-			case <-ctx.Done():
-				rt.Clear()
-				return fmt.Errorf("wait service drain: %w", ctx.Err())
-			}
-		},
-	})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if sErr := rt.Renewer.Run(workCtx); sErr != nil {
+			logger.Error("agent renewer stopped with error", slog.String("error", sErr.Error()))
+		}
+	}()
+
+	// 缺少 PrivyBridge / ChainAgentReader 时保持 /livez=200、/readyz=503，拒绝假就绪。
+	if rt.Service.HasChainDependencies() {
+		if trErr := ctrl.Transition(lifecycle.StateReady); trErr == nil {
+			_ = ctrl.Transition(lifecycle.StateRunning) //nolint:errcheck // 正常启动态推进
+		}
+	} else {
+		logger.Warn("account-vault missing privy bridge or chain reader; holding /readyz=503 (/livez=200)")
+	}
+	logger.Info("service running", slog.String("addr", ln.Addr().String()), slog.String("state", ctrl.State().String()))
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+		logger.Info("shutdown signal received, entering draining")
+	case runErr = <-errCh:
+		logger.Error("http server exited unexpectedly", slog.String("error", runErr.Error()))
+	}
+
+	_ = ctrl.Transition(lifecycle.StateDraining) //nolint:errcheck // 进入排水态
+	cancelWork()
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.DrainTimeout)
+	defer cancelDrain()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-drainCtx.Done():
+		if runErr == nil {
+			runErr = fmt.Errorf("wait service drain: %w", drainCtx.Err())
+		}
+	}
+	rt.Clear()
+	if shutErr := srv.Shutdown(drainCtx); shutErr != nil && runErr == nil {
+		runErr = fmt.Errorf("shutdown main server: %w", shutErr)
+	}
+	_ = ctrl.Transition(lifecycle.StateExited) //nolint:errcheck // 收尾态
 	if runErr != nil {
 		logger.Error("service terminated with error", slog.String("error", runErr.Error()))
 		os.Exit(1)
 	}
+	logger.Info("service exited cleanly", slog.String("state", ctrl.State().String()))
 }
 
 func ensureDevSecretsIfMissing(logger *slog.Logger) error {

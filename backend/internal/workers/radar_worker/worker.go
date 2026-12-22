@@ -28,8 +28,9 @@ type Worker struct {
 
 	runtimeCfg atomic.Pointer[RuntimeConfig]
 
-	draining atomic.Bool
-	wg       sync.WaitGroup
+	draining  atomic.Bool
+	rescoreMu sync.Mutex
+	wg        sync.WaitGroup
 
 	mRuns        *metrics.Counter
 	mEvaluated   *metrics.Counter
@@ -155,8 +156,13 @@ func (w *Worker) ReloadConfig(ctx context.Context) (*RuntimeConfig, error) {
 
 // RescoreOnce 执行一轮锦鲤复算，持久化至 radar.{whales,trader_candidates,candidate_pool_daily_snapshots} 并发布 evt.radar.scored。
 func (w *Worker) RescoreOnce(ctx context.Context, cmd RescoreCommand) (RescoreReport, error) {
+	w.rescoreMu.Lock()
+	defer w.rescoreMu.Unlock()
 	if w.draining.Load() {
 		return RescoreReport{}, model.ErrDraining
+	}
+	if err := ctx.Err(); err != nil {
+		return RescoreReport{}, err
 	}
 	if w.mRuns != nil {
 		w.mRuns.Inc()

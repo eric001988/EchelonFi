@@ -323,6 +323,319 @@ func FormatAnonymousPrompt(f PITInput, enhanced bool) string {
 	return b.String()
 }
 
+// FormatAnonymousPromptWithSkills 在无 skillBlocks 时与 FormatAnonymousPrompt 字节级一致（保障 prompt_cache 共享）；
+// 有匹配 Skill 英文块时附加精简 Sx 区块供动态规则生效。
+func FormatAnonymousPromptWithSkills(f PITInput, enhanced bool, skillBlocks []string) string {
+	base := FormatAnonymousPrompt(f, enhanced)
+	var valid []string
+	for _, blk := range skillBlocks {
+		if trimmed := strings.TrimSpace(blk); trimmed != "" {
+			valid = append(valid, trimmed)
+		}
+	}
+	if len(valid) == 0 {
+		return base
+	}
+	var b strings.Builder
+	b.WriteString(base)
+	b.WriteString("SK:\n")
+	for _, blk := range valid {
+		b.WriteString("- ")
+		b.WriteString(blk)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// FillSnapshot 描述严格匿名化的单笔成交特征快照（供回测与实盘共享 PIT 画像计算）。
+type FillSnapshot struct {
+	TraderAddress string
+	Tid           uint64
+	Coin          string
+	Side          string // B/buy 或 A/sell
+	Dir           string
+	Px            float64
+	NotionalUSD   float64
+	StartPosition float64
+	ClosedPnl     float64
+	Crossed       bool
+	FillTimeMs    int64
+}
+
+// BuildPITInput 基于严格 <= cutoffMs 的同交易者历史成交与已去重 K 线构造确定性匿名 PITInput。
+// 内部强制双校验 fill_time_ms <= cutoffMs 且同毫秒 tid < signal.Tid，确保零未来泄漏且回测/实盘字节级一致。
+func BuildPITInput(
+	cutoffMs int64,
+	signal FillSnapshot,
+	priorFills []FillSnapshot,
+	candles1h, candles15m []Candle,
+) (PITInput, int) {
+	sigTrader := strings.ToLower(strings.TrimSpace(signal.TraderAddress))
+	isBuy := isBuySideSnap(signal.Side)
+	isAdd := (isBuy && signal.StartPosition > 0) || (!isBuy && signal.StartPosition < 0)
+	dirLower := strings.ToLower(strings.TrimSpace(signal.Dir))
+	isFlip := strings.Contains(dirLower, ">")
+	action := "open_long"
+	if !isBuy {
+		action = "open_short"
+	}
+	if isFlip {
+		if isBuy {
+			action = "flip_open_long"
+		} else {
+			action = "flip_open_short"
+		}
+	} else if isAdd {
+		if isBuy {
+			action = "add_long"
+		} else {
+			action = "add_short"
+		}
+	}
+	sideStr := "LONG"
+	if !isBuy {
+		sideStr = "SHORT"
+	}
+
+	sec := cutoffMs / 1000
+	if sec < 0 {
+		sec = 0
+	}
+	hod := int((sec % 86400) / 3600)
+
+	cut24h := cutoffMs - 24*3600*1000
+	cut7d := cutoffMs - 7*24*3600*1000
+	var (
+		histCount, fills24h, fills7d          int
+		closedTrades, wins, losses, takers    int
+		coinClosed, coinWins, adverseAddCount int
+		grossP, grossL, eq, peakEq, maxDDAbs  float64
+		coinPnlSum, winBpsSum, lossBpsSum     float64
+		lastSameCoinPx                        float64
+		lastSameCoinSide                      string
+		lastFillMs                            int64
+		sizes                                 []float64
+		recentClosed                          []bool
+		lastSameSidePx                        float64
+		hasLastSameSide                       bool
+	)
+	for _, f := range priorFills {
+		if strings.ToLower(strings.TrimSpace(f.TraderAddress)) != sigTrader {
+			continue
+		}
+		if f.FillTimeMs <= 0 || f.FillTimeMs > cutoffMs {
+			continue
+		}
+		if f.FillTimeMs == signal.FillTimeMs && signal.Tid > 0 && f.Tid >= signal.Tid {
+			continue
+		}
+		histCount++
+		if f.FillTimeMs >= cut24h {
+			fills24h++
+		}
+		if f.FillTimeMs >= cut7d {
+			fills7d++
+		}
+		if f.Crossed {
+			takers++
+		}
+		notionalF := math.Abs(f.NotionalUSD)
+		if notionalF > 0 {
+			sizes = append(sizes, notionalF)
+		}
+		if f.FillTimeMs > lastFillMs {
+			lastFillMs = f.FillTimeMs
+		}
+		fIsBuy := isBuySideSnap(f.Side)
+		if f.Coin == signal.Coin {
+			fDirLower := strings.ToLower(strings.TrimSpace(f.Dir))
+			fOpenOrAdd := !strings.Contains(fDirLower, "close") && fDirLower != "sell"
+			normSide := "A"
+			if fIsBuy {
+				normSide = "B"
+			}
+			if lastSameCoinSide == normSide && fOpenOrAdd && lastSameCoinPx > 0 && f.Px > 0 {
+				if (fIsBuy && f.Px < lastSameCoinPx*0.995) || (!fIsBuy && f.Px > lastSameCoinPx*1.005) {
+					adverseAddCount++
+				}
+			}
+			lastSameCoinPx = f.Px
+			lastSameCoinSide = normSide
+			if fIsBuy == isBuy && f.Px > 0 {
+				lastSameSidePx = f.Px
+				hasLastSameSide = true
+			}
+		}
+
+		if f.ClosedPnl != 0 {
+			closedTrades++
+			isWin := f.ClosedPnl > 0
+			recentClosed = append(recentClosed, isWin)
+			if isWin {
+				wins++
+				grossP += f.ClosedPnl
+				if notionalF > 0 {
+					winBpsSum += (f.ClosedPnl / notionalF) * 10000
+				}
+			} else {
+				losses++
+				grossL += math.Abs(f.ClosedPnl)
+				if notionalF > 0 {
+					lossBpsSum += (math.Abs(f.ClosedPnl) / notionalF) * 10000
+				}
+			}
+			eq += f.ClosedPnl
+			if eq > peakEq {
+				peakEq = eq
+			}
+			if dd := peakEq - eq; dd > maxDDAbs {
+				maxDDAbs = dd
+			}
+			if f.Coin == signal.Coin {
+				coinClosed++
+				coinPnlSum += f.ClosedPnl
+				if isWin {
+					coinWins++
+				}
+			}
+		}
+	}
+
+	isAdvAdd := false
+	if isAdd && hasLastSameSide && signal.Px > 0 {
+		if (isBuy && signal.Px < lastSameSidePx*0.995) || (!isBuy && signal.Px > lastSameSidePx*1.005) {
+			isAdvAdd = true
+		}
+	}
+
+	var takerRatio, tradesPerDay, sinceLastMin, winRate, avgWinBps, avgLossBps, pf, coinWR, coinPnlSig float64
+	pf = 1.0
+	if histCount > 0 {
+		takerRatio = float64(takers) / float64(histCount)
+		tradesPerDay = float64(fills7d) / 7.0
+		sinceLastMin = math.Max(0, float64(cutoffMs-lastFillMs)/60000.0)
+	}
+	if closedTrades > 0 {
+		winRate = float64(wins) / float64(closedTrades)
+	}
+	if wins > 0 {
+		avgWinBps = ClampFloat(winBpsSum/float64(wins), 0, 2000)
+	}
+	if losses > 0 {
+		avgLossBps = ClampFloat(lossBpsSum/float64(losses), 0, 2000)
+	}
+	if grossL > 0 {
+		pf = ClampFloat(grossP/grossL, 0, 10.0)
+	} else if wins > 0 {
+		pf = 10.0
+	}
+	if coinClosed > 0 {
+		coinWR = float64(coinWins) / float64(coinClosed)
+		if coinPnlSum > 0 {
+			coinPnlSig = 1
+		} else if coinPnlSum < 0 {
+			coinPnlSig = -1
+		}
+	}
+	ddDenom := max(peakEq, math.Abs(eq), 1.0)
+	ddPct := ClampFloat((maxDDAbs/ddDenom)*100.0, 0, 100)
+
+	var rec10WR, rec30WR float64
+	var consecWins, consecLosses int
+	if n := len(recentClosed); n > 0 {
+		w10, c10 := 0, min(10, n)
+		for i := n - c10; i < n; i++ {
+			if recentClosed[i] {
+				w10++
+			}
+		}
+		rec10WR = float64(w10) / float64(c10)
+		w30, c30 := 0, min(30, n)
+		for i := n - c30; i < n; i++ {
+			if recentClosed[i] {
+				w30++
+			}
+		}
+		rec30WR = float64(w30) / float64(c30)
+		for i := n - 1; i >= 0; i-- {
+			if !recentClosed[i] {
+				consecLosses++
+			} else {
+				break
+			}
+		}
+		for i := n - 1; i >= 0; i-- {
+			if recentClosed[i] {
+				consecWins++
+			} else {
+				break
+			}
+		}
+	}
+
+	relSize := 1.0
+	sigNotionalF := math.Abs(signal.NotionalUSD)
+	if len(sizes) > 0 && sigNotionalF > 0 {
+		tail := sizes
+		if len(tail) > 100 {
+			tail = tail[len(tail)-100:]
+		}
+		cp := make([]float64, len(tail))
+		copy(cp, tail)
+		sort.Float64s(cp)
+		if med := cp[len(cp)/2]; med > 0 {
+			relSize = ClampFloat(sigNotionalF/med, 0.01, 20.0)
+		}
+	}
+
+	ind := ComputeCandleIndicators(candles1h, candles15m)
+	return PITInput{
+		AssetClass:         ClassifyAssetClass(signal.Coin),
+		Action:             action,
+		Side:               sideStr,
+		IsAdd:              isAdd,
+		IsAdvAdd:           isAdvAdd,
+		IsTaker:            signal.Crossed,
+		TrRelSize:          relSize,
+		HourOfDayUTC:       hod,
+		TrFillsTotal:       histCount,
+		TrFills24h:         fills24h,
+		TrTradesPerDay:     tradesPerDay,
+		TrClosedCount:      closedTrades,
+		TrWinRate:          winRate,
+		TrProfitFactor:     pf,
+		TrAvgWinBps:        avgWinBps,
+		TrAvgLossBps:       avgLossBps,
+		TrTakerRatio:       takerRatio,
+		TrDrawdownPct:      ddPct,
+		TrRecent10WR:       rec10WR,
+		TrRecent30WR:       rec30WR,
+		TrConsecWins:       consecWins,
+		TrConsecLosses:     consecLosses,
+		TrCoinClosedCount:  coinClosed,
+		TrCoinWinRate:      coinWR,
+		TrCoinRecentPnLSig: coinPnlSig,
+		TrAdverseAddCount:  adverseAddCount,
+		TrSinceLastMin:     sinceLastMin,
+		ATR14_15mPct:       ind.ATR14_15mPct,
+		ATR14_1hPct:        ind.ATR14_1hPct,
+		Vol1hAnnPct:        ind.Vol1hAnnPct,
+		RSI14_1h:           ind.RSI14_1h,
+		ZScore20_1h:        ind.ZScore20_1h,
+		VolRatio1h:         ind.VolRatio1h,
+		Range24hPos:        ind.Range24hPos,
+		DDFrom24hHigh:      ind.DDFrom24hHigh,
+		RunFrom24hLow:      ind.RunFrom24hLow,
+		WickRatio15m:       ind.WickRatio15m,
+		FundingAligned:     "neutral",
+	}, histCount
+}
+
+func isBuySideSnap(side string) bool {
+	s := strings.ToUpper(strings.TrimSpace(side))
+	return s == "B" || s == "BUY" || s == "LONG"
+}
+
 // PolicyConfig 定义基于 tail_loss_risk 的协同风控与仓位缩放配置。
 type PolicyConfig struct {
 	MaxRiskConservative    float64

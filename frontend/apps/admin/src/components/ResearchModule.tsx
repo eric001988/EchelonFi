@@ -1,6 +1,6 @@
 import { Button, Card, StatusBadge } from "@echelonfi/ui";
 import { Check, FlaskConical, Plus, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   ConfirmDialogRequest,
   ExperimentRoundView,
@@ -35,6 +35,7 @@ const RELEASE_TARGET_SERVICES = [
 export interface ResearchModuleProps {
   readonly experiments: readonly ExperimentRoundView[];
   readonly proposals: readonly ProposalView[];
+  readonly canMutate?: boolean;
   readonly onRequestConfirm: (req: ConfirmDialogRequest) => void;
   readonly onSubmitReleaseProposal?: (params: ReleaseProposalInput) => Promise<void>;
   readonly onApproveProposal: (params: {
@@ -58,6 +59,7 @@ const PROPOSAL_FILTERS: readonly { readonly id: "all" | ProposalStatus; readonly
 export function ResearchModule({
   experiments,
   proposals,
+  canMutate = true,
   onRequestConfirm,
   onSubmitReleaseProposal,
   onApproveProposal,
@@ -76,10 +78,21 @@ export function ResearchModule({
   const [releaseTitle, setReleaseTitle] = useState<string>("");
   const [releaseSummary, setReleaseSummary] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!releaseOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setReleaseOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [releaseOpen]);
 
   const handleReleaseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSubmitReleaseProposal) return;
+    if (!canMutate || !onSubmitReleaseProposal) return;
+    setSubmitError(null);
     setSubmitting(true);
     try {
       await onSubmitReleaseProposal({
@@ -96,6 +109,8 @@ export function ResearchModule({
       setPrevCommitSha("");
       setReleaseTitle("");
       setReleaseSummary("");
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "提交版本迭代申请失败");
     } finally {
       setSubmitting(false);
     }
@@ -108,6 +123,7 @@ export function ResearchModule({
     filtered.find((p) => p.proposalId === selectedProposalId) ?? filtered[0] ?? null;
 
   const openApprove = (p: ProposalView) => {
+    if (!canMutate) return;
     onRequestConfirm({
       title: `审批发布提案：${p.proposalId}`,
       description:
@@ -135,6 +151,7 @@ export function ResearchModule({
   };
 
   const openReject = (p: ProposalView) => {
+    if (!canMutate) return;
     onRequestConfirm({
       title: `驳回提案：${p.proposalId}`,
       description: "驳回后该提案将终止发布路径，并永久保留审批备注与操作人审计记录。",
@@ -154,19 +171,19 @@ export function ResearchModule({
   };
 
   const openRollback = (p: ProposalView) => {
+    if (!canMutate) return;
     onRequestConfirm({
       title: `紧急回滚提案：${p.proposalId}`,
-      description: `将触发回滚任务，恢复 ${p.targetService} 至上一稳定提交 ${p.prevCommitSha}。`,
+      description: `将触发回滚任务，恢复 ${p.targetService} 至上一稳定提交 ${p.prevCommitSha || "—"}。注：后端 RollbackModel 接口暂不校验 expected_digest，确认前请人工核对基线提交。`,
       tone: "danger",
       confirmLabel: "确认执行回滚",
-      expectedDigest: p.baselineArtifactDigest,
-      digestLabel: "expected_digest（核验 baseline_artifact_digest）",
       requireReason: true,
       reasonLabel: "回滚审计备注（必填）",
       reasonPlaceholder: "说明线上异常现象、触发回滚指标与后续止损措施…",
       summaryLines: [
         { label: "目标服务", value: p.targetService },
-        { label: "回滚至 Commit", value: p.prevCommitSha },
+        { label: "回滚至 Commit", value: p.prevCommitSha || "—" },
+        { label: "基线摘要（参考）", value: shortenHash(p.baselineArtifactDigest, 12, 8) },
       ],
       onConfirm: async (reason) => {
         await onRollbackProposal({ proposalId: p.proposalId, reason });
@@ -193,6 +210,13 @@ export function ResearchModule({
               </tr>
             </thead>
             <tbody className="divide-y divide-ops-border/60">
+              {experiments.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-xs text-terminal-muted">
+                    暂无后端实验轮次记录。
+                  </td>
+                </tr>
+              )}
               {experiments.map((exp) => (
                 <tr key={exp.roundId} className="align-top hover:bg-ops-panel-alt/50">
                   <td className="py-3 pr-4 font-mono ops-tabular">
@@ -231,8 +255,12 @@ export function ResearchModule({
                     <div className="text-terminal-muted leading-relaxed">{exp.conclusion}</div>
                   </td>
                   <td className="py-3 max-w-xs space-y-1">
-                    <div className="text-terminal-text leading-relaxed">{exp.reviewerNote}</div>
-                    <div className="font-mono text-[10px] text-ops-teal">{exp.wikiPagePath}</div>
+                    <div className="text-terminal-text leading-relaxed">
+                      {exp.reviewerNote || "—"}
+                    </div>
+                    <div className="font-mono text-[10px] text-ops-teal">
+                      {exp.wikiPagePath || "—"}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -247,9 +275,16 @@ export function ResearchModule({
           action={
             <div className="flex flex-wrap items-center gap-1">
               {onSubmitReleaseProposal && (
-                <Button variant="primary" onClick={() => setReleaseOpen((v) => !v)}>
+                <Button
+                  variant="primary"
+                  disabled={!canMutate}
+                  onClick={() => {
+                    setSubmitError(null);
+                    setReleaseOpen((v) => !v);
+                  }}
+                >
                   <Plus className="h-3.5 w-3.5" />
-                  提交版本迭代申请
+                  {canMutate ? "提交版本迭代申请" : "登录后可提交申请"}
                 </Button>
               )}
               {PROPOSAL_FILTERS.map((f) => (
@@ -385,11 +420,19 @@ export function ResearchModule({
               <div className="flex flex-wrap items-center justify-end gap-2 border-t border-ops-border pt-3">
                 {activeProposal.status === "pending_review" && (
                   <>
-                    <Button variant="danger" onClick={() => openReject(activeProposal)}>
+                    <Button
+                      variant="danger"
+                      disabled={!canMutate}
+                      onClick={() => openReject(activeProposal)}
+                    >
                       <XCircle className="h-3.5 w-3.5" />
                       驳回提案
                     </Button>
-                    <Button variant="primary" onClick={() => openApprove(activeProposal)}>
+                    <Button
+                      variant="primary"
+                      disabled={!canMutate}
+                      onClick={() => openApprove(activeProposal)}
+                    >
                       <Check className="h-3.5 w-3.5" />
                       审批发布 (expected_digest)
                     </Button>
@@ -397,7 +440,11 @@ export function ResearchModule({
                 )}
                 {(activeProposal.status === "deployed" ||
                   activeProposal.status === "releasing") && (
-                  <Button variant="danger" onClick={() => openRollback(activeProposal)}>
+                  <Button
+                    variant="danger"
+                    disabled={!canMutate}
+                    onClick={() => openRollback(activeProposal)}
+                  >
                     <RotateCcw className="h-3.5 w-3.5" />
                     回滚至基线
                   </Button>
@@ -411,7 +458,12 @@ export function ResearchModule({
       </div>
 
       {releaseOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="提交微服务版本迭代申请"
+        >
           <form
             onSubmit={(e) => void handleReleaseSubmit(e)}
             className="w-full max-w-lg space-y-4 rounded-xl border border-ops-border-strong bg-ops-panel p-5 shadow-2xl"
@@ -492,6 +544,11 @@ export function ResearchModule({
                 className="w-full rounded border border-ops-border bg-ops-canvas px-2.5 py-2 text-terminal-text"
               />
             </label>
+            {submitError && (
+              <div className="rounded-md border border-ops-p0/40 bg-ops-p0/10 px-3 py-2 text-xs text-ops-p0">
+                {submitError}
+              </div>
+            )}
             <div className="flex justify-end gap-2 border-t border-ops-border pt-3">
               <Button variant="secondary" type="button" onClick={() => setReleaseOpen(false)}>
                 取消

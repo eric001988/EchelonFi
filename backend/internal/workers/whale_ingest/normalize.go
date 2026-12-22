@@ -180,23 +180,25 @@ func classifyNonFlipDir(dirLower string, startPos, sz decimal.Decimal) SignalKin
 
 // signalEventPayload 为写入 MessageEnvelope.Payload 的确定性 JSON 事件载荷。
 type signalEventPayload struct {
-	SignalNetwork string `json:"signal_network"`
-	WhaleAddress  string `json:"whale_address"`
-	Coin          string `json:"coin"`
-	SourceTID     int64  `json:"source_tid"`
-	LegSeq        int32  `json:"leg_seq"`
-	SignalKind    string `json:"signal_kind"`
-	Side          string `json:"side"`
-	WhalePx       string `json:"whale_px"`
-	WhaleSz       string `json:"whale_sz"`
-	ClosedPnlUSDC string `json:"closed_pnl_usdc"`
-	SignalTimeMs  int64  `json:"signal_time_ms"`
-	IngestedAtMs  int64  `json:"ingested_at_ms"`
-	IngestSource  string `json:"ingest_source"`
-	DispatchLane  string `json:"dispatch_lane"`
-	Crossed       bool   `json:"crossed"`
-	OID           int64  `json:"oid"`
-	Hash          string `json:"hash"`
+	SignalID       string `json:"signal_id"`
+	ContractDigest string `json:"contract_digest"`
+	SignalNetwork  string `json:"signal_network"`
+	WhaleAddress   string `json:"whale_address"`
+	Coin           string `json:"coin"`
+	SourceTID      int64  `json:"source_tid"`
+	LegSeq         int32  `json:"leg_seq"`
+	SignalKind     string `json:"signal_kind"`
+	Side           string `json:"side"`
+	WhalePx        string `json:"whale_px"`
+	WhaleSz        string `json:"whale_sz"`
+	ClosedPnlUSDC  string `json:"closed_pnl_usdc"`
+	SignalTimeMs   int64  `json:"signal_time_ms"`
+	IngestedAtMs   int64  `json:"ingested_at_ms"`
+	IngestSource   string `json:"ingest_source"`
+	DispatchLane   string `json:"dispatch_lane"`
+	Crossed        bool   `json:"crossed"`
+	OID            int64  `json:"oid"`
+	Hash           string `json:"hash"`
 }
 
 // BuildSignalOutboxBundle 生成单事务原子落库的 SignalPersistenceBundle：
@@ -223,23 +225,25 @@ func BuildSignalOutboxBundle(
 	fp := ensureDigest16(schemaFingerprint)
 
 	payloadStruct := signalEventPayload{
-		SignalNetwork: string(fill.SignalNetwork),
-		WhaleAddress:  fill.WhaleAddress,
-		Coin:          fill.Coin,
-		SourceTID:     fill.SourceTID,
-		LegSeq:        fill.LegSeq,
-		SignalKind:    string(fill.SignalKind),
-		Side:          fill.Side,
-		WhalePx:       fill.Px.String(),
-		WhaleSz:       fill.Sz.String(),
-		ClosedPnlUSDC: fill.ClosedPnl.String(),
-		SignalTimeMs:  fill.SignalTimeMs,
-		IngestedAtMs:  fill.IngestedAtMs,
-		IngestSource:  fill.IngestSource,
-		DispatchLane:  string(lane),
-		Crossed:       fill.Crossed,
-		OID:           fill.OID,
-		Hash:          fill.Hash,
+		SignalID:       DeterministicSignalID(fill),
+		ContractDigest: cd,
+		SignalNetwork:  string(fill.SignalNetwork),
+		WhaleAddress:   fill.WhaleAddress,
+		Coin:           fill.Coin,
+		SourceTID:      fill.SourceTID,
+		LegSeq:         fill.LegSeq,
+		SignalKind:     string(fill.SignalKind),
+		Side:           fill.Side,
+		WhalePx:        fill.Px.String(),
+		WhaleSz:        fill.Sz.String(),
+		ClosedPnlUSDC:  fill.ClosedPnl.String(),
+		SignalTimeMs:   fill.SignalTimeMs,
+		IngestedAtMs:   fill.IngestedAtMs,
+		IngestSource:   fill.IngestSource,
+		DispatchLane:   string(lane),
+		Crossed:        fill.Crossed,
+		OID:            fill.OID,
+		Hash:           fill.Hash,
 	}
 	payloadBytes, err := json.Marshal(payloadStruct)
 	if err != nil {
@@ -332,6 +336,18 @@ func buildEnvelopeOutboxRecord(
 		HeadersJSON:       headersBytes,
 		PayloadPB:         envBytes,
 	}, nil
+}
+
+// DeterministicSignalID 基于唯一业务键生成跨消息确定性 signal_id，供 EXEC_FAST 下游校验与幂等关联。
+func DeterministicSignalID(fill NormalizedWhaleFill) string {
+	key := fmt.Sprintf("signal|%s|%s|%s|%d|%d",
+		fill.SignalNetwork,
+		fill.WhaleAddress,
+		fill.Coin,
+		fill.SourceTID,
+		fill.LegSeq,
+	)
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String()
 }
 
 func deterministicEventID(fill NormalizedWhaleFill, subject string) string {

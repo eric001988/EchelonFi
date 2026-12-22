@@ -83,8 +83,13 @@ export function KlineChart({ candles, markers, height = 340 }: KlineChartProps) 
     if (!series) {
       return;
     }
-    const data = candles.map((c) => ({
-      time: c.time as Time,
+    const sorted = [...candles].sort((a, b) => a.time - b.time);
+    const deduped = new Map<number, (typeof sorted)[number]>();
+    for (const c of sorted) {
+      deduped.set(Math.floor(c.time), c);
+    }
+    const data = Array.from(deduped.values()).map((c) => ({
+      time: Math.floor(c.time) as Time,
       open: c.open,
       high: c.high,
       low: c.low,

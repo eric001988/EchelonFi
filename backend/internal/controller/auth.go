@@ -59,6 +59,67 @@ type TokenRevocationChecker interface {
 	IsTokenRevoked(ctx context.Context, jti string) (bool, error)
 }
 
+// TokenRevoker 写入待吊销的 jti 与过期时间。
+type TokenRevoker interface {
+	RevokeToken(ctx context.Context, jti string, expiresAt time.Time) error
+}
+
+// MemoryRevocationStore 提供进程内线程安全、自动过期清理的 jti 吊销表。
+type MemoryRevocationStore struct {
+	mu      sync.RWMutex
+	entries map[string]time.Time
+	now     func() time.Time
+}
+
+// NewMemoryRevocationStore 创建进程内 jti 吊销表。
+func NewMemoryRevocationStore(now func() time.Time) *MemoryRevocationStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &MemoryRevocationStore{
+		entries: make(map[string]time.Time),
+		now:     now,
+	}
+}
+
+// RevokeToken 记录已注销的 jti，直至其自然过期。
+func (m *MemoryRevocationStore) RevokeToken(_ context.Context, jti string, expiresAt time.Time) error {
+	trimmed := strings.TrimSpace(jti)
+	if trimmed == "" {
+		return nil
+	}
+	now := m.now().UTC()
+	exp := expiresAt.UTC()
+	if exp.IsZero() || !exp.After(now) {
+		exp = now.Add(15 * time.Minute)
+	}
+	m.mu.Lock()
+	for k, v := range m.entries {
+		if !v.After(now) {
+			delete(m.entries, k)
+		}
+	}
+	m.entries[trimmed] = exp
+	m.mu.Unlock()
+	return nil
+}
+
+// IsTokenRevoked 查询 jti 是否处于吊销期内。
+func (m *MemoryRevocationStore) IsTokenRevoked(_ context.Context, jti string) (bool, error) {
+	trimmed := strings.TrimSpace(jti)
+	if trimmed == "" {
+		return false, nil
+	}
+	now := m.now().UTC()
+	m.mu.RLock()
+	exp, ok := m.entries[trimmed]
+	m.mu.RUnlock()
+	if !ok {
+		return false, nil
+	}
+	return exp.After(now), nil
+}
+
 // JWKSDocument 表示标准 RS256 JWKS JSON 文档。
 type JWKSDocument struct {
 	Keys []JWKEntry `json:"keys"`
@@ -204,15 +265,16 @@ func (v *JWTVerifier) GetJWKSJSON(ctx context.Context) ([]byte, error) {
 type accessTokenClaims struct {
 	WalletAddress string   `json:"wallet_address,omitempty"`
 	Roles         []string `json:"roles,omitempty"`
-	SessionID     string   `json:"session_id,omitempty"`
+	SessionID     string   `json:"sid,omitempty"`
+	TokenType     string   `json:"token_type,omitempty"`
 	jwt.RegisteredClaims
 }
 
-// Verify 校验 RS256 Access JWT（签名、kid、iss、aud、exp、nbf 及吊销状态）。
-func (v *JWTVerifier) Verify(ctx context.Context, rawToken string) (streamcore.AuthClaims, error) {
+// VerifyWithType 校验 JWT 并返回解析后的令牌类型（若为 access_token 则可用于区分 refresh_token）。
+func (v *JWTVerifier) VerifyWithType(ctx context.Context, rawToken string) (streamcore.AuthClaims, string, error) {
 	tokenStr := strings.TrimSpace(rawToken)
 	if tokenStr == "" {
-		return streamcore.AuthClaims{}, ErrTokenMissing
+		return streamcore.AuthClaims{}, "", ErrTokenMissing
 	}
 
 	var parsedClaims accessTokenClaims
@@ -241,21 +303,21 @@ func (v *JWTVerifier) Verify(ctx context.Context, rawToken string) (streamcore.A
 	}, parserOpts...)
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) || errors.Is(err, jwt.ErrTokenNotValidYet) {
-			return streamcore.AuthClaims{}, ErrTokenExpired
+			return streamcore.AuthClaims{}, "", ErrTokenExpired
 		}
-		return streamcore.AuthClaims{}, fmt.Errorf("%w: %s", ErrTokenInvalid, err.Error())
+		return streamcore.AuthClaims{}, "", fmt.Errorf("%w: %s", ErrTokenInvalid, err.Error())
 	}
 	if !token.Valid || strings.TrimSpace(parsedClaims.Subject) == "" {
-		return streamcore.AuthClaims{}, ErrTokenInvalid
+		return streamcore.AuthClaims{}, "", ErrTokenInvalid
 	}
 
 	if v.cfg.Revocations != nil && parsedClaims.ID != "" {
 		revoked, revErr := v.cfg.Revocations.IsTokenRevoked(ctx, parsedClaims.ID)
 		if revErr != nil {
-			return streamcore.AuthClaims{}, fmt.Errorf("check token revocation: %w", revErr)
+			return streamcore.AuthClaims{}, "", fmt.Errorf("check token revocation: %w", revErr)
 		}
 		if revoked {
-			return streamcore.AuthClaims{}, ErrTokenRevoked
+			return streamcore.AuthClaims{}, "", ErrTokenRevoked
 		}
 	}
 
@@ -274,7 +336,13 @@ func (v *JWTVerifier) Verify(ctx context.Context, rawToken string) (streamcore.A
 		SessionID:     parsedClaims.SessionID,
 		JTI:           parsedClaims.ID,
 		ExpiresAt:     exp,
-	}, nil
+	}, strings.ToLower(strings.TrimSpace(parsedClaims.TokenType)), nil
+}
+
+// Verify 校验 RS256 Access JWT（签名、kid、iss、aud、exp、nbf 及吊销状态）。
+func (v *JWTVerifier) Verify(ctx context.Context, rawToken string) (streamcore.AuthClaims, error) {
+	claims, _, err := v.VerifyWithType(ctx, rawToken)
+	return claims, err
 }
 
 func (v *JWTVerifier) resolveKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {

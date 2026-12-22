@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,230 +89,48 @@ func BuildPITFeaturesMulti(
 	rulesetHash string,
 	skillDigests []string,
 ) PITFeatures {
-	sigTrader := strings.ToLower(strings.TrimSpace(signal.TraderAddress))
-	isBuy := isBuySide(signal.Side)
-	startPosF, _ := signal.StartPosition.Float64()
-	isAdd := (isBuy && startPosF > 0) || (!isBuy && startPosF < 0)
-	dirLower := strings.ToLower(strings.TrimSpace(signal.Dir))
-	isFlip := strings.Contains(dirLower, ">")
-	action := "open_long"
-	if !isBuy {
-		action = "open_short"
+	pxF, _ := signal.Px.Float64()
+	ntlF, _ := signal.NotionalUSD.Float64()
+	spF, _ := signal.StartPosition.Float64()
+	pnlF, _ := signal.ClosedPnl.Float64()
+	sigSnap := decisionproto.FillSnapshot{
+		TraderAddress: signal.TraderAddress,
+		Tid:           signal.Tid,
+		Coin:          signal.Coin,
+		Side:          signal.Side,
+		Dir:           signal.Dir,
+		Px:            pxF,
+		NotionalUSD:   ntlF,
+		StartPosition: spF,
+		ClosedPnl:     pnlF,
+		Crossed:       signal.Crossed == 1,
+		FillTimeMs:    signal.FillTimeMs,
 	}
-	if isFlip {
-		if isBuy {
-			action = "flip_open_long"
-		} else {
-			action = "flip_open_short"
-		}
-	} else if isAdd {
-		if isBuy {
-			action = "add_long"
-		} else {
-			action = "add_short"
-		}
-	}
-	sideStr := "LONG"
-	if !isBuy {
-		sideStr = "SHORT"
-	}
-
-	sec := cutoffMs / 1000
-	if sec < 0 {
-		sec = 0
-	}
-	hod := int((sec % 86400) / 3600)
-
-	// 1. 严格同交易者 PIT 画像（fill_time_ms < cutoffMs，或同毫秒 tid < signal.Tid）。
-	cut24h := cutoffMs - 24*3600*1000
-	cut7d := cutoffMs - 7*24*3600*1000
-	var (
-		histCount, fills24h, fills7d          int
-		closedTrades, wins, losses, takers    int
-		coinClosed, coinWins, adverseAddCount int
-		grossP, grossL, eq, peakEq, maxDDAbs  float64
-		coinPnlSum, winBpsSum, lossBpsSum     float64
-		lastSameCoinPx                        float64
-		lastSameCoinSide                      string
-		lastFillMs                            int64
-		sizes                                 []float64
-		recentClosed                          []bool
-		lastSameSidePx                        float64
-		hasLastSameSide                       bool
-	)
+	priorSnaps := make([]decisionproto.FillSnapshot, 0, len(priorFills))
 	for _, f := range priorFills {
-		if strings.ToLower(strings.TrimSpace(f.TraderAddress)) != sigTrader {
-			continue
-		}
-		if f.FillTimeMs > cutoffMs {
-			continue
-		}
-		if f.FillTimeMs == signal.FillTimeMs && f.Tid >= signal.Tid {
-			continue
-		}
-		histCount++
-		if f.FillTimeMs >= cut24h {
-			fills24h++
-		}
-		if f.FillTimeMs >= cut7d {
-			fills7d++
-		}
-		if f.Crossed == 1 {
-			takers++
-		}
-		notionalF, _ := f.NotionalUSD.Abs().Float64()
-		if notionalF > 0 {
-			sizes = append(sizes, notionalF)
-		}
-		if f.FillTimeMs > lastFillMs {
-			lastFillMs = f.FillTimeMs
-		}
-		pxF, _ := f.Px.Float64()
-		if f.Coin == signal.Coin {
-			fDirLower := strings.ToLower(strings.TrimSpace(f.Dir))
-			fOpenOrAdd := !strings.Contains(fDirLower, "close") && fDirLower != "sell"
-			if lastSameCoinSide == f.Side && fOpenOrAdd && lastSameCoinPx > 0 && pxF > 0 {
-				if (f.Side == "B" && pxF < lastSameCoinPx*0.995) || (f.Side == "A" && pxF > lastSameCoinPx*1.005) {
-					adverseAddCount++
-				}
-			}
-			lastSameCoinPx = pxF
-			lastSameCoinSide = f.Side
-			if f.Side == signal.Side && pxF > 0 {
-				lastSameSidePx = pxF
-				hasLastSameSide = true
-			}
-		}
-
-		pnlF, _ := f.ClosedPnl.Float64()
-		if pnlF != 0 {
-			closedTrades++
-			isWin := pnlF > 0
-			recentClosed = append(recentClosed, isWin)
-			if isWin {
-				wins++
-				grossP += pnlF
-				if notionalF > 0 {
-					winBpsSum += (pnlF / notionalF) * 10000
-				}
-			} else {
-				losses++
-				grossL += math.Abs(pnlF)
-				if notionalF > 0 {
-					lossBpsSum += (math.Abs(pnlF) / notionalF) * 10000
-				}
-			}
-			eq += pnlF
-			if eq > peakEq {
-				peakEq = eq
-			}
-			if dd := peakEq - eq; dd > maxDDAbs {
-				maxDDAbs = dd
-			}
-			if f.Coin == signal.Coin {
-				coinClosed++
-				coinPnlSum += pnlF
-				if isWin {
-					coinWins++
-				}
-			}
-		}
+		fpx, _ := f.Px.Float64()
+		fntl, _ := f.NotionalUSD.Float64()
+		fsp, _ := f.StartPosition.Float64()
+		fpnl, _ := f.ClosedPnl.Float64()
+		priorSnaps = append(priorSnaps, decisionproto.FillSnapshot{
+			TraderAddress: f.TraderAddress,
+			Tid:           f.Tid,
+			Coin:          f.Coin,
+			Side:          f.Side,
+			Dir:           f.Dir,
+			Px:            fpx,
+			NotionalUSD:   fntl,
+			StartPosition: fsp,
+			ClosedPnl:     fpnl,
+			Crossed:       f.Crossed == 1,
+			FillTimeMs:    f.FillTimeMs,
+		})
 	}
 
-	sigPxF, _ := signal.Px.Float64()
-	isAdvAdd := false
-	if isAdd && hasLastSameSide && sigPxF > 0 {
-		if (isBuy && sigPxF < lastSameSidePx*0.995) || (!isBuy && sigPxF > lastSameSidePx*1.005) {
-			isAdvAdd = true
-		}
-	}
-
-	var takerRatio, tradesPerDay, sinceLastMin, winRate, avgWinBps, avgLossBps, pf, coinWR, coinPnlSig float64
-	pf = 1.0
-	if histCount > 0 {
-		takerRatio = float64(takers) / float64(histCount)
-		tradesPerDay = float64(fills7d) / 7.0
-		sinceLastMin = math.Max(0, float64(cutoffMs-lastFillMs)/60000.0)
-	}
-	if closedTrades > 0 {
-		winRate = float64(wins) / float64(closedTrades)
-	}
-	if wins > 0 {
-		avgWinBps = decisionproto.ClampFloat(winBpsSum/float64(wins), 0, 2000)
-	}
-	if losses > 0 {
-		avgLossBps = decisionproto.ClampFloat(lossBpsSum/float64(losses), 0, 2000)
-	}
-	if grossL > 0 {
-		pf = decisionproto.ClampFloat(grossP/grossL, 0, 10.0)
-	} else if wins > 0 {
-		pf = 10.0
-	}
-	if coinClosed > 0 {
-		coinWR = float64(coinWins) / float64(coinClosed)
-		if coinPnlSum > 0 {
-			coinPnlSig = 1
-		} else if coinPnlSum < 0 {
-			coinPnlSig = -1
-		}
-	}
-	ddDenom := max(peakEq, math.Abs(eq), 1.0)
-	ddPct := decisionproto.ClampFloat((maxDDAbs/ddDenom)*100.0, 0, 100)
-
-	var rec10WR, rec30WR float64
-	var consecWins, consecLosses int
-	if n := len(recentClosed); n > 0 {
-		w10, c10 := 0, min(10, n)
-		for i := n - c10; i < n; i++ {
-			if recentClosed[i] {
-				w10++
-			}
-		}
-		rec10WR = float64(w10) / float64(c10)
-		w30, c30 := 0, min(30, n)
-		for i := n - c30; i < n; i++ {
-			if recentClosed[i] {
-				w30++
-			}
-		}
-		rec30WR = float64(w30) / float64(c30)
-		for i := n - 1; i >= 0; i-- {
-			if !recentClosed[i] {
-				consecLosses++
-			} else {
-				break
-			}
-		}
-		for i := n - 1; i >= 0; i-- {
-			if recentClosed[i] {
-				consecWins++
-			} else {
-				break
-			}
-		}
-	}
-
-	relSize := 1.0
-	sigNotionalF, _ := signal.NotionalUSD.Abs().Float64()
-	if len(sizes) > 0 && sigNotionalF > 0 {
-		tail := sizes
-		if len(tail) > 100 {
-			tail = tail[len(tail)-100:]
-		}
-		cp := make([]float64, len(tail))
-		copy(cp, tail)
-		sort.Float64s(cp)
-		if med := cp[len(cp)/2]; med > 0 {
-			relSize = decisionproto.ClampFloat(sigNotionalF/med, 0.01, 20.0)
-		}
-	}
-
-	// 2. K 线严格已收盘 <= cutoffMs 并按 CloseTimeMs 去重排序。
 	c1h := toProtoCandlesPIT(candles1h, signal.Coin, cutoffMs, 80)
 	c15m := toProtoCandlesPIT(candles15m, signal.Coin, cutoffMs, 32)
-	ind := decisionproto.ComputeCandleIndicators(c1h, c15m)
+	protoIn, histCount := decisionproto.BuildPITInput(cutoffMs, sigSnap, priorSnaps, c1h, c15m)
 
-	// 3. 情报严格双时间戳统计（不泄露明文）。
 	var intelCount int
 	var maxSeverity uint8
 	for _, item := range intel {
@@ -330,50 +147,11 @@ func BuildPITFeaturesMulti(
 	slices.Sort(digestsSorted)
 
 	return PITFeatures{
-		Proto: decisionproto.PITInput{
-			AssetClass:         decisionproto.ClassifyAssetClass(signal.Coin),
-			Action:             action,
-			Side:               sideStr,
-			IsAdd:              isAdd,
-			IsAdvAdd:           isAdvAdd,
-			IsTaker:            signal.Crossed == 1,
-			TrRelSize:          relSize,
-			HourOfDayUTC:       hod,
-			TrFillsTotal:       histCount,
-			TrFills24h:         fills24h,
-			TrTradesPerDay:     tradesPerDay,
-			TrClosedCount:      closedTrades,
-			TrWinRate:          winRate,
-			TrProfitFactor:     pf,
-			TrAvgWinBps:        avgWinBps,
-			TrAvgLossBps:       avgLossBps,
-			TrTakerRatio:       takerRatio,
-			TrDrawdownPct:      ddPct,
-			TrRecent10WR:       rec10WR,
-			TrRecent30WR:       rec30WR,
-			TrConsecWins:       consecWins,
-			TrConsecLosses:     consecLosses,
-			TrCoinClosedCount:  coinClosed,
-			TrCoinWinRate:      coinWR,
-			TrCoinRecentPnLSig: coinPnlSig,
-			TrAdverseAddCount:  adverseAddCount,
-			TrSinceLastMin:     sinceLastMin,
-			ATR14_15mPct:       ind.ATR14_15mPct,
-			ATR14_1hPct:        ind.ATR14_1hPct,
-			Vol1hAnnPct:        ind.Vol1hAnnPct,
-			RSI14_1h:           ind.RSI14_1h,
-			ZScore20_1h:        ind.ZScore20_1h,
-			VolRatio1h:         ind.VolRatio1h,
-			Range24hPos:        ind.Range24hPos,
-			DDFrom24hHigh:      ind.DDFrom24hHigh,
-			RunFrom24hLow:      ind.RunFrom24hLow,
-			WickRatio15m:       ind.WickRatio15m,
-			FundingAligned:     "neutral",
-		},
+		Proto:             protoIn,
 		AsOfMs:            cutoffMs,
 		Network:           network,
 		WhaleHistoryCount: histCount,
-		WhaleWinRate:      fmt.Sprintf("%.4f", winRate),
+		WhaleWinRate:      fmt.Sprintf("%.4f", protoIn.TrWinRate),
 		CandleCount:       len(c1h),
 		IntelCount:        intelCount,
 		IntelMaxSeverity:  maxSeverity,
@@ -651,7 +429,9 @@ func (e *CachedDecisionEvaluator) Evaluate(
 			return base, fmt.Errorf("consume gemini quota: %w", err)
 		}
 		if !qr.Allowed {
-			return base, fmt.Errorf("%w: used=%d limit=%d", ErrQuotaExceeded, qr.Used, qr.Limit)
+			base.Decision = ruleLayerFallback(defaultMaxSlippageBps, fmt.Sprintf("quota exceeded: used=%d limit=%d", qr.Used, qr.Limit))
+			base.RawResponse = fmt.Sprintf(`{"answers":{"slippage_band":"normal_100bps","size_multiplier":1,"risk_score_1_to_5":3,"reasoning":"degraded: quota exceeded (%d/%d)"}}`, qr.Used, qr.Limit)
+			return base, nil
 		}
 		quotaCharged = true
 	}
@@ -668,6 +448,19 @@ func (e *CachedDecisionEvaluator) Evaluate(
 			if _, refErr := e.quota.RefundQuota(context.WithoutCancel(ctx), userID, utcNow); refErr != nil {
 				return base, fmt.Errorf("model evaluate failed (%w) and refund quota failed: %w", err, refErr)
 			}
+		}
+		if ctx.Err() == nil && isDegradableModelError(err) {
+			base.Decision = ruleLayerFallback(defaultMaxSlippageBps, "model error degraded to rule layer: "+err.Error())
+			respBytes, _ := json.Marshal(map[string]any{
+				"answers": map[string]any{
+					"slippage_band":     slippageBandNormal100,
+					"size_multiplier":   1,
+					"risk_score_1_to_5": 3,
+					"reasoning":         base.Decision.Reasoning,
+				},
+			})
+			base.RawResponse = string(respBytes)
+			return base, nil
 		}
 		return base, fmt.Errorf("evaluate decision model: %w", err)
 	}
@@ -707,6 +500,17 @@ func (e *CachedDecisionEvaluator) Evaluate(
 	base.LatencyMs = resp.LatencyMs
 	base.Decision = parsed
 	return base, nil
+}
+
+func isDegradableModelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrRetryableGemini) || errors.Is(err, ErrQuotaExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "status=429") || strings.Contains(msg, "status=5")
 }
 
 func ruleLayerFallback(defaultMaxSlippageBps uint32, reason string) ParsedDecision {

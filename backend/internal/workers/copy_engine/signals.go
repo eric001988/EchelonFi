@@ -149,6 +149,7 @@ func (s OpenSignal) GetSignalTimeMs() int64    { return s.SignalTimeMs }
 func (s OpenSignal) GetContractDigest() string { return s.ContractDigest }
 
 // wireSignalPayload 是从 EXEC_FAST 消息体解析的外部传输结构（仅入口校验一次）。
+// 同时兼容 copy_engine 标准嵌套格式与 decision_worker 扁平格式（signal_action/final_action/...）。
 type wireSignalPayload struct {
 	SignalID       string               `json:"signal_id"`
 	SignalNetwork  string               `json:"signal_network"`
@@ -157,12 +158,70 @@ type wireSignalPayload struct {
 	SourceTID      int64                `json:"source_tid"`
 	LegSeq         uint32               `json:"leg_seq"`
 	Kind           string               `json:"signal_kind"`
+	SignalAction   string               `json:"signal_action,omitempty"`
 	Side           string               `json:"side"`
-	WhalePx        string               `json:"whale_px"`
-	WhaleSz        string               `json:"whale_sz"`
+	WhalePx        json.RawMessage      `json:"whale_px"`
+	WhaleSz        json.RawMessage      `json:"whale_sz"`
 	SignalTimeMs   int64                `json:"signal_time_ms"`
 	ContractDigest string               `json:"contract_digest"`
 	Decision       *wireDecisionPayload `json:"decision,omitempty"`
+
+	// 兼容 decision_worker OpenCopyOrderEvent 扁平字段。
+	DecisionID          string  `json:"decision_id,omitempty"`
+	FinalAction         string  `json:"final_action,omitempty"`
+	SlippageBand        string  `json:"slippage_band,omitempty"`
+	MaxOpenSlippageBps  uint32  `json:"max_open_slippage_bps,omitempty"`
+	SizeMultiplier      float64 `json:"size_multiplier,omitempty"`
+	DegradedToRuleLayer bool    `json:"degraded_to_rule_layer,omitempty"`
+}
+
+func (w wireSignalPayload) effectiveKind() string {
+	if k := strings.TrimSpace(w.Kind); k != "" {
+		return k
+	}
+	return strings.TrimSpace(w.SignalAction)
+}
+
+func (w wireSignalPayload) effectiveDecision() *wireDecisionPayload {
+	if w.Decision != nil {
+		return w.Decision
+	}
+	if strings.TrimSpace(w.DecisionID) == "" && strings.TrimSpace(w.FinalAction) == "" {
+		return nil
+	}
+	action := strings.ToLower(strings.TrimSpace(w.FinalAction))
+	if action == "" {
+		action = "follow"
+	} else if action == "follow_reduced" || action == "follow_normal" {
+		action = "follow"
+	}
+	var factor string
+	if w.SizeMultiplier > 0 {
+		factor = decimal.NewFromFloat(w.SizeMultiplier).String()
+	}
+	return &wireDecisionPayload{
+		DecisionID:          w.DecisionID,
+		Action:              action,
+		SlippageBand:        w.SlippageBand,
+		MaxOpenSlippageBps:  w.MaxOpenSlippageBps,
+		PositionSizeFactor:  factor,
+		DegradedToRuleLayer: w.DegradedToRuleLayer,
+	}
+}
+
+func parseFlexibleDecimal(raw json.RawMessage) (decimal.Decimal, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return decimal.Zero, errors.New("empty decimal")
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return decimal.Zero, err
+		}
+		return decimal.NewFromString(strings.TrimSpace(s))
+	}
+	return decimal.NewFromString(trimmed)
 }
 
 type wireDecisionPayload struct {
@@ -182,9 +241,10 @@ func DecodeUrgentSignal(raw []byte) (RiskReducingSignal, error) {
 	if err != nil {
 		return RiskReducingSignal{}, err
 	}
-	kind, ok := parseRiskReducingKind(wire.Kind)
+	kindRaw := wire.effectiveKind()
+	kind, ok := parseRiskReducingKind(kindRaw)
 	if !ok {
-		return RiskReducingSignal{}, fmt.Errorf("%w: lane=%s got kind=%q", ErrWrongSignalLane, LaneUrgent, wire.Kind)
+		return RiskReducingSignal{}, fmt.Errorf("%w: lane=%s got kind=%q", ErrWrongSignalLane, LaneUrgent, kindRaw)
 	}
 	px, sz, net, side, err := validateCommonWireFields(wire)
 	if err != nil {
@@ -213,9 +273,10 @@ func DecodeOpenSignal(raw []byte) (OpenSignal, error) {
 	if err != nil {
 		return OpenSignal{}, err
 	}
-	kind, ok := parseOpenKind(wire.Kind)
+	kindRaw := wire.effectiveKind()
+	kind, ok := parseOpenKind(kindRaw)
 	if !ok {
-		return OpenSignal{}, fmt.Errorf("%w: lane=%s got kind=%q", ErrWrongSignalLane, LaneOpen, wire.Kind)
+		return OpenSignal{}, fmt.Errorf("%w: lane=%s got kind=%q", ErrWrongSignalLane, LaneOpen, kindRaw)
 	}
 	px, sz, net, side, err := validateCommonWireFields(wire)
 	if err != nil {
@@ -235,8 +296,8 @@ func DecodeOpenSignal(raw []byte) (OpenSignal, error) {
 		SignalTimeMs:   wire.SignalTimeMs,
 		ContractDigest: strings.TrimSpace(wire.ContractDigest),
 	}
-	if wire.Decision != nil {
-		dec, decErr := parseWireDecision(wire.Decision)
+	if decWire := wire.effectiveDecision(); decWire != nil {
+		dec, decErr := parseWireDecision(decWire)
 		if decErr != nil {
 			return OpenSignal{}, decErr
 		}
@@ -283,13 +344,13 @@ func validateCommonWireFields(w wireSignalPayload) (decimal.Decimal, decimal.Dec
 	default:
 		return decimal.Zero, decimal.Zero, "", "", fmt.Errorf("%w: invalid side %q", ErrInvalidSignal, w.Side)
 	}
-	px, err := decimal.NewFromString(strings.TrimSpace(w.WhalePx))
+	px, err := parseFlexibleDecimal(w.WhalePx)
 	if err != nil || !px.GreaterThan(decimal.Zero) {
-		return decimal.Zero, decimal.Zero, "", "", fmt.Errorf("%w: invalid whale_px %q", ErrInvalidSignal, w.WhalePx)
+		return decimal.Zero, decimal.Zero, "", "", fmt.Errorf("%w: invalid whale_px %s", ErrInvalidSignal, string(w.WhalePx))
 	}
-	sz, err := decimal.NewFromString(strings.TrimSpace(w.WhaleSz))
+	sz, err := parseFlexibleDecimal(w.WhaleSz)
 	if err != nil || !sz.GreaterThan(decimal.Zero) {
-		return decimal.Zero, decimal.Zero, "", "", fmt.Errorf("%w: invalid whale_sz %q", ErrInvalidSignal, w.WhaleSz)
+		return decimal.Zero, decimal.Zero, "", "", fmt.Errorf("%w: invalid whale_sz %s", ErrInvalidSignal, string(w.WhaleSz))
 	}
 	return px, sz, net, side, nil
 }

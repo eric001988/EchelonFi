@@ -29,6 +29,7 @@ export interface OpsAlertsModuleProps {
   readonly deadLetters: readonly DeadLetterView[];
   readonly agents: readonly AgentHealthView[];
   readonly nowMs?: number;
+  readonly canMutate?: boolean;
   readonly onRequestConfirm: (req: ConfirmDialogRequest) => void;
   readonly onAckAlert: (params: { alertId: string; note: string }) => Promise<void>;
   readonly onReplayDeadLetter: (params: { deadLetterId: string; note: string }) => Promise<void>;
@@ -44,6 +45,7 @@ export function OpsAlertsModule({
   deadLetters,
   agents,
   nowMs = Date.now(),
+  canMutate = true,
   onRequestConfirm,
   onAckAlert,
   onReplayDeadLetter,
@@ -59,6 +61,7 @@ export function OpsAlertsModule({
   const selectedDlq = deadLetters.find((d) => d.id === selectedDlqId) ?? deadLetters[0] ?? null;
 
   const openAckAlert = (a: AlertEventView) => {
+    if (!canMutate) return;
     onRequestConfirm({
       title: `确认闭环告警：${a.alertId}`,
       description: `确认已知悉 [${a.severity}] ${a.title} 并跟进处置。`,
@@ -79,6 +82,7 @@ export function OpsAlertsModule({
   };
 
   const openReplayDlq = (d: DeadLetterView) => {
+    if (!canMutate) return;
     onRequestConfirm({
       title: `受控重放死信：${d.id}`,
       description: `将携带幂等键重投至原流 ${d.originalStream} / ${d.originalSubject}，请确认下游故障已恢复。`,
@@ -100,6 +104,7 @@ export function OpsAlertsModule({
   };
 
   const openForceRotate = (agent: AgentHealthView) => {
+    if (!canMutate) return;
     onRequestConfirm({
       title: `强制轮换 30d Agent：${agent.accountId}`,
       description:
@@ -153,6 +158,9 @@ export function OpsAlertsModule({
         className="border-ops-border bg-ops-panel"
       >
         <div className="space-y-2.5">
+          {filteredAlerts.length === 0 && (
+            <p className="py-6 text-center text-xs text-terminal-muted">暂无匹配级别的告警事件。</p>
+          )}
           {filteredAlerts.map((a) => (
             <div
               key={a.alertId}
@@ -182,9 +190,9 @@ export function OpsAlertsModule({
               </div>
               <div className="shrink-0">
                 {a.status === "open" ? (
-                  <Button variant="secondary" onClick={() => openAckAlert(a)}>
+                  <Button variant="secondary" disabled={!canMutate} onClick={() => openAckAlert(a)}>
                     <CheckCircle className="h-3.5 w-3.5 text-ops-ok" />
-                    确认闭环
+                    {canMutate ? "确认闭环" : "登录后可操作"}
                   </Button>
                 ) : (
                   <span className="inline-flex items-center gap-1 font-mono text-xs text-ops-ok">
@@ -216,8 +224,27 @@ export function OpsAlertsModule({
                 </tr>
               </thead>
               <tbody className="divide-y divide-ops-border/60">
+                {deadLetters.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-xs text-terminal-muted">
+                      暂无死信队列记录。
+                    </td>
+                  </tr>
+                )}
                 {deadLetters.map((d) => {
                   const isSelected = selectedDlq?.id === d.id;
+                  const statusTone =
+                    d.status === "replayed"
+                      ? "online"
+                      : d.status === "discarded"
+                        ? "offline"
+                        : "degraded";
+                  const statusLabel =
+                    d.status === "replayed"
+                      ? "已重放"
+                      : d.status === "discarded"
+                        ? "已丢弃"
+                        : "待处理";
                   return (
                     <tr
                       key={d.id}
@@ -238,23 +265,23 @@ export function OpsAlertsModule({
                         {d.deliverCount}
                       </td>
                       <td className="py-2.5 pr-3">
-                        <StatusBadge
-                          tone={d.status === "replayed" ? "online" : "degraded"}
-                          label={d.status === "replayed" ? "已重放" : "待处理"}
-                        />
+                        <StatusBadge tone={statusTone} label={statusLabel} />
                       </td>
                       <td className="py-2.5 text-right">
                         {d.status === "pending" ? (
                           <Button
                             variant="secondary"
                             className="px-2 py-1 text-xs"
+                            disabled={!canMutate}
                             onClick={() => openReplayDlq(d)}
                           >
                             <RotateCw className="h-3 w-3" />
                             重放
                           </Button>
                         ) : (
-                          <span className="text-[11px] text-terminal-muted">{d.replayedBy}</span>
+                          <span className="text-[11px] text-terminal-muted">
+                            {d.replayedBy || "—"}
+                          </span>
                         )}
                       </td>
                     </tr>
@@ -307,10 +334,11 @@ export function OpsAlertsModule({
                 <Button
                   variant="primary"
                   className="w-full"
+                  disabled={!canMutate}
                   onClick={() => openReplayDlq(selectedDlq)}
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  一键受控重放
+                  {canMutate ? "一键受控重放" : "登录后可重放"}
                 </Button>
               )}
             </div>
@@ -345,6 +373,13 @@ export function OpsAlertsModule({
               </tr>
             </thead>
             <tbody className="divide-y divide-ops-border/60">
+              {safeAgents.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-6 text-center text-xs text-terminal-muted">
+                    暂无后端数据 / 待接入 30d Agent 健康列表接口
+                  </td>
+                </tr>
+              )}
               {safeAgents.map((ag) => {
                 const cd = formatRemainingCountdown(ag.expiresAtMs, nowMs);
                 const cdColor =
@@ -391,6 +426,7 @@ export function OpsAlertsModule({
                       <Button
                         variant="danger"
                         className="px-2.5 py-1 text-xs"
+                        disabled={!canMutate}
                         onClick={() => openForceRotate(ag)}
                       >
                         <KeySquare className="h-3 w-3" />

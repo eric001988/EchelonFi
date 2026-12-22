@@ -300,9 +300,33 @@ func NewOrchestrator(oc OrchestratorConfig) *Orchestrator {
 	}
 }
 
+// BlindLock returns... 保持现有方法，并新增 RestoreWindows 用于启动回填历史窗口。
+// RestoreWindows 从持久化历史实验轮次批量恢复盲测锁窗口（忽略已存在的相同 holdout）。
+func (b *BlindLock) RestoreWindows(windows []pg.ExperimentRoundWindow) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, w := range windows {
+		tw := TimeWindow{
+			ExperimentType: w.ExperimentType,
+			DatasetSplit:   w.DatasetSplit,
+			StartMs:        w.WindowStartMs,
+			EndMs:          w.WindowEndMs,
+		}
+		if tw.DatasetSplit == "sealed_holdout" && w.HoldoutConsumed {
+			b.consumedHoldout[holdoutKey(tw.ExperimentType, tw.StartMs, tw.EndMs)] = true
+		}
+		b.registered = append(b.registered, tw)
+	}
+}
+
 // BlindLock 返回编排器持有的盲测锁实例（供 RPC 入队前做前置拦截）。
 func (o *Orchestrator) BlindLock() *BlindLock {
 	return o.blindLock
+}
+
+// AgentsConfigured 报告研究与评审 Agent 是否均已注入。
+func (o *Orchestrator) AgentsConfigured() bool {
+	return o != nil && o.researcher != nil && o.reviewer != nil
 }
 
 // RunOnce 执行一次批量认领与编排处理。
@@ -596,12 +620,16 @@ func (o *Orchestrator) createPendingProposal(
 	wikiPath string,
 ) (string, error) {
 	targetService := strings.TrimSpace(candidate.TargetService)
-	if targetService != "radar-worker" && targetService != "decision-worker" {
+	switch targetService {
+	case "audit-logger", "copy-engine", "decision-worker", "intel-scraper",
+		"outbox-relay", "radar-worker", "trade-collector", "whale-ingest",
+		"account-vault", "ai-research-service", "backtest-service", "gateway":
+	default:
 		return "", fmt.Errorf("invalid target_service %q", targetService)
 	}
 	proposalType := strings.TrimSpace(candidate.ProposalType)
 	switch proposalType {
-	case "koi_ruleset_change", "decision_skills_change", "copy_threshold_calibration":
+	case "koi_ruleset_change", "decision_skills_change", "copy_threshold_calibration", "service_release":
 	default:
 		return "", fmt.Errorf("invalid proposal_type %q", proposalType)
 	}

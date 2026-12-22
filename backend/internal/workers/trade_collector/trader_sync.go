@@ -183,11 +183,11 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 
 	count := min(cfg.TradersPerCycle, len(targets))
 	batchAddrs := make([]string, 0, count)
-	startIdx := w.traderCursor % len(targets)
+	startIdx := int(w.traderCursor.Load()) % len(targets)
 	for i := range count {
 		batchAddrs = append(batchAddrs, targets[(startIdx+i)%len(targets)])
 	}
-	w.traderCursor = (startIdx + count) % len(targets)
+	w.traderCursor.Store(int64((startIdx + count) % len(targets)))
 
 	type traderSyncStats struct {
 		fills     int
@@ -320,6 +320,7 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 		for s := 0; s < len(rows); s += batchSize {
 			e := min(s+batchSize, len(rows))
 			if wErr := w.extCH.WriteTraderFills(ctx, rows[s:e]); wErr != nil {
+				w.metrics.FlushErrors.Inc()
 				w.logger.Warn("write trader_fills chunk failed", slog.String("trader", trader), slog.String("error", wErr.Error()))
 				writeOK = false
 				break
@@ -379,6 +380,7 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 		for s := 0; s < len(rows); s += batchSize {
 			e := min(s+batchSize, len(rows))
 			if wErr := w.extCH.WriteTraderFundingPayments(ctx, rows[s:e]); wErr != nil {
+				w.metrics.FlushErrors.Inc()
 				w.logger.Warn("write trader_funding_payments chunk failed", slog.String("trader", trader), slog.String("error", wErr.Error()))
 				writeOK = false
 				break
@@ -435,6 +437,7 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 		for s := 0; s < len(rows); s += batchSize {
 			e := min(s+batchSize, len(rows))
 			if wErr := w.extCH.WriteTraderLedgerUpdates(ctx, rows[s:e]); wErr != nil {
+				w.metrics.FlushErrors.Inc()
 				w.logger.Warn("write trader_ledger_updates chunk failed", slog.String("trader", trader), slog.String("error", wErr.Error()))
 				writeOK = false
 				break
@@ -461,6 +464,7 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 		if sErr != nil {
 			_ = w.store.MarkSyncWatermarkFailed(ctx, TaskPositionSnapshots, w.cfg.Network, trader, sErr.Error())
 		} else if wErr := w.extCH.WriteTraderPositionSnapshots(ctx, []ch.TraderPositionSnapshotRow{snap}); wErr != nil {
+			w.metrics.FlushErrors.Inc()
 			w.logger.Warn("write trader_position_snapshots failed", slog.String("trader", trader), slog.String("error", wErr.Error()))
 		} else {
 			res.snapshots = 1

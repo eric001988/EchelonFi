@@ -17,6 +17,7 @@ import (
 
 	"echelonfi/internal/model"
 	"echelonfi/internal/model/envelope"
+	"echelonfi/internal/model/pg"
 	"echelonfi/internal/platform/metrics"
 	"echelonfi/pkg/netpool"
 	"github.com/google/uuid"
@@ -165,16 +166,22 @@ func (w *Worker) ReloadConfig(ctx context.Context) (*RuntimeConfig, error) {
 	}
 
 	next := CompileRuntimeConfig(w.cfg.Network, sources, categories, aliases, w.deps.Now())
-	w.SetRuntimeConfig(next)
+	cur := w.runtimeCfg.Load()
+	changed := cur == nil || cur.ConfigDigest != next.ConfigDigest
+	if changed {
+		w.SetRuntimeConfig(next)
+	}
 	w.reloadIntelRuntimeOverrides(ctx)
-	w.logger.Info("intel runtime config reloaded",
-		slog.String("config_digest", next.ConfigDigest),
-		slog.String("classifier_hash", next.ClassifierHash),
-		slog.Int("sources", len(next.Sources)),
-		slog.Int("categories", len(next.Categories)),
-		slog.Int("aliases", len(next.Aliases)),
-		slog.Int("concurrency", int(w.concurrency.Load())),
-	)
+	if changed {
+		w.logger.Info("intel runtime config reloaded",
+			slog.String("config_digest", next.ConfigDigest),
+			slog.String("classifier_hash", next.ClassifierHash),
+			slog.Int("sources", len(next.Sources)),
+			slog.Int("categories", len(next.Categories)),
+			slog.Int("aliases", len(next.Aliases)),
+			slog.Int("concurrency", int(w.concurrency.Load())),
+		)
+	}
 	return next, nil
 }
 
@@ -218,7 +225,9 @@ func (w *Worker) reloadIntelRuntimeOverrides(ctx context.Context) {
 	proxySummary := "unchanged"
 	if !w.customClient && ov.HTTPProxyPool != nil {
 		if len(ov.HTTPProxyPool) == 0 {
-			w.clientPtr.Store(newDirectSafeClient(w.cfg))
+			if old := w.clientPtr.Swap(newDirectSafeClient(w.cfg)); old != nil {
+				old.CloseIdleConnections()
+			}
 			proxySummary = "direct"
 		} else {
 			cd := netpool.DefaultCooldown
@@ -227,7 +236,9 @@ func (w *Worker) reloadIntelRuntimeOverrides(ctx context.Context) {
 			}
 			poolCfg := netpool.Config{Endpoints: ov.HTTPProxyPool, Cooldown: cd}
 			if pooled, cliErr := netpool.NewHTTPClient(w.cfg.HTTPTimeout, poolCfg); cliErr == nil {
-				w.clientPtr.Store(pooled)
+				if old := w.clientPtr.Swap(pooled); old != nil {
+					old.CloseIdleConnections()
+				}
 				proxySummary = poolCfg.Summary()
 			} else {
 				w.logger.Warn("hot reload intel proxy pool failed", slog.String("error", cliErr.Error()))
@@ -554,6 +565,13 @@ func (w *Worker) publishIngestedEvents(ctx context.Context, events []IntelIngest
 				err = w.deps.OutboxWriter.InsertOutboxEvent(ctx, rec)
 			}
 			if err != nil {
+				if pg.IsNotFound(err) {
+					// event_id 唯一键冲突视为幂等重复跳过，不计入错误。
+					if w.mDedup != nil {
+						w.mDedup.Inc()
+					}
+					continue
+				}
 				errs = append(errs, fmt.Errorf("insert outbox event %s: %w", eventID, err))
 				continue
 			}

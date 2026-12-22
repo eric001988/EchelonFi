@@ -173,6 +173,12 @@ func (w *Worker) RunWithDrain(fetchCtx, drainCtx context.Context) error {
 		default:
 			if err := w.fetchOnce(fetchCtx, drainCtx); err != nil && fetchCtx.Err() == nil {
 				w.logger.Error("audit_logger fetch failed", slog.String("error", err.Error()))
+				timer := time.NewTimer(250 * time.Millisecond)
+				select {
+				case <-fetchCtx.Done():
+					timer.Stop()
+				case <-timer.C:
+				}
 			}
 		}
 	}

@@ -10,6 +10,10 @@ RETURNING *;
 -- name: GetBacktestJob :one
 SELECT * FROM backtest.jobs WHERE id = $1;
 
+-- name: GetBacktestJobByUserAndIdempotencyKey :one
+SELECT * FROM backtest.jobs
+WHERE user_id = $1 AND idempotency_key = $2;
+
 -- name: ListBacktestJobsByUser :many
 SELECT * FROM backtest.jobs
 WHERE user_id = $1
@@ -55,7 +59,7 @@ SET progress_pct = $3,
     processed_events = $4,
     total_events_est = COALESCE(sqlc.narg('total_events_est'), total_events_est),
     updated_at = NOW()
-WHERE id = $1 AND state_epoch = $2
+WHERE id = $1 AND state_epoch = $2 AND status = 'running'
 RETURNING *;
 
 -- name: UpdateBacktestJobTerminal :one
@@ -101,3 +105,11 @@ SELECT * FROM backtest.job_events
 WHERE job_id = $1 AND seq > $2
 ORDER BY seq ASC
 LIMIT $3;
+
+-- name: GetBacktestTradeEventBySignalID :one
+SELECT * FROM backtest.job_events
+WHERE job_id = $1
+  AND event_type = 'trade_simulated'
+  AND payload_json->>'signal_id' = sqlc.arg('signal_id')::text
+ORDER BY seq DESC
+LIMIT 1;

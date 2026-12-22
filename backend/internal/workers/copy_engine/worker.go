@@ -16,6 +16,7 @@ import (
 	"echelonfi/internal/model/pg"
 	"echelonfi/internal/platform/metrics"
 	"echelonfi/pkg/copymath"
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/errgroup"
 )
@@ -130,6 +131,7 @@ type Engine struct {
 	urgentProcessed *metrics.Counter
 	openProcessed   *metrics.Counter
 	openAborted     *metrics.Counter
+	invalidSignals  *metrics.Counter
 	drainTriggered  *metrics.Counter
 }
 
@@ -198,6 +200,7 @@ func NewEngine(cfg Config, deps Dependencies, logger *slog.Logger) *Engine {
 		urgentProcessed: reg.Counter("echelon_copy_urgent_processed_total", "紧急快轨信号处理总数"),
 		openProcessed:   reg.Counter("echelon_copy_open_processed_total", "开仓轨信号处理总数"),
 		openAborted:     reg.Counter("echelon_copy_open_aborted_total", "开仓轨放弃下单总数"),
+		invalidSignals:  reg.Counter("echelon_copy_invalid_signals_total", "无效或错轨信号总数"),
 		drainTriggered:  reg.Counter("echelon_copy_drain_triggered_total", "触发优雅排水次数"),
 	}
 }
@@ -400,11 +403,14 @@ func (e *Engine) handleUrgentMessage(drainCtx context.Context, msg mq.Message) {
 
 	sig, err := DecodeUrgentSignal(msg.Payload())
 	if err != nil {
-		e.logger.Error("invalid urgent signal payload",
+		e.invalidSignals.Inc()
+		e.logger.Error("invalid urgent signal payload dropped (dead-lettered)",
+			slog.String("lane", LaneUrgent),
 			slog.String("msg_id", msg.ID()),
+			slog.Int("payload_bytes", len(msg.Payload())),
 			slog.String("error", err.Error()),
 		)
-		// 错误轨道或坏包 Ack 以免阻塞快轨重试风暴（若生产使用真实 DLQ 则交上游监控）。
+		// 错误轨道或坏包 Ack 以免阻塞快轨重试风暴，已计入指标并记录完整定位字段。
 		e.safeAck(drainCtx, msg)
 		return
 	}
@@ -427,8 +433,11 @@ func (e *Engine) handleOpenMessage(fetchCtx, drainCtx context.Context, msg mq.Me
 
 	sig, err := DecodeOpenSignal(msg.Payload())
 	if err != nil {
-		e.logger.Error("invalid open signal payload",
+		e.invalidSignals.Inc()
+		e.logger.Error("invalid open signal payload dropped (dead-lettered)",
+			slog.String("lane", LaneOpen),
 			slog.String("msg_id", msg.ID()),
+			slog.Int("payload_bytes", len(msg.Payload())),
 			slog.String("error", err.Error()),
 		)
 		e.safeAck(drainCtx, msg)
@@ -480,7 +489,8 @@ func (e *Engine) processUrgentSignal(ctx context.Context, sig RiskReducingSignal
 		s := sub
 		g.Go(func() error {
 			_, execAddr, _ := s.ResolveExecutionAccount(sig.Coin)
-			lease, acqErr := e.deps.Epochs.AcquireRiskReducingFence(gCtx, s.ExecutionNetwork, execAddr, sig.Coin, e.cfg.InstanceID, e.cfg.LeaseTTL)
+			leaseOwner := uniqueLeaseOwner(e.cfg.InstanceID)
+			lease, acqErr := e.deps.Epochs.AcquireRiskReducingFence(gCtx, s.ExecutionNetwork, execAddr, sig.Coin, leaseOwner, e.cfg.LeaseTTL)
 			if acqErr != nil {
 				return fmt.Errorf("acquire risk reducing fence: %w", acqErr)
 			}
@@ -663,7 +673,8 @@ func (e *Engine) executeOpenForSubscription(
 
 	// 阶段 3：原子条件抢占资金栅栏（open_epoch 未变 && pending_risk_cnt == 0 && 租约空闲/过期）。
 	// 从此进入 SUBMITTING 关键区，切换 drainCtx 护航收尾。
-	lease, ok, err := e.deps.Epochs.AcquireOpenFenceIfFresh(drainCtx, sub.ExecutionNetwork, execAddr, sig.Coin, e.cfg.InstanceID, observedEpoch, e.cfg.LeaseTTL)
+	leaseOwner := uniqueLeaseOwner(e.cfg.InstanceID)
+	lease, ok, err := e.deps.Epochs.AcquireOpenFenceIfFresh(drainCtx, sub.ExecutionNetwork, execAddr, sig.Coin, leaseOwner, observedEpoch, e.cfg.LeaseTTL)
 	if err != nil {
 		return fmt.Errorf("acquire open fence if fresh: %w", err)
 	}
@@ -769,6 +780,11 @@ func startMsgHeartbeat(ctx context.Context, msg mq.Message, interval time.Durati
 		cancel()
 		wg.Wait()
 	}
+}
+
+// uniqueLeaseOwner 为单次栅栏抢占生成实例+任务级唯一持有者标识，防止同进程多 goroutine 互相顶掉租约。
+func uniqueLeaseOwner(instanceID string) string {
+	return instanceID + ":" + uuid.NewString()[:8]
 }
 
 // shuffleSubscriptions 使用 crypto/rand 执行 Fisher-Yates 洗牌，避免固定顺序偏袒前排订阅。

@@ -164,7 +164,7 @@ func (s *Service) SubmitBacktestJobInternal(
 		if !isNotFound(err) {
 			return nil, rpcError(connect.CodeInternal, fmt.Errorf("insert backtest job: %w", err))
 		}
-		existing, findErr := s.findByIdempotencyKey(ctx, req.Msg.GetSubjectId(), req.Msg.GetIdempotencyKey())
+		existing, findErr := s.jobs.GetBacktestJobByUserAndIdempotencyKey(ctx, req.Msg.GetSubjectId(), req.Msg.GetIdempotencyKey())
 		if findErr != nil {
 			return nil, rpcError(connect.CodeAlreadyExists, fmt.Errorf("lookup existing backtest job: %w", findErr))
 		}
@@ -276,7 +276,10 @@ func (s *Service) ResumeBacktestJobInternal(
 		return nil, rpcError(connect.CodeFailedPrecondition, fmt.Errorf("%w: cannot resume from %s", ErrInvalidStateTransition, job.Status))
 	}
 
-	// UpdateBacktestJobTerminal 清空 owner_instance_id 与 lease_expires_at，使 ClaimBacktestJobs 立即重新接管续跑。
+	if s.runner != nil {
+		s.runner.CancelLocal(job.ID)
+	}
+	// UpdateBacktestJobTerminal 清空 owner_instance_id 与 lease_expires_at，使 ClaimBacktestJobs 立即递增 state_epoch 并重新接管续跑。
 	updated, err := s.jobs.UpdateBacktestJobTerminal(ctx, pg.UpdateBacktestJobTerminalParams{
 		ID:         job.ID,
 		StateEpoch: job.StateEpoch,
@@ -404,25 +407,6 @@ func (s *Service) GetBacktestCheckpoint(
 		ProcessedEvents:    uint64(max(cp.ProcessedEvents, 0)),
 		PortfolioStateJson: string(cp.PortfolioState),
 	}), nil
-}
-
-func (s *Service) findByIdempotencyKey(ctx context.Context, userID, key string) (pg.BacktestJob, error) {
-	const pageSize int32 = 100
-	for offset := int32(0); offset < 1000; offset += pageSize {
-		list, err := s.jobs.ListBacktestJobsByUser(ctx, userID, pageSize, offset)
-		if err != nil {
-			return pg.BacktestJob{}, fmt.Errorf("list backtest jobs for idempotency lookup: %w", err)
-		}
-		for i := range list {
-			if list[i].IdempotencyKey == key {
-				return list[i], nil
-			}
-		}
-		if len(list) < int(pageSize) {
-			break
-		}
-	}
-	return pg.BacktestJob{}, ErrJobNotFound
 }
 
 func (s *Service) recordStateChanged(ctx context.Context, jobID, from, to, reason string) {

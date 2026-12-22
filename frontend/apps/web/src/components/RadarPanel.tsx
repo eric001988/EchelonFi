@@ -1,20 +1,36 @@
 import { Button, Card } from "@echelonfi/ui";
-import { BarChart3, CheckSquare, Filter, Search, ShieldCheck, Square, Zap } from "lucide-react";
+import {
+  AlertCircle,
+  BarChart3,
+  CheckSquare,
+  Filter,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Square,
+  Zap,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   filterEligibleTraders,
+  formatDateTimeShort,
   formatPct,
   formatProfitFactor,
   formatSignedPct,
   shortenAddress,
   styleLabel,
 } from "../lib/format.js";
-import type { TraderStyle, WhaleCandidate } from "../types/terminal.js";
+import type { DataSourceMode, TraderStyle, WhaleCandidate } from "../types/terminal.js";
 
 export interface RadarPanelProps {
   readonly rawWhales: readonly WhaleCandidate[];
   readonly selectedAddresses: readonly string[];
   readonly maxSelection?: number;
+  readonly dataMode?: DataSourceMode;
+  readonly observedAtMs?: number;
+  readonly loading?: boolean;
+  readonly errorMessage?: string | null;
+  readonly onRefresh?: () => void;
   readonly onToggleSelect: (address: string) => void;
   readonly onClearSelection: () => void;
   readonly onSendToCopy: () => void;
@@ -33,6 +49,11 @@ export function RadarPanel({
   rawWhales,
   selectedAddresses,
   maxSelection = 8,
+  dataMode = "live",
+  observedAtMs = 0,
+  loading = false,
+  errorMessage = null,
+  onRefresh,
   onToggleSelect,
   onClearSelection,
   onSendToCopy,
@@ -66,15 +87,15 @@ export function RadarPanel({
     return [...filtered].sort((a, b) => {
       switch (sortKey) {
         case "return":
-          return b.returnRatio - a.returnRatio;
+          return (b.returnRatio ?? -Infinity) - (a.returnRatio ?? -Infinity);
         case "drawdown":
-          return a.maxDrawdownRatio - b.maxDrawdownRatio;
+          return (a.maxDrawdownRatio ?? Infinity) - (b.maxDrawdownRatio ?? Infinity);
         case "winRate":
-          return b.winRate - a.winRate;
+          return (b.winRate ?? -Infinity) - (a.winRate ?? -Infinity);
         case "trades7d":
-          return b.trades7d - a.trades7d;
+          return (b.trades7d ?? -Infinity) - (a.trades7d ?? -Infinity);
         default:
-          return b.copyabilityScore - a.copyabilityScore;
+          return (b.copyabilityScore ?? -Infinity) - (a.copyabilityScore ?? -Infinity);
       }
     });
   }, [eligibleTraders, searchText, styleFilter, sortKey]);
@@ -92,9 +113,34 @@ export function RadarPanel({
             已自动剔除反作弊淘汰异常账号
             {eliminatedCount > 0 ? `（隐藏 ${eliminatedCount} 个异常样本，零展示淘汰账户）` : ""}
           </span>
+          {dataMode === "demo" ? (
+            <span className="rounded border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2 py-0.5 text-[11px] text-[#38bdf8]">
+              演示数据
+            </span>
+          ) : null}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          {observedAtMs > 0 ? (
+            <span className="font-mono text-[11px] tabular-nums text-[#8b98a8]">
+              更新于 {formatDateTimeShort(observedAtMs)}
+            </span>
+          ) : null}
+          {onRefresh ? (
+            <Button
+              variant="secondary"
+              className="px-2.5 py-1 text-[11px]"
+              disabled={loading}
+              onClick={onRefresh}
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              {loading ? "刷新中..." : "刷新榜单"}
+            </Button>
+          ) : null}
+          <span className="h-3.5 w-px bg-[#1f2937]" aria-hidden="true" />
           <span className="font-mono tabular-nums text-[#8b98a8]">
             合格锦鲤 <strong className="text-[#e6edf3]">{eligibleTraders.length}</strong> 位
           </span>
@@ -107,6 +153,16 @@ export function RadarPanel({
           </span>
         </div>
       </div>
+
+      {errorMessage ? (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-md border border-[#f43f5e]/40 bg-[#f43f5e]/10 px-3.5 py-2 text-xs text-[#f43f5e]"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>榜单加载失败：{errorMessage}</span>
+        </div>
+      ) : null}
 
       <Card
         title="锦鲤池雷达"
@@ -187,10 +243,18 @@ export function RadarPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1f2937]/70">
-              {visibleTraders.length === 0 ? (
+              {loading && visibleTraders.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="py-10 text-center text-[#8b98a8]">
-                    当前筛选条件下暂无活跃合格锦鲤
+                    正在从后端网关拉取最新锦鲤榜单...
+                  </td>
+                </tr>
+              ) : visibleTraders.length === 0 ? (
+                <tr>
+                  <td colSpan={11} className="py-10 text-center text-[#8b98a8]">
+                    {errorMessage
+                      ? "榜单接口异常，暂无法展示数据，请点击右上角「刷新榜单」重试。"
+                      : "当前后端暂未返回活跃合格锦鲤数据。"}
                   </td>
                 </tr>
               ) : (
@@ -224,7 +288,17 @@ export function RadarPanel({
                         </button>
                       </td>
                       <td className="py-2.5 px-2 font-mono text-[#e6edf3]">
-                        {shortenAddress(trader.address)}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{shortenAddress(trader.address)}</span>
+                          {trader.isMaskedAddress ? (
+                            <span
+                              title="未登录公开视图仅返回脱敏地址，登录钱包后可解锁完整地址与实盘跟单"
+                              className="rounded border border-[#2f3d52] bg-[#0b0e14] px-1 py-0 text-[10px] text-[#8b98a8]"
+                            >
+                              脱敏
+                            </span>
+                          ) : null}
+                        </span>
                       </td>
                       <td className="py-2.5 px-2">
                         <span className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#2f3d52] bg-[#0b0e14] font-mono text-[11px] font-semibold text-[#e6edf3]">
@@ -239,16 +313,34 @@ export function RadarPanel({
                         </span>
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono tabular-nums text-[#e6edf3]">
-                        {trader.trades7d} 笔
-                        <span className="ml-1 text-[10px] text-[#8b98a8]">
-                          ({trader.tradesPerDay}/天)
-                        </span>
+                        {trader.trades7d !== null ? (
+                          <>
+                            {trader.trades7d} 笔
+                            {trader.tradesPerDay !== null ? (
+                              <span className="ml-1 text-[10px] text-[#8b98a8]">
+                                ({trader.tradesPerDay}/天)
+                              </span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="text-[#8b98a8]">--</span>
+                        )}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono tabular-nums text-[#e6edf3]">
-                        {formatPct(trader.winRate, true, 1)}
-                        <span className="ml-1 text-[10px] text-[#8b98a8]">
-                          ({trader.sampleTrades})
-                        </span>
+                        {trader.winRate !== null ? (
+                          <>
+                            {formatPct(trader.winRate, true, 1)}
+                            {trader.sampleTrades !== null ? (
+                              <span className="ml-1 text-[10px] text-[#8b98a8]">
+                                ({trader.sampleTrades})
+                              </span>
+                            ) : null}
+                          </>
+                        ) : trader.sampleTrades !== null ? (
+                          <span className="text-[#8b98a8]">-- ({trader.sampleTrades})</span>
+                        ) : (
+                          <span className="text-[#8b98a8]">--</span>
+                        )}
                       </td>
                       <td
                         className="py-2.5 px-2 text-right font-mono tabular-nums text-[#e6edf3]"
@@ -259,28 +351,40 @@ export function RadarPanel({
                       <td
                         className={[
                           "py-2.5 px-2 text-right font-mono tabular-nums font-medium",
-                          trader.returnRatio >= 0 ? "text-[#10b981]" : "text-[#f43f5e]",
+                          trader.returnRatio === null
+                            ? "text-[#8b98a8]"
+                            : trader.returnRatio >= 0
+                              ? "text-[#10b981]"
+                              : "text-[#f43f5e]",
                         ].join(" ")}
                       >
                         {formatSignedPct(trader.returnRatio, true, 1)}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono tabular-nums text-[#f59e0b]">
-                        -{formatPct(trader.maxDrawdownRatio, true, 1)}
+                        {trader.maxDrawdownRatio === null
+                          ? "--"
+                          : `-${formatPct(trader.maxDrawdownRatio, true, 1)}`}
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-[#2dd4bf]">
-                        {trader.copyabilityScore.toFixed(1)}
+                        {trader.copyabilityScore === null
+                          ? "--"
+                          : trader.copyabilityScore.toFixed(1)}
                       </td>
                       <td className="py-2.5 pl-2 pr-2">
-                        <div className="flex flex-wrap gap-1">
-                          {trader.activeCoins.map((coin) => (
-                            <span
-                              key={coin}
-                              className="rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[10px] text-[#8b98a8]"
-                            >
-                              {coin}
-                            </span>
-                          ))}
-                        </div>
+                        {trader.activeCoins.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {trader.activeCoins.map((coin) => (
+                              <span
+                                key={coin}
+                                className="rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[10px] text-[#8b98a8]"
+                              >
+                                {coin}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-[#8b98a8]">--</span>
+                        )}
                       </td>
                     </tr>
                   );

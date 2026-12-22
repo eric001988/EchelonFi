@@ -93,23 +93,35 @@ func main() {
 		Durable:       config.String("DECISION_CMD_DURABLE", decision_worker.DurableDecisionConsumer),
 		FilterSubject: decision_worker.SubjectDecisionEvaluate,
 	})
-	cancelInit()
 	if err != nil {
+		cancelInit()
 		logger.Error("create decision cmd consumer failed", slog.String("error", err.Error()))
 		os.Exit(1)
+	}
+	cfgConsumer, cfgConsErr := mqClient.NewPullConsumer(initCtx, mq.ConsumerConfig{
+		Stream:        decision_worker.StreamEvtDomain,
+		Durable:       config.String("DECISION_CONFIG_DURABLE", decision_worker.DurableConfigConsumer),
+		FilterSubject: decision_worker.SubjectConfigUpdated,
+		BatchSize:     4,
+		FetchTimeout:  500 * time.Millisecond,
+	})
+	cancelInit()
+	if cfgConsErr != nil {
+		logger.Warn("create decision config consumer failed, skill hot reload disabled", slog.String("error", cfgConsErr.Error()))
 	}
 
 	decPG := &adapters.DecisionPGAdapter{Store: pgStore}
 	deps := decision_worker.Deps{
-		Consumer:     cmdConsumer,
-		Skills:       decPG,
-		Cache:        decPG,
-		Quota:        vkClient,
-		Features:     decision_worker.NewCHFeatureReader(chClient),
-		DecisionLogs: decision_worker.NewCHDecisionLogWriter(chClient),
-		Outbox:       decPG,
-		UoW:          pgStore,
-		Metrics:      workerMetrics,
+		Consumer:       cmdConsumer,
+		ConfigConsumer: cfgConsumer,
+		Skills:         decPG,
+		Cache:          decPG,
+		Quota:          vkClient,
+		Features:       decision_worker.NewCHFeatureReader(chClient),
+		DecisionLogs:   decision_worker.NewCHDecisionLogWriter(chClient),
+		Outbox:         decPG,
+		UoW:            pgStore,
+		Metrics:        workerMetrics,
 	}
 
 	mux := http.NewServeMux()

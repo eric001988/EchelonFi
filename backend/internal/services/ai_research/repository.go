@@ -22,6 +22,7 @@ type Repository interface {
 	RunInTx(ctx context.Context, fn func(txCtx context.Context) error) error
 	InsertExperimentRound(ctx context.Context, arg pg.InsertExperimentRoundParams) (pg.ResearchExperimentRound, error)
 	GetExperimentRound(ctx context.Context, id string) (pg.ResearchExperimentRound, error)
+	ListExperimentRoundWindows(ctx context.Context) ([]pg.ExperimentRoundWindow, error)
 	ClaimExperimentRounds(ctx context.Context, ownerInstanceID string, leaseSecs, limit int32) ([]pg.ResearchExperimentRound, error)
 	UpdateExperimentRoundResult(ctx context.Context, arg pg.UpdateExperimentRoundResultParams) (pg.ResearchExperimentRound, error)
 	InsertAgentRun(ctx context.Context, arg pg.InsertAgentRunParams) (pg.ResearchAgentRun, error)
@@ -77,6 +78,14 @@ func (a *PGStoreAdapter) GetExperimentRound(ctx context.Context, id string) (pg.
 		return pg.ResearchExperimentRound{}, mapPGError("research get experiment round", err)
 	}
 	return row, nil
+}
+
+func (a *PGStoreAdapter) ListExperimentRoundWindows(ctx context.Context) ([]pg.ExperimentRoundWindow, error) {
+	rows, err := a.store.ListExperimentRoundWindows(ctx)
+	if err != nil {
+		return nil, mapPGError("research list experiment round windows", err)
+	}
+	return rows, nil
 }
 
 func (a *PGStoreAdapter) ClaimExperimentRounds(ctx context.Context, ownerInstanceID string, leaseSecs, limit int32) ([]pg.ResearchExperimentRound, error) {

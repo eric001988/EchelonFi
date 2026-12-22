@@ -67,6 +67,19 @@ WHERE ($1::text = '' OR status = $1)
 ORDER BY copyability_score DESC NULLS LAST, score DESC NULLS LAST
 LIMIT $3 OFFSET $4;
 
+-- name: ListWhalesByStatusesTier :many
+SELECT * FROM radar.whales
+WHERE (cardinality($1::text[]) = 0 OR status = ANY($1::text[]))
+  AND ($2::text = '' OR tier = $2)
+ORDER BY copyability_score DESC NULLS LAST, score DESC NULLS LAST
+LIMIT $3 OFFSET $4;
+
+-- name: ListFilterRulesets :many
+SELECT * FROM radar.filter_rulesets
+WHERE ($1::text = '' OR status = $1)
+ORDER BY created_at DESC
+LIMIT $2 OFFSET $3;
+
 -- name: UpsertTraderCandidate :one
 INSERT INTO radar.trader_candidates (
     network, address, discovery_source, first_seen_ms, last_seen_ms,
@@ -97,6 +110,78 @@ SELECT * FROM radar.trader_candidates
 WHERE network = $1 AND backfill_status = $2
 ORDER BY priority_score DESC
 LIMIT $3;
+
+-- name: UpdateTraderCandidateEvaluation :one
+UPDATE radar.trader_candidates
+SET backfill_status = CASE WHEN $3::text <> '' THEN $3::text ELSE backfill_status END,
+    fills_earliest_ms = COALESCE(sqlc.narg('fills_earliest_ms'), fills_earliest_ms),
+    fills_latest_ms = COALESCE(sqlc.narg('fills_latest_ms'), fills_latest_ms),
+    fills_count_90d = GREATEST(fills_count_90d, $4::integer),
+    anti_cheat_status = $5,
+    anti_cheat_reasons = $6,
+    copyability_score = sqlc.narg('copyability_score'),
+    net_copy_expectancy_15s_raw_bps = sqlc.narg('net_copy_expectancy_15s_raw_bps'),
+    net_copy_expectancy_15s_all_in_bps = sqlc.narg('net_copy_expectancy_15s_all_in_bps'),
+    net_copy_expectancy_30s_raw_bps = sqlc.narg('net_copy_expectancy_30s_raw_bps'),
+    net_copy_expectancy_30s_all_in_bps = sqlc.narg('net_copy_expectancy_30s_all_in_bps'),
+    style_tag = sqlc.narg('style_tag'),
+    ruleset_hash = sqlc.narg('ruleset_hash'),
+    metrics_snapshot = $7,
+    last_evaluated_at = NOW(),
+    updated_at = NOW()
+WHERE network = $1 AND address = LOWER($2)
+RETURNING *;
+
+-- name: MarkTraderCandidateBackfilled :exec
+INSERT INTO radar.trader_candidates (
+    network, address, discovery_source, first_seen_ms, last_seen_ms,
+    backfill_status, fills_earliest_ms, fills_latest_ms, fills_count_90d, fills_truncated, updated_at
+)
+VALUES (
+    $1, LOWER($2), 'manual',
+    CASE WHEN $3::bigint > 0 THEN $3::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
+    CASE WHEN $4::bigint > 0 THEN $4::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
+    'backfilled',
+    NULLIF($3::bigint, 0),
+    NULLIF($4::bigint, 0),
+    GREATEST($5::integer, 0),
+    $6::boolean,
+    NOW()
+)
+ON CONFLICT (network, address) DO UPDATE
+SET backfill_status = CASE
+        WHEN radar.trader_candidates.backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 'backfilled'
+        ELSE radar.trader_candidates.backfill_status
+    END,
+    fills_earliest_ms = CASE
+        WHEN $3::bigint <= 0 THEN radar.trader_candidates.fills_earliest_ms
+        WHEN radar.trader_candidates.fills_earliest_ms IS NULL THEN $3::bigint
+        ELSE LEAST(radar.trader_candidates.fills_earliest_ms, $3::bigint)
+    END,
+    fills_latest_ms = CASE
+        WHEN $4::bigint <= 0 THEN radar.trader_candidates.fills_latest_ms
+        WHEN radar.trader_candidates.fills_latest_ms IS NULL THEN $4::bigint
+        ELSE GREATEST(radar.trader_candidates.fills_latest_ms, $4::bigint)
+    END,
+    fills_count_90d = GREATEST(radar.trader_candidates.fills_count_90d, $5::integer),
+    fills_truncated = radar.trader_candidates.fills_truncated OR $6::boolean,
+    updated_at = NOW();
+
+-- name: ListAllSyncTargetTraders :many
+SELECT addr::text AS address FROM (
+    SELECT address AS addr,
+           CASE WHEN backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 0 ELSE 2 END AS prio,
+           priority_score AS weight
+    FROM radar.trader_candidates
+    WHERE network = $1 AND backfill_status <> 'excluded_pre_filter'
+    UNION ALL
+    SELECT address AS addr, 1 AS prio, COALESCE(score, 0) AS weight
+    FROM radar.whales
+    WHERE status <> 'eliminated'
+) t
+GROUP BY addr
+ORDER BY min(prio) ASC, max(weight) DESC, addr ASC
+LIMIT $2;
 
 -- name: InsertCandidatePoolDailySnapshot :exec
 INSERT INTO radar.candidate_pool_daily_snapshots (

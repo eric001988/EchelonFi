@@ -823,6 +823,48 @@ func (s *Store) InsertOrder(ctx context.Context, arg InsertOrderParams) (EngineO
 	return toEngineOrder(row), nil
 }
 
+// InsertOrderOnConflictDoNothing 按 cloid 幂等写入跟单委托单（冲突返回 IsNotFound）（自动感知 txCtx）。
+func (s *Store) InsertOrderOnConflictDoNothing(ctx context.Context, arg InsertOrderParams) (EngineOrder, error) {
+	subID, err := parseRequiredUUID("subscription_id", arg.SubscriptionID)
+	if err != nil {
+		return EngineOrder{}, err
+	}
+	sigID, err := parseRequiredUUID("signal_id", arg.SignalID)
+	if err != nil {
+		return EngineOrder{}, err
+	}
+	decID, err := parseOptionalUUID("decision_id", arg.DecisionID)
+	if err != nil {
+		return EngineOrder{}, err
+	}
+	row, err := s.Queries(ctx).InsertOrderOnConflictDoNothing(ctx, sqlcdb.InsertOrderOnConflictDoNothingParams{
+		SubscriptionID:       subID,
+		SignalID:             sigID,
+		ExecutionNetwork:     arg.ExecutionNetwork,
+		Lower:                arg.AccountAddr,
+		Coin:                 arg.Coin,
+		Leg:                  arg.Leg,
+		LegSeq:               arg.LegSeq,
+		Side:                 arg.Side,
+		OrderType:            arg.OrderType,
+		ReduceOnly:           arg.ReduceOnly,
+		Lower_2:              arg.Cloid,
+		ObservedOpenEpoch:    int8FromPtr(arg.ObservedOpenEpoch),
+		EffectiveSlippageBps: int4FromPtr(arg.EffectiveSlippageBps),
+		SlippageSource:       OptionalText(arg.SlippageSource),
+		LimitPx:              arg.LimitPx,
+		RequestedSz:          arg.RequestedSz,
+		Status:               arg.Status,
+		CrossNetworkMode:     arg.CrossNetworkMode,
+		ConfigDigest:         arg.ConfigDigest,
+		DecisionID:           decID,
+	})
+	if err != nil {
+		return EngineOrder{}, fmt.Errorf("insert engine order on conflict do nothing: %w", err)
+	}
+	return toEngineOrder(row), nil
+}
+
 // GetOrderByCloid 按客户端订单 ID（忽略大小写）查询订单（自动感知 txCtx）。
 func (s *Store) GetOrderByCloid(ctx context.Context, cloid string) (EngineOrder, error) {
 	row, err := s.Queries(ctx).GetOrderByCloid(ctx, cloid)
@@ -908,6 +950,18 @@ func (s *Store) ListPendingVerifyOrders(ctx context.Context, executionNetwork, a
 		out[i] = toEngineOrder(rows[i])
 	}
 	return out, nil
+}
+
+// HasPendingSubmittingOrVerifyForAccount 跨全币种检查账户是否存在 SUBMITTING / SUBMITTED_PENDING_VERIFY 订单（自动感知 txCtx）。
+func (s *Store) HasPendingSubmittingOrVerifyForAccount(ctx context.Context, executionNetwork, accountAddr string) (bool, error) {
+	has, err := s.Queries(ctx).HasPendingSubmittingOrVerifyForAccount(ctx, sqlcdb.HasPendingSubmittingOrVerifyForAccountParams{
+		ExecutionNetwork: executionNetwork,
+		Lower:            accountAddr,
+	})
+	if err != nil {
+		return false, fmt.Errorf("has pending submitting or verify for account: %w", err)
+	}
+	return has, nil
 }
 
 // InsertExecutionOnConflictDoNothing 幂等写入跟单成交回报（冲突返回 IsNotFound）（自动感知 txCtx）。
@@ -1108,6 +1162,22 @@ func (s *Store) RetryOrEscalateStopLossRepairTask(ctx context.Context, id, lastE
 		return EngineStopLossRepairTask{}, fmt.Errorf("retry or escalate stop loss repair task: %w", err)
 	}
 	return toEngineStopLossRepairTask(row), nil
+}
+
+// ListPendingRepairTasks 只读列出处于 pending / processing 状态的止损修复任务（无副作用）（自动感知 txCtx）。
+func (s *Store) ListPendingRepairTasks(ctx context.Context, limit int32) ([]EngineStopLossRepairTask, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.Queries(ctx).ListPendingRepairTasks(ctx, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list pending repair tasks: %w", err)
+	}
+	out := make([]EngineStopLossRepairTask, len(rows))
+	for i := range rows {
+		out[i] = toEngineStopLossRepairTask(rows[i])
+	}
+	return out, nil
 }
 
 // InsertReclaimTask 幂等创建隔离资金回收任务（自动感知 txCtx）。

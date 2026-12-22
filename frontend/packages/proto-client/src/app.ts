@@ -1,17 +1,39 @@
-import type { NetworkMode, OpenSlippageBand } from "./index.js";
+import type {
+  NetworkMode,
+  OpenSlippageBand,
+  ProtoNetworkMode,
+  ProtoOpenSlippageBand,
+} from "./index.js";
 
 /**
  * app 命名空间全部请求严禁携带调用方主体标识，统一由网关 JWT 注入。
  */
+export type ProtoCopyMode =
+  "COPY_MODE_UNSPECIFIED" | "COPY_MODE_FIXED_AMOUNT" | "COPY_MODE_PROPORTIONAL";
+
 export interface CreateSubscriptionRequest {
-  readonly targetTraderAddress?: string;
-  readonly signalNetwork: NetworkMode;
-  readonly executionNetwork: NetworkMode;
-  readonly slippageBand?: Exclude<OpenSlippageBand, "reject">;
+  readonly targetTraderAddress: string;
+  readonly signalNetwork: NetworkMode | ProtoNetworkMode;
+  readonly executionNetwork: NetworkMode | ProtoNetworkMode;
+  readonly slippageBand:
+    | Exclude<OpenSlippageBand, "reject">
+    | Exclude<
+        ProtoOpenSlippageBand,
+        "OPEN_SLIPPAGE_BAND_REJECT" | "OPEN_SLIPPAGE_BAND_UNSPECIFIED"
+      >;
   readonly maxOpenSlippageBps: number;
-  readonly allocationUsd?: string;
+  readonly allocationUsd: string;
+  readonly copyMode?: ProtoCopyMode;
+  readonly fixedMarginUsdc?: string;
+  readonly proportionalRatio?: string;
+  readonly maxLeverage?: number;
   readonly maxSingleMarginRatio?: string;
-  readonly idempotencyKey?: string;
+  readonly antiKnifeFloorBps?: number;
+  readonly stopLossPct?: string;
+  readonly takeProfitPct?: string;
+  readonly dailyMaxLossPct?: string;
+  readonly decisionEnabled?: boolean;
+  readonly idempotencyKey: string;
 }
 
 export interface SubscriptionSummary {

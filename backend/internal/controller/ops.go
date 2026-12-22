@@ -250,6 +250,9 @@ func UpdateRuntimeConfigAtomic(ctx context.Context, store RuntimeConfigTxStore, 
 			Reason:       in.Reason,
 		})
 		if err != nil {
+			if pg.IsNotFound(err) {
+				return ErrIdempotencyConflict
+			}
 			return fmt.Errorf("insert runtime config: %w", err)
 		}
 

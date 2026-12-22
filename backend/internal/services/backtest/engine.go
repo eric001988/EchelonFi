@@ -100,8 +100,20 @@ func ParseJobConfig(raw []byte) (JobConfig, error) {
 	if cfg.SizingMode == "" {
 		cfg.SizingMode = string(copymath.SizingModeFixedMargin)
 	}
-	if cfg.SizingMode == string(copymath.SizingModeFixedMargin) && cfg.FixedMarginUSDC.LessThanOrEqual(decimal.Zero) && cfg.EquityPct.LessThanOrEqual(decimal.Zero) {
-		cfg.FixedMarginUSDC = cfg.InitialEquityUSDC.Mul(decimal.RequireFromString("0.05"))
+	switch copymath.SizingMode(cfg.SizingMode) {
+	case copymath.SizingModeProportional:
+		if cfg.FixedMarginUSDC.IsPositive() || cfg.EquityPct.IsPositive() {
+			return JobConfig{}, fmt.Errorf("%w: proportional sizing_mode is mutually exclusive with fixed_margin_usdc and equity_pct", ErrInvalidConfig)
+		}
+	case copymath.SizingModeFixedMargin:
+		if cfg.FixedMarginUSDC.IsPositive() && cfg.EquityPct.IsPositive() {
+			return JobConfig{}, fmt.Errorf("%w: fixed_margin_usdc and equity_pct are mutually exclusive", ErrInvalidConfig)
+		}
+		if cfg.FixedMarginUSDC.LessThanOrEqual(decimal.Zero) && cfg.EquityPct.LessThanOrEqual(decimal.Zero) {
+			cfg.FixedMarginUSDC = cfg.InitialEquityUSDC.Mul(decimal.RequireFromString("0.05"))
+		}
+	default:
+		return JobConfig{}, fmt.Errorf("%w: unsupported sizing_mode %q", ErrInvalidConfig, cfg.SizingMode)
 	}
 	if cfg.WhaleEquityUSDC.LessThanOrEqual(decimal.Zero) {
 		cfg.WhaleEquityUSDC = decimal.NewFromInt(100_000)
@@ -517,10 +529,16 @@ func (e *Engine) loadWindowDataMulti(
 	} else {
 		candles15m = dedupMarketCandles(primary)
 		raw1h, err1h := e.readAndBackfillCandles(ctx, netName, "1h", candleFrom, windowEndMs, activeCoins)
-		if err1h == nil {
+		if err1h == nil && len(raw1h) > 0 {
 			candles1h = dedupMarketCandles(raw1h)
-		} else {
-			candles1h = candles15m
+		} else if primaryInterval == "15m" && len(candles15m) > 0 {
+			e.logger.Warn("1h candles unavailable, resampling from closed 15m candles",
+				slog.Any("error", err1h),
+				slog.Int("candles_15m", len(candles15m)),
+			)
+			candles1h = resample15mTo1h(candles15m)
+		} else if err1h != nil {
+			return nil, nil, nil, nil, 0, fmt.Errorf("read 1h candles pit: %w", err1h)
 		}
 	}
 
@@ -537,20 +555,25 @@ func (e *Engine) loadWindowDataMulti(
 }
 
 func (e *Engine) readAndBackfillCandles(ctx context.Context, network, interval string, fromMs, cutoffMs int64, coins []string) ([]ch.MarketCandleRow, error) {
-	rows, err := e.market.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
-		Network:  network,
-		Interval: interval,
-		FromMs:   fromMs,
-		CutoffMs: cutoffMs,
-		Coins:    coins,
-		Limit:    50000,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read market candles (%s) pit: %w", interval, err)
+	if len(coins) == 0 {
+		return nil, nil
 	}
-	if len(rows) == 0 && e.backfiller != nil && len(coins) > 0 {
-		candleWriter, canWrite := e.market.(CandleWriter)
-		for _, coin := range coins {
+	candleWriter, canWrite := e.market.(CandleWriter)
+	all := make([]ch.MarketCandleRow, 0)
+	// 按单币种读取避免多币种共享 Limit 造成静默截断，并在缺失时逐币补拉。
+	for _, coin := range coins {
+		rows, err := e.market.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
+			Network:  network,
+			Interval: interval,
+			FromMs:   fromMs,
+			CutoffMs: cutoffMs,
+			Coins:    []string{coin},
+			Limit:    50000,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read market candles (%s %s) pit: %w", coin, interval, err)
+		}
+		if len(rows) == 0 && e.backfiller != nil {
 			fetched, bfErr := e.backfiller.BackfillCandles(ctx, network, coin, interval, fromMs, cutoffMs)
 			if bfErr != nil {
 				e.logger.Warn("backfill candles failed", slog.String("coin", coin), slog.String("interval", interval), slog.String("error", bfErr.Error()))
@@ -562,26 +585,76 @@ func (e *Engine) readAndBackfillCandles(ctx context.Context, network, interval s
 						return nil, fmt.Errorf("persist backfilled candles for %s: %w", coin, writeErr)
 					}
 				}
-				rows = append(rows, fetched...)
+				rows = fetched
 			}
 		}
+		all = append(all, rows...)
 	}
-	return rows, nil
+	return all, nil
 }
 
 func (e *Engine) readCandlesOptional(ctx context.Context, network, interval string, fromMs, cutoffMs int64, coins []string) ([]ch.MarketCandleRow, error) {
-	rows, err := e.market.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
-		Network:  network,
-		Interval: interval,
-		FromMs:   fromMs,
-		CutoffMs: cutoffMs,
-		Coins:    coins,
-		Limit:    50000,
-	})
-	if err != nil {
-		return nil, err
+	if len(coins) == 0 {
+		return nil, nil
 	}
-	return dedupMarketCandles(rows), nil
+	all := make([]ch.MarketCandleRow, 0)
+	for _, coin := range coins {
+		rows, err := e.market.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
+			Network:  network,
+			Interval: interval,
+			FromMs:   fromMs,
+			CutoffMs: cutoffMs,
+			Coins:    []string{coin},
+			Limit:    50000,
+		})
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+	}
+	return dedupMarketCandles(all), nil
+}
+
+// resample15mTo1h 仅在 1h 缺失时将严格已收盘的 15m K 线按 UTC 整点聚合为 1h K 线，避免直接用 15m 冒充 1h。
+func resample15mTo1h(candles15m []ch.MarketCandleRow) []ch.MarketCandleRow {
+	const hourMs int64 = 60 * 60 * 1000
+	type bucketKey struct {
+		coin   string
+		openMs int64
+	}
+	buckets := make(map[bucketKey]*ch.MarketCandleRow)
+	order := make([]bucketKey, 0)
+	for _, c := range candles15m {
+		if c.IsClosed != 1 || c.OpenTimeMs <= 0 {
+			continue
+		}
+		k := bucketKey{coin: c.Coin, openMs: (c.OpenTimeMs / hourMs) * hourMs}
+		b, ok := buckets[k]
+		if !ok {
+			copied := c
+			copied.Interval = "1h"
+			copied.OpenTimeMs = k.openMs
+			copied.CloseTimeMs = k.openMs + hourMs
+			buckets[k] = &copied
+			order = append(order, k)
+			continue
+		}
+		if c.High.GreaterThan(b.High) {
+			b.High = c.High
+		}
+		if c.Low.LessThan(b.Low) {
+			b.Low = c.Low
+		}
+		b.Close = c.Close
+		b.Volume = b.Volume.Add(c.Volume)
+		b.QuoteVolume = b.QuoteVolume.Add(c.QuoteVolume)
+		b.TradeCount += c.TradeCount
+	}
+	out := make([]ch.MarketCandleRow, 0, len(order))
+	for _, k := range order {
+		out = append(out, *buckets[k])
+	}
+	return dedupMarketCandles(out)
 }
 
 func dedupMarketCandles(rows []ch.MarketCandleRow) []ch.MarketCandleRow {
@@ -1370,9 +1443,6 @@ func executeOpenOrAdd(
 	}
 	mode := copymath.SizingMode(cfg.SizingMode)
 	if mode != copymath.SizingModeProportional && mode != copymath.SizingModeFixedMargin {
-		mode = copymath.SizingModeFixedMargin
-	}
-	if cfg.EquityPct.IsPositive() {
 		mode = copymath.SizingModeFixedMargin
 	}
 	sizingInput := copymath.PositionSizeInput{

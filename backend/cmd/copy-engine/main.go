@@ -112,6 +112,14 @@ func main() {
 	}
 	adapters := newPGEngineAdapters(pgStore, configDigest, schemaFP)
 
+	// 接线纯 Go Hyperliquid 盘口与资产元数据提供器（主网/测试网解耦）。
+	hlCfg := copy_engine.HLSignerConfig{
+		MainnetAPIURL: config.String("HL_MAINNET_API_URL", ""),
+		TestnetAPIURL: config.String("HL_TESTNET_API_URL", ""),
+		Now:           time.Now,
+	}
+	prices := copy_engine.NewHLPriceProvider(hlCfg)
+
 	// 可选加载独立 AGENT_KEK 构造纯 Go 本地直签客户端（退出时擦除全部密钥字节）。
 	var signer copy_engine.LocalAgentSigner
 	if os.Getenv("AGENT_KEK") != "" || os.Getenv("AGENT_KEK_JSON") != "" {
@@ -121,13 +129,9 @@ func main() {
 			os.Exit(1)
 		}
 		defer kr.Clear()
-		signer = copy_engine.NewHLSignerClient(adapters, kr, copy_engine.HLSignerConfig{
-			MainnetAPIURL: config.String("HL_MAINNET_API_URL", ""),
-			TestnetAPIURL: config.String("HL_TESTNET_API_URL", ""),
-			Now:           time.Now,
-		})
+		signer = copy_engine.NewHLSignerClient(adapters, kr, hlCfg)
 	} else {
-		logger.Warn("AGENT_KEK not configured; copy-engine running without local order signer")
+		logger.Warn("AGENT_KEK not configured; copy-engine running without local order signer (/readyz=503)")
 	}
 
 	engCfg := copy_engine.Config{
@@ -145,6 +149,7 @@ func main() {
 		Reclaims:       adapters,
 		Outbox:         adapters,
 		Signer:         signer,
+		Prices:         prices,
 		UrgentConsumer: urgentConsumer,
 		OpenConsumer:   openConsumer,
 		Metrics:        reg,
@@ -153,7 +158,9 @@ func main() {
 	engine := copy_engine.NewEngine(engCfg, engDeps, logger)
 
 	// /metrics、/livez、/readyz、/health 保持免 HMAC；EngineInternalService 强制套用 hmacauth.Middleware。
+	ctrl := lifecycle.NewController(service)
 	mux := http.NewServeMux()
+	ctrl.RegisterProbes(mux)
 	mux.Handle("GET /metrics", reg.Handler())
 	rpcHandler := copy_engine.NewInternalRPCHandler(
 		service,
@@ -162,47 +169,87 @@ func main() {
 		engine,
 		engDeps.Epochs,
 		engDeps.Repairs,
-		nil,
+		ctrl,
 		time.Now,
 	)
 	copy_engine.RegisterInternalRPC(mux, rpcHandler, hmacSecret, time.Now)
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.Addr)
+	if err != nil {
+		logger.Error("listen failed", slog.String("addr", cfg.Addr), slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if sErr := srv.Serve(ln); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("main http serve: %w", sErr)
+		}
+	}()
+
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
 	var wg sync.WaitGroup
-	runErr := lifecycle.Run(lifecycle.Options{
-		Service:      service,
-		Addr:         cfg.Addr,
-		DrainTimeout: cfg.DrainTimeout,
-		Logger:       logger,
-		Mux:          mux,
-		OnStart: func(ctx context.Context) error {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if wErr := engine.Run(ctx); wErr != nil {
-					logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
-				}
-			}()
-			return nil
-		},
-		OnDrain: func(ctx context.Context) error {
-			engine.RequestDrain("service shutdown")
-			done := make(chan struct{})
-			go func() {
-				wg.Wait()
-				close(done)
-			}()
-			select {
-			case <-done:
-				return nil
-			case <-ctx.Done():
-				return fmt.Errorf("wait worker drain: %w", ctx.Err())
-			}
-		},
-	})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if wErr := engine.Run(workCtx); wErr != nil {
+			logger.Error("worker stopped with error", slog.String("error", wErr.Error()))
+		}
+	}()
+
+	// 关键执行依赖（signer / prices）缺失时保持 /livez=200、/readyz=503，拒绝假就绪。
+	if signer != nil && prices != nil {
+		if trErr := ctrl.Transition(lifecycle.StateReady); trErr == nil {
+			_ = ctrl.Transition(lifecycle.StateRunning) //nolint:errcheck // 正常启动态推进
+		}
+	} else {
+		logger.Warn("copy-engine missing signer or price provider; holding /readyz=503 (/livez=200)")
+	}
+	logger.Info("service running", slog.String("addr", ln.Addr().String()), slog.String("state", ctrl.State().String()))
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+		logger.Info("shutdown signal received, entering draining")
+	case runErr = <-errCh:
+		logger.Error("http server exited unexpectedly", slog.String("error", runErr.Error()))
+	}
+
+	_ = ctrl.Transition(lifecycle.StateDraining) //nolint:errcheck // 进入排水态
+	engine.RequestDrain("service shutdown")
+	cancelWork()
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.DrainTimeout)
+	defer cancelDrain()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-drainCtx.Done():
+		if runErr == nil {
+			runErr = fmt.Errorf("wait worker drain: %w", drainCtx.Err())
+		}
+	}
+	if shutErr := srv.Shutdown(drainCtx); shutErr != nil && runErr == nil {
+		runErr = fmt.Errorf("shutdown main server: %w", shutErr)
+	}
+	_ = ctrl.Transition(lifecycle.StateExited) //nolint:errcheck // 收尾态
 	if runErr != nil {
 		logger.Error("service terminated with error", slog.String("error", runErr.Error()))
 		os.Exit(1)
 	}
+	logger.Info("service exited cleanly", slog.String("state", ctrl.State().String()))
 }
 
 func isConfigDigestMismatch(expected, actual string) bool {

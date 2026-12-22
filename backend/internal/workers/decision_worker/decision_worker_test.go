@@ -32,8 +32,15 @@ type fakeFeatureReader struct {
 func (f *fakeFeatureReader) ReadTraderFills(_ context.Context, _ FeatureQuery) ([]TradeFeature, error) {
 	return f.fills, nil
 }
-func (f *fakeFeatureReader) ReadClosedCandles(_ context.Context, _ FeatureQuery) ([]CandleFeature, error) {
-	return f.candles, nil
+func (f *fakeFeatureReader) ReadClosedCandles(_ context.Context, q FeatureQuery) ([]CandleFeature, error) {
+	var out []CandleFeature
+	for _, c := range f.candles {
+		if c.Interval != "" && q.CandleInterval != "" && !strings.EqualFold(c.Interval, q.CandleInterval) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 func (f *fakeFeatureReader) ReadAnonymizedIntel(_ context.Context, _ FeatureQuery) ([]IntelFeature, error) {
 	return f.intel, nil
@@ -277,9 +284,9 @@ func TestPITFeatureAssembler_FiltersFutureLeakageAndNoFINAL(t *testing.T) {
 			{Coin: "BTC", FillTimeMs: cutoff + 1, NotionalUSD: decimal.NewFromInt(999999), ClosedPnl: decimal.NewFromInt(88888)}, // 未来成交，必须拦截
 		},
 		candles: []CandleFeature{
-			{Coin: "BTC", CloseTimeMs: cutoff - 900_000, Open: decimal.NewFromInt(94000), High: decimal.NewFromInt(95000), Low: decimal.NewFromInt(93500), Close: decimal.NewFromInt(94800), IsClosed: true},
-			{Coin: "BTC", CloseTimeMs: cutoff, Open: decimal.NewFromInt(94800), High: decimal.NewFromInt(95200), Low: decimal.NewFromInt(94600), Close: decimal.NewFromInt(95000), IsClosed: false}, // 未收盘，必须拦截
-			{Coin: "BTC", CloseTimeMs: cutoff + 900_000, Open: decimal.NewFromInt(95000), High: decimal.NewFromInt(99999), Low: decimal.NewFromInt(94000), Close: decimal.NewFromInt(99000), IsClosed: true}, // 未来 K 线，必须拦截
+			{Coin: "BTC", Interval: "1h", CloseTimeMs: cutoff - 900_000, Open: decimal.NewFromInt(94000), High: decimal.NewFromInt(95000), Low: decimal.NewFromInt(93500), Close: decimal.NewFromInt(94800), IsClosed: true},
+			{Coin: "BTC", Interval: "1h", CloseTimeMs: cutoff, Open: decimal.NewFromInt(94800), High: decimal.NewFromInt(95200), Low: decimal.NewFromInt(94600), Close: decimal.NewFromInt(95000), IsClosed: false}, // 未收盘，必须拦截
+			{Coin: "BTC", Interval: "1h", CloseTimeMs: cutoff + 900_000, Open: decimal.NewFromInt(95000), High: decimal.NewFromInt(99999), Low: decimal.NewFromInt(94000), Close: decimal.NewFromInt(99000), IsClosed: true}, // 未来 K 线，必须拦截
 		},
 		intel: []IntelFeature{
 			{ItemID: "ok-1", PublishedAtMs: cutoff - 1000, EffectiveAvailableAtMs: cutoff - 500, EventCategory: "macro"},
@@ -818,5 +825,93 @@ func TestParseDecisionResponseJSON_LegacyCacheFormat(t *testing.T) {
 	}
 	if rej.FinalAction != ActionSkip || rej.Option != SlippageOptionD {
 		t.Fatalf("expected reject for high risk legacy entry, got %+v", rej)
+	}
+}
+
+func TestBuildDecisionPrompt_InjectsSkillBlock(t *testing.T) {
+	req := sampleEvalRequest(1_700_000_000_000)
+	base := BuildDecisionPrompt(req, PITFeatures{}, nil)
+	if strings.Contains(base.PromptText, "SK:") {
+		t.Fatalf("expected no SK block when skills empty, got %s", base.PromptText)
+	}
+	withSkill := BuildDecisionPrompt(req, PITFeatures{}, []PromptSkill{
+		{SkillID: "s1", SkillDigest: "abcd1234abcd1234", Priority: 1, PromptBlockEn: "Avoid chasing breakout after spike."},
+	})
+	if !strings.Contains(withSkill.PromptText, "Avoid chasing breakout after spike.") {
+		t.Fatalf("expected skill PromptBlockEn injected, got %s", withSkill.PromptText)
+	}
+}
+
+func TestGeminiHTTPClient_FastFailsRateLimitExceedingDeadline(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"Rate limit exceeded. Please retry in 25s"}}`))
+	}))
+	defer srv.Close()
+
+	cli := NewGeminiHTTPClient(Config{
+		GeminiBaseURL:  srv.URL,
+		GeminiAPIKey:   logging.NewSecretBytes([]byte("dummy-key")),
+		RequestTimeout: 5 * time.Second,
+		MaxRetries:     2,
+	}, srv.Client())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	_, err := cli.Evaluate(ctx, GeminiRequest{Prompt: "test"})
+	if !errors.Is(err, ErrRateLimitedGemini) {
+		t.Fatalf("expected ErrRateLimitedGemini fast-fail, got %v", err)
+	}
+	if time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("expected fast-fail without sleeping full deadline, took %v", time.Since(start))
+	}
+}
+
+type failingOnceLogWriter struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (w *failingOnceLogWriter) WriteDecisionLog(_ context.Context, _ DecisionLogRecord) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls++
+	if w.calls == 1 {
+		return errors.New("ch temp write error")
+	}
+	return nil
+}
+
+func TestWorker_DedupsRecentSignalOnLogRetry(t *testing.T) {
+	quota := &fakeQuotaManager{}
+	gemini := &fakeGeminiCaller{
+		resp: GeminiResponse{
+			ResponseJSON: []byte(`{"answers":{"slippage_option":"B","slippage_band":"normal_100bps","size_multiplier":0.8,"tail_loss_risk":1.5}}`),
+			LatencyMs:    12,
+		},
+	}
+	logW := &failingOnceLogWriter{}
+	w, err := New(Config{ModelName: DefaultModelName}, Deps{
+		Features:     &fakeFeatureReader{},
+		Cache:        newFakeCacheStore(),
+		Quota:        quota,
+		Gemini:       gemini,
+		DecisionLogs: logW,
+		Now:          func() time.Time { return time.Unix(1_700_000_000, 0).UTC() },
+	}, nil)
+	if err != nil {
+		t.Fatalf("New worker: %v", err)
+	}
+	req := sampleEvalRequest(1_700_000_000_000)
+	if _, err := w.EvaluateOne(context.Background(), req); err == nil {
+		t.Fatalf("expected first attempt to fail on CH log write")
+	}
+	res, err := w.EvaluateOne(context.Background(), req)
+	if err != nil {
+		t.Fatalf("expected retry attempt to succeed, got %v", err)
+	}
+	if res.ModelStatus != ModelStatusOK || gemini.calls != 1 || quota.consumeMiss != 1 {
+		t.Fatalf("expected single gemini call and quota charge on retry, got gemini=%d quotaMiss=%d status=%s", gemini.calls, quota.consumeMiss, res.ModelStatus)
 	}
 }

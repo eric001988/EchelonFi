@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { formatUsd, shortenAddress } from "../lib/format.js";
 import type {
+  ExecutionNetwork,
   FundingAccountState,
   StreamConnectionState,
   TerminalTab,
@@ -21,8 +22,11 @@ import type {
 export interface TopBarProps {
   readonly activeTab: TerminalTab;
   readonly onTabChange: (tab: TerminalTab) => void;
+  readonly network: ExecutionNetwork;
+  readonly onNetworkChange: (network: ExecutionNetwork) => void;
   readonly session: WalletSession | null;
   readonly fundingAccount: FundingAccountState | null;
+  readonly walletTotalUsdc?: number | null;
   readonly gatewayOnline: boolean;
   readonly streamState: StreamConnectionState;
   readonly selectedWhaleCount: number;
@@ -41,8 +45,11 @@ const NAV_ITEMS: readonly { id: TerminalTab; label: string; icon: typeof Radar }
 export function TopBar({
   activeTab,
   onTabChange,
+  network,
+  onNetworkChange,
   session,
   fundingAccount,
+  walletTotalUsdc = null,
   gatewayOnline,
   streamState,
   selectedWhaleCount,
@@ -51,8 +58,15 @@ export function TopBar({
   onOpenAccountStep,
 }: TopBarProps) {
   const stepOneDone = Boolean(session && fundingAccount?.provisioned);
-  const stepTwoDone = Boolean(session && (fundingAccount?.availableUsdc ?? 0) > 0);
+  const stepTwoDone = Boolean(
+    session && ((walletTotalUsdc ?? 0) > 0 || (fundingAccount?.availableUsdc ?? 0) > 0),
+  );
   const stepThreeDone = hasActiveCopy;
+
+  const displayedUsdc =
+    walletTotalUsdc !== null && Number.isFinite(walletTotalUsdc)
+      ? walletTotalUsdc
+      : (fundingAccount?.availableUsdc ?? 0);
 
   const streamTone =
     streamState === "connected"
@@ -72,7 +86,7 @@ export function TopBar({
           ? "实时流握手中"
           : gatewayOnline
             ? "网关在线"
-            : "演示模式";
+            : "网关离线";
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#1f2937] bg-[#0b0e14]/95 backdrop-blur">
@@ -122,7 +136,46 @@ export function TopBar({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 全局网络切换器（复刻 0.0.1 TopNav） */}
+          <fieldset
+            className="inline-flex items-center rounded-md border border-[#1f2937] bg-[#11161f] p-0.5 text-[11px]"
+            aria-label="网络环境切换"
+            data-testid="network-switcher"
+          >
+            <button
+              type="button"
+              onClick={() => onNetworkChange("testnet")}
+              className={[
+                "rounded px-2 py-1 font-mono transition-colors cursor-pointer",
+                network === "testnet"
+                  ? "bg-[#f59e0b]/20 text-[#f59e0b] font-semibold"
+                  : "text-[#8b98a8] hover:text-[#e6edf3]",
+              ].join(" ")}
+              aria-pressed={network === "testnet"}
+            >
+              Testnet
+            </button>
+            <button
+              type="button"
+              onClick={() => onNetworkChange("mainnet")}
+              className={[
+                "rounded px-2 py-1 font-mono transition-colors cursor-pointer",
+                network === "mainnet"
+                  ? "bg-[#10b981]/20 text-[#10b981] font-semibold"
+                  : "text-[#8b98a8] hover:text-[#e6edf3]",
+              ].join(" ")}
+              aria-pressed={network === "mainnet"}
+            >
+              Mainnet
+            </button>
+          </fieldset>
+
+          <StatusBadge
+            tone={network === "mainnet" ? "online" : "degraded"}
+            label={network === "mainnet" ? "MAINNET" : "TESTNET"}
+          />
+
           <StatusBadge tone={streamTone} label={streamLabel} />
 
           {session ? (
@@ -140,9 +193,11 @@ export function TopBar({
               </span>
               <span className="h-3.5 w-px bg-[#1f2937]" aria-hidden="true" />
               <span className="flex items-center gap-1 font-mono tabular-nums">
-                <span className="text-[#8b98a8]">USDC 资金账户</span>
+                <span className="text-[#8b98a8]">
+                  {walletTotalUsdc !== null ? `USDC (${network.toUpperCase()})` : "USDC 资金账户"}
+                </span>
                 <span className="font-semibold text-[#10b981]" data-testid="topbar-usdc-balance">
-                  {formatUsd(fundingAccount?.availableUsdc ?? 0)}
+                  {formatUsd(displayedUsdc)}
                 </span>
               </span>
             </button>

@@ -125,13 +125,21 @@ func RegisterInternalRPC(mux *http.ServeMux, svc *Service, hmacSecret []byte, no
 }
 
 // RunService 运行 AI 研究服务后台实验轮次轮询调度循环，直至 ctx 取消。
+// 若未配置 Researcher 或 Reviewer Agent，则优雅停用自动认领，避免空转将待办轮次刷成 failed。
 func RunService(ctx context.Context, cfg Config, svc *Service, logger *slog.Logger) error {
 	cfg = cfg.withDefaults()
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if svc == nil || svc.orch == nil || svc.repo == nil || !svc.orch.AgentsConfigured() {
+		logger.Info("research auto-claim paused: researcher or reviewer agent not configured",
+			slog.String("ch_user", cfg.CHUser),
+		)
+		<-ctx.Done()
+		logger.Info("service worker drained")
+		return nil
+	}
 	logger.Info("service worker started",
-		slog.String("service", ServiceName),
 		slog.String("ch_user", cfg.CHUser),
 		slog.Duration("poll_interval", cfg.PollInterval),
 	)
@@ -142,16 +150,13 @@ func RunService(ctx context.Context, cfg Config, svc *Service, logger *slog.Logg
 	for {
 		select {
 		case <-ctx.Done():
-			logger.Info("service worker drained", slog.String("service", ServiceName))
+			logger.Info("service worker drained")
 			return nil
 		case <-ticker.C:
-			if svc == nil || svc.orch == nil || svc.repo == nil {
-				continue
-			}
 			results, err := svc.orch.RunOnce(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
-					logger.Info("service worker drained", slog.String("service", ServiceName))
+					logger.Info("service worker drained")
 					return nil
 				}
 				logger.Warn("research poll cycle failed", slog.String("error", err.Error()))
@@ -289,18 +294,25 @@ func (s *Service) ApproveProposalRelease(
 			fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expectedDigest, actualDigest))
 	}
 
+	canDispatch := s.dispatcher != nil
+	if checker, ok := s.dispatcher.(interface{ Enabled() bool }); ok {
+		canDispatch = checker.Enabled()
+	}
+
 	var updated pg.ResearchProposal
 	txErr := s.repo.RunInTx(ctx, func(txCtx context.Context) error {
 		switch current.Status {
 		case "pending_review":
-			if _, casErr := s.repo.AdvanceProposalStatusCAS(txCtx, pg.AdvanceProposalStatusCASParams{
+			var approveErr error
+			updated, approveErr = s.repo.AdvanceProposalStatusCAS(txCtx, pg.AdvanceProposalStatusCASParams{
 				ID:             proposalID,
 				ExpectedStatus: "pending_review",
 				TargetStatus:   "approved",
 				ReviewedBy:     &actor,
 				ReviewComment:  &comment,
-			}); casErr != nil {
-				return fmt.Errorf("cas pending_review->approved: %w", casErr)
+			})
+			if approveErr != nil {
+				return fmt.Errorf("cas pending_review->approved: %w", approveErr)
 			}
 			approvedDetail, mErr := json.Marshal(map[string]any{
 				"expected_digest": expectedDigest,
@@ -311,6 +323,10 @@ func (s *Service) ApproveProposalRelease(
 			}
 			if _, evtErr := s.repo.InsertProposalEvent(txCtx, proposalID, "pending_review", "approved", actor, approvedDetail); evtErr != nil {
 				return fmt.Errorf("insert approved event: %w", evtErr)
+			}
+			// 若未配置任何发布通道（CI Webhook / MQ），停留在 approved 避免卡死 releasing。
+			if !canDispatch {
+				return nil
 			}
 			var relErr error
 			updated, relErr = s.repo.AdvanceProposalStatusCAS(txCtx, pg.AdvanceProposalStatusCASParams{
@@ -336,6 +352,10 @@ func (s *Service) ApproveProposalRelease(
 			}
 			return nil
 		case "approved":
+			if !canDispatch {
+				updated = current
+				return nil
+			}
 			var relErr error
 			updated, relErr = s.repo.AdvanceProposalStatusCAS(txCtx, pg.AdvanceProposalStatusCASParams{
 				ID:             proposalID,
@@ -371,7 +391,7 @@ func (s *Service) ApproveProposalRelease(
 	}
 
 	// 事务提交后再发送签名 CI Webhook 或安全 MQ 事件（严禁直推主干、严禁调 Docker Socket）。
-	if s.dispatcher != nil {
+	if canDispatch {
 		dispatchErr := s.dispatcher.Dispatch(ctx, ReleaseTriggerPayload{
 			EventType:            "release",
 			ProposalID:           updated.ID,
@@ -388,19 +408,33 @@ func (s *Service) ApproveProposalRelease(
 			TriggeredAtMs:        s.now().UTC().UnixMilli(),
 		})
 		if dispatchErr != nil {
-			s.log.Warn("ci release dispatch failed",
+			s.log.Warn("ci release dispatch failed; reverting proposal to approved for retry",
 				slog.String("proposal_id", updated.ID),
 				slog.String("error", dispatchErr.Error()),
 			)
 			warnDetail, mErr := json.Marshal(map[string]any{"webhook_error": dispatchErr.Error()})
-			if mErr == nil {
-				if _, evtErr := s.repo.InsertProposalEvent(ctx, updated.ID, "releasing", "releasing", ServiceName, warnDetail); evtErr != nil {
-					s.log.Warn("record dispatch warning event failed",
-						slog.String("proposal_id", updated.ID),
-						slog.String("error", evtErr.Error()),
-					)
+			if rbErr := s.repo.RunInTx(ctx, func(txCtx context.Context) error {
+				if _, casErr := s.repo.AdvanceProposalStatusCAS(txCtx, pg.AdvanceProposalStatusCASParams{
+					ID:             updated.ID,
+					ExpectedStatus: "releasing",
+					TargetStatus:   "approved",
+					ReviewedBy:     &actor,
+					ReviewComment:  &comment,
+				}); casErr != nil {
+					return casErr
 				}
+				if mErr == nil {
+					_, evtErr := s.repo.InsertProposalEvent(txCtx, updated.ID, "releasing", "approved", ServiceName, warnDetail)
+					return evtErr
+				}
+				return nil
+			}); rbErr != nil {
+				s.log.Warn("revert proposal status after dispatch error failed",
+					slog.String("proposal_id", updated.ID),
+					slog.String("error", rbErr.Error()),
+				)
 			}
+			return nil, rpcError(connect.CodeUnavailable, fmt.Errorf("release dispatch failed (reverted to approved for retry): %w", dispatchErr))
 		}
 	}
 

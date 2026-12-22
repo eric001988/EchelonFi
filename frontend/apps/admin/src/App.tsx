@@ -35,7 +35,7 @@ import type {
   PromptSkillView,
 } from "./lib/adminTypes.js";
 import { shortenHash } from "./lib/adminUtils.js";
-import { createAdminSnapshot } from "./lib/mockData.js";
+import { createEmptyAdminSnapshot } from "./lib/mockData.js";
 
 const queryClient = new QueryClient();
 
@@ -120,19 +120,20 @@ export function AdminConsole({
 }: AdminConsoleProps) {
   const [activeModule, setActiveModule] = useState<AdminModuleId>(initialModule);
   const [snapshot, setSnapshot] = useState<AdminSnapshot>(
-    () => initialSnapshot ?? createAdminSnapshot(),
+    () => initialSnapshot ?? createEmptyAdminSnapshot(),
   );
-  const [dataSource, setDataSource] = useState<"live" | "snapshot">("snapshot");
+  const [dataSource, setDataSource] = useState<"live" | "empty" | "error">("empty");
   const [gatewayOnline, setGatewayOnline] = useState<boolean>(false);
   const [gatewayLabel, setGatewayLabel] = useState<string>("检测中");
   const [bannerNote, setBannerNote] = useState<string | null>(
-    "当前处于离线治理演练模式，登录管理员会话并连接网关后自动同步实时数据。",
+    "当前未登录管理员会话，请点击右上角登录后同步网关实时数据。",
   );
   const [session, setSession] = useState<AdminSession | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmDialogRequest | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const canMutate = initialSnapshot ? true : Boolean(session);
 
   const showToast = useCallback((tone: ToastState["tone"], text: string) => {
     setToast({ tone, text });
@@ -154,6 +155,15 @@ export function AdminConsole({
         ]);
         setGatewayOnline(health.online);
         setGatewayLabel(health.statusText);
+        if (loaded.unauthorized && activeSession) {
+          setSession(null);
+          setSnapshot(createEmptyAdminSnapshot());
+          setDataSource("empty");
+          setBannerNote(loaded.warning ?? "管理员会话已失效，请重新登录。");
+          setAuthOpen(true);
+          showToast("err", "管理员会话已过期，请重新登录");
+          return;
+        }
         setSnapshot(loaded.snapshot);
         setDataSource(loaded.source);
         setBannerNote(loaded.warning ?? null);
@@ -161,7 +171,7 @@ export function AdminConsole({
         setRefreshing(false);
       }
     },
-    [session],
+    [session, showToast],
   );
 
   useEffect(() => {
@@ -190,12 +200,22 @@ export function AdminConsole({
   const handleLogout = () => {
     const token = session?.accessToken;
     setSession(null);
-    setDataSource("snapshot");
-    setBannerNote("管理员会话已注销，已切换为只读离线演练视图。");
+    setSnapshot(createEmptyAdminSnapshot());
+    setDataSource("empty");
+    setBannerNote("管理员会话已注销，已清空内存中的管理数据视图。");
     if (token) {
       void logoutAdminSession(token).catch(() => undefined);
     }
     showToast("warn", "已注销管理员会话");
+  };
+
+  const requireSession = (): AdminSession => {
+    if (!session) {
+      setAuthOpen(true);
+      showToast("warn", "请先登录管理员会话后再执行写操作");
+      throw new Error("请先登录管理员会话");
+    }
+    return session;
   };
 
   const handleTriggerRescore = async (params: {
@@ -203,15 +223,9 @@ export function AdminConsole({
     rulesetHash: string;
     reason: string;
   }) => {
-    if (session) {
-      await adminMutations.triggerRadarRescore(params, session.accessToken);
-      showToast("ok", `已向网关投递雷达复算任务（${params.signalNetwork}）`);
-    } else {
-      showToast(
-        "warn",
-        `演练模式已模拟投递雷达复算（规则 ${shortenHash(params.rulesetHash, 8, 4)}）`,
-      );
-    }
+    const active = requireSession();
+    await adminMutations.triggerRadarRescore(params, active.accessToken);
+    showToast("ok", `已向网关投递雷达复算任务（${params.signalNetwork}）`);
   };
 
   const handleSaveRuntimeConfig = async (params: {
@@ -220,44 +234,20 @@ export function AdminConsole({
     payloadJson: string;
     reason: string;
   }) => {
-    let nextDigest = `sha256:${Math.random().toString(16).slice(2, 18)}`;
-    if (session) {
-      const resp = await adminMutations.updateRuntimeConfig(params, session.accessToken);
-      if (resp.configDigest) nextDigest = resp.configDigest;
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      runtimeConfigs: prev.runtimeConfigs.map((cfg) =>
-        cfg.configNamespace === params.configNamespace
-          ? {
-              ...cfg,
-              payloadJson: params.payloadJson,
-              configDigest: nextDigest,
-              reason: params.reason,
-              updatedBy: session?.subjectId ?? "admin-preview",
-              activatedAtMs: Date.now(),
-            }
-          : cfg,
-      ),
-    }));
+    const active = requireSession();
+    const resp = await adminMutations.updateRuntimeConfig(params, active.accessToken);
     showToast(
-      session ? "ok" : "warn",
-      `${session ? "热更新已写入" : "演练模式已更新"} ${params.configNamespace} (${shortenHash(nextDigest, 12, 4)})`,
+      "ok",
+      `热更新已写入 ${params.configNamespace} (${shortenHash(resp.configDigest ?? "", 12, 4)})`,
     );
+    await refreshAll(active);
   };
 
   const handleActivateSkill = async (skill: PromptSkillView, reason: string) => {
-    if (session) {
-      await adminMutations.activatePromptSkill(skill, reason, session.accessToken);
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      promptSkills: prev.promptSkills.map((s) => ({
-        ...s,
-        isActive: s.skillId === skill.skillId,
-      })),
-    }));
-    showToast(session ? "ok" : "warn", `已切换活跃 Prompt Skill：${skill.title}`);
+    const active = requireSession();
+    await adminMutations.activatePromptSkill(skill, reason, active.accessToken);
+    showToast("ok", `已切换活跃 Prompt Skill：${skill.title}`);
+    await refreshAll(active);
   };
 
   const handleSubmitReleaseProposal = async (params: {
@@ -268,16 +258,10 @@ export function AdminConsole({
     title: string;
     summary?: string;
   }) => {
-    if (session) {
-      await adminMutations.submitReleaseProposal(params, session.accessToken);
-      showToast("ok", `已提交 ${params.targetService} ${params.targetVersion} 迭代申请`);
-      void refreshAll(session);
-    } else {
-      showToast(
-        "warn",
-        `演练模式：已模拟提交 ${params.targetService} ${params.targetVersion} 迭代申请`,
-      );
-    }
+    const active = requireSession();
+    await adminMutations.submitReleaseProposal(params, active.accessToken);
+    showToast("ok", `已提交 ${params.targetService} ${params.targetVersion} 迭代申请`);
+    await refreshAll(active);
   };
 
   const handleApproveProposal = async (params: {
@@ -285,108 +269,38 @@ export function AdminConsole({
     expectedDigest: string;
     reason: string;
   }) => {
-    if (session) {
-      await adminMutations.approveProposal(params, session.accessToken);
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      proposals: prev.proposals.map((p) =>
-        p.proposalId === params.proposalId
-          ? {
-              ...p,
-              status: "releasing",
-              reviewedBy: session?.subjectId ?? "admin-preview",
-              reviewComment: params.reason,
-              updatedAtMs: Date.now(),
-            }
-          : p,
-      ),
-    }));
-    showToast(
-      session ? "ok" : "warn",
-      `提案 ${params.proposalId} 已通过 expected_digest 核验并进入发布中`,
-    );
+    const active = requireSession();
+    await adminMutations.approveProposal(params, active.accessToken);
+    showToast("ok", `提案 ${params.proposalId} 已通过 expected_digest 核验并提交发布`);
+    await refreshAll(active);
   };
 
   const handleRejectProposal = async (params: { proposalId: string; reason: string }) => {
-    if (session) {
-      await adminMutations.rejectProposal(params, session.accessToken);
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      proposals: prev.proposals.map((p) =>
-        p.proposalId === params.proposalId
-          ? {
-              ...p,
-              status: "rejected",
-              reviewedBy: session?.subjectId ?? "admin-preview",
-              reviewComment: params.reason,
-              updatedAtMs: Date.now(),
-            }
-          : p,
-      ),
-    }));
-    showToast(session ? "ok" : "warn", `提案 ${params.proposalId} 已驳回并记录审计备注`);
+    const active = requireSession();
+    await adminMutations.rejectProposal(params, active.accessToken);
+    showToast("ok", `提案 ${params.proposalId} 已驳回并记录审计备注`);
+    await refreshAll(active);
   };
 
   const handleRollbackProposal = async (params: { proposalId: string; reason: string }) => {
-    if (session) {
-      await adminMutations.rollbackProposal(params, session.accessToken);
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      proposals: prev.proposals.map((p) =>
-        p.proposalId === params.proposalId
-          ? {
-              ...p,
-              status: "rolled_back",
-              reviewedBy: session?.subjectId ?? "admin-preview",
-              reviewComment: params.reason,
-              updatedAtMs: Date.now(),
-            }
-          : p,
-      ),
-    }));
-    showToast(session ? "ok" : "warn", `提案 ${params.proposalId} 已触发基线回滚`);
+    const active = requireSession();
+    await adminMutations.rollbackProposal(params, active.accessToken);
+    showToast("ok", `提案 ${params.proposalId} 已提交基线回滚`);
+    await refreshAll(active);
   };
 
   const handleAckAlert = async (params: { alertId: string; note: string }) => {
-    if (session) {
-      await adminMutations.ackAlertEvent(params, session.accessToken);
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      alerts: prev.alerts.map((a) =>
-        a.alertId === params.alertId
-          ? {
-              ...a,
-              status: "acknowledged",
-              acknowledgedBy: session?.subjectId ?? "admin-preview",
-            }
-          : a,
-      ),
-    }));
-    showToast(session ? "ok" : "warn", `告警 ${params.alertId} 已确认闭环`);
+    const active = requireSession();
+    await adminMutations.ackAlertEvent(params, active.accessToken);
+    showToast("ok", `告警 ${params.alertId} 已确认闭环`);
+    await refreshAll(active);
   };
 
   const handleReplayDeadLetter = async (params: { deadLetterId: string; note: string }) => {
-    if (session) {
-      await adminMutations.replayDeadLetter(params, session.accessToken);
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      deadLetters: prev.deadLetters.map((d) =>
-        d.id === params.deadLetterId
-          ? {
-              ...d,
-              status: "replayed",
-              replayedBy: session?.subjectId ?? "admin-preview",
-              replayedAtMs: Date.now(),
-            }
-          : d,
-      ),
-    }));
-    showToast(session ? "ok" : "warn", `死信 ${params.deadLetterId} 已受控重放`);
+    const active = requireSession();
+    await adminMutations.replayDeadLetter(params, active.accessToken);
+    showToast("ok", `死信 ${params.deadLetterId} 已受控重放`);
+    await refreshAll(active);
   };
 
   const handleForceRotateAgent = async (params: {
@@ -394,18 +308,10 @@ export function AdminConsole({
     executionNetwork: NetworkModeLabel;
     reason: string;
   }) => {
-    if (session) {
-      await adminMutations.forceRotateAgent(params, session.accessToken);
-    }
-    setSnapshot((prev) => ({
-      ...prev,
-      agents: prev.agents.map((ag) =>
-        ag.accountId === params.accountId
-          ? { ...ag, renewState: "rotating", lastRotatedAtMs: Date.now() }
-          : ag,
-      ),
-    }));
-    showToast(session ? "ok" : "warn", `账户 ${params.accountId} 已触发 30d Agent 强制轮换`);
+    const active = requireSession();
+    await adminMutations.forceRotateAgent(params, active.accessToken);
+    showToast("ok", `账户 ${params.accountId} 已提交 30d Agent 强制轮换`);
+    await refreshAll(active);
   };
 
   const currentNav = ADMIN_NAV_ITEMS.find((n) => n.id === activeModule) ?? {
@@ -491,8 +397,12 @@ export function AdminConsole({
               label={gatewayOnline ? "网关在线" : gatewayLabel}
             />
             <StatusBadge
-              tone={dataSource === "live" ? "online" : "pending"}
-              label={dataSource === "live" ? "实时数据" : "演练快照"}
+              tone={
+                dataSource === "live" ? "online" : dataSource === "error" ? "offline" : "pending"
+              }
+              label={
+                dataSource === "live" ? "实时数据" : dataSource === "error" ? "接口异常" : "待登录"
+              }
             />
             <Button
               variant="secondary"
@@ -560,6 +470,7 @@ export function AdminConsole({
             <RadarModule
               rulesets={snapshot.rulesets}
               candidates={snapshot.candidates}
+              canMutate={canMutate}
               onRequestConfirm={setConfirmReq}
               onTriggerRescore={handleTriggerRescore}
             />
@@ -570,6 +481,7 @@ export function AdminConsole({
               sources={snapshot.intelSources}
               taxonomies={snapshot.intelTaxonomies}
               runtimeConfigs={snapshot.runtimeConfigs}
+              canMutate={canMutate}
               onRequestConfirm={setConfirmReq}
               onSaveRuntimeConfig={handleSaveRuntimeConfig}
             />
@@ -580,6 +492,7 @@ export function AdminConsole({
               skills={snapshot.promptSkills}
               cacheEntries={snapshot.promptCacheEntries}
               quota={snapshot.geminiQuota}
+              canMutate={canMutate}
               onRequestConfirm={setConfirmReq}
               onActivateSkill={handleActivateSkill}
             />
@@ -589,6 +502,7 @@ export function AdminConsole({
             <ResearchModule
               experiments={snapshot.experiments}
               proposals={snapshot.proposals}
+              canMutate={canMutate}
               onRequestConfirm={setConfirmReq}
               onSubmitReleaseProposal={handleSubmitReleaseProposal}
               onApproveProposal={handleApproveProposal}
@@ -603,6 +517,7 @@ export function AdminConsole({
               deadLetters={snapshot.deadLetters}
               agents={snapshot.agents}
               nowMs={initialNowMs ?? snapshot.observedAtMs}
+              canMutate={canMutate}
               onRequestConfirm={setConfirmReq}
               onAckAlert={handleAckAlert}
               onReplayDeadLetter={handleReplayDeadLetter}

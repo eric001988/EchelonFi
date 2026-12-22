@@ -494,3 +494,84 @@ func TestHMACRoundTripperHeadersVerified(t *testing.T) {
 		t.Fatalf("expected 200 from hmac middleware, got %d", resp.StatusCode)
 	}
 }
+
+func TestStreamingInterceptorAuthAndRevocation(t *testing.T) {
+	priv, jwk := makeRSAKeyPair(t, "stream-kid")
+	jwksJSON, _ := json.Marshal(JWKSDocument{Keys: []JWKEntry{jwk}})
+	revStore := NewMemoryRevocationStore(time.Now)
+	verifier := NewJWTVerifier(JWTVerifierConfig{
+		Issuer:      "echelon-vault",
+		Audience:    "echelon-gateway",
+		Revocations: revStore,
+	})
+	if err := verifier.LoadStaticJWKS(jwksJSON); err != nil {
+		t.Fatalf("load jwks: %v", err)
+	}
+	gw := NewGateway(Dependencies{
+		Verifier: verifier,
+		Revoker:  revStore,
+	})
+	mux := http.NewServeMux()
+	gw.Mount(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// 1. Streaming 未登录必须经拦截器返回 Unauthenticated。
+	streamCli := appconnect.NewStreamTicketServiceClient(srv.Client(), srv.URL)
+	st, err := streamCli.WatchMyEvents(context.Background(), connect.NewRequest(&app.WatchMyEventsRequest{
+		Topics: []string{"order.user"},
+	}))
+	if err == nil {
+		if !st.Receive() {
+			err = st.Err()
+		}
+		_ = st.Close()
+	}
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("expected unauthenticated for WatchMyEvents without token, got %v", err)
+	}
+
+	// 2. Streaming 普通用户访问 admin 流必须被 RBAC 拦截返回 PermissionDenied。
+	userTok := signTestJWT(t, priv, "stream-kid", "user-1", "jti-user-1", []string{"user"}, time.Now().Add(10*time.Minute))
+	admCli := adminconnect.NewOpsAdminServiceClient(srv.Client(), srv.URL)
+	admReq := connect.NewRequest(&admin.WatchJobLogsRequest{TaskId: "t-1"})
+	admReq.Header().Set("Authorization", "Bearer "+userTok)
+	admSt, admErr := admCli.WatchJobLogs(context.Background(), admReq)
+	if admErr == nil {
+		if !admSt.Receive() {
+			admErr = admSt.Err()
+		}
+		_ = admSt.Close()
+	}
+	if connect.CodeOf(admErr) != connect.CodePermissionDenied {
+		t.Fatalf("expected permission_denied for user calling WatchJobLogs, got %v", admErr)
+	}
+
+	// 3. RefreshSession 拒绝无 token_type=refresh 的 access_token，Logout 真实吊销 jti。
+	authCli := publicconnect.NewAuthServiceClient(srv.Client(), srv.URL)
+	_, refErr := authCli.RefreshSession(context.Background(), connect.NewRequest(&public.RefreshSessionRequest{
+		RefreshToken: userTok,
+	}))
+	if connect.CodeOf(refErr) != connect.CodeUnauthenticated {
+		t.Fatalf("expected unauthenticated when refreshing with access token, got %v", refErr)
+	}
+	logoutReq := connect.NewRequest(&public.LogoutRequest{})
+	logoutReq.Header().Set("Authorization", "Bearer "+userTok)
+	logoutResp, lErr := authCli.Logout(context.Background(), logoutReq)
+	if lErr != nil || !logoutResp.Msg.GetRevoked() {
+		t.Fatalf("expected logout revoked=true, got resp=%v err=%v", logoutResp, lErr)
+	}
+	if revoked, _ := revStore.IsTokenRevoked(context.Background(), "jti-user-1"); !revoked {
+		t.Fatalf("expected jti-user-1 to be revoked after logout")
+	}
+
+	// 4. Typed nil response 不得在 observability 拦截器中触发 panic。
+	chain := NewInterceptorChain(InterceptorDeps{Verifier: verifier})
+	var typedNil *connect.Response[public.GetSystemBannerResponse]
+	wrapped := chain[0].WrapUnary(func(_ context.Context, _ connect.AnyRequest) (connect.AnyResponse, error) {
+		return typedNil, nil
+	})
+	if _, wErr := wrapped(context.Background(), connect.NewRequest(&public.GetSystemBannerRequest{})); wErr != nil {
+		t.Fatalf("unexpected error on typed nil response: %v", wErr)
+	}
+}

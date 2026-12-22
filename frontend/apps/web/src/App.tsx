@@ -6,7 +6,8 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AccountBalanceBar } from "./components/AccountBalanceBar.js";
 import { BacktestPanel } from "./components/BacktestPanel.js";
 import { CopyConsolePanel } from "./components/CopyConsolePanel.js";
 import { DecisionDetailDrawer } from "./components/DecisionDetailDrawer.js";
@@ -20,17 +21,29 @@ import {
   createBacktestJob,
   createCopySubscription,
   ensureTradingAccounts,
+  fetchAgentHealth,
+  fetchDecisionDetail,
   fetchIntelEvents,
   fetchMacroIndices,
+  fetchMyOrders,
   fetchMyProfile,
+  fetchMySubscriptions,
   fetchPublicLeaderboard,
+  fetchSystemBanner,
+  fetchWatchedTraders,
+  getBacktestJob,
   issueSiweNonce,
   issueStreamTicket,
+  listBacktestOperations,
   logoutSession,
+  pauseCopySubscription,
+  refreshAuthSession,
+  setUnauthorizedHandler,
   stopCopySubscription,
   verifySiweSignature,
 } from "./lib/api.js";
-import { createIdempotencyKey, filterEligibleTraders } from "./lib/format.js";
+import { createIdempotencyKey, filterEligibleTraders, protoBandToLocal } from "./lib/format.js";
+import { fetchHlAccountStates, networkToProtoEnum, protoEnumToNetwork } from "./lib/hlInfo.js";
 import {
   DEMO_COPY_OPERATIONS,
   DEMO_INTEL_EVENTS,
@@ -41,14 +54,18 @@ import {
 import { connectStreamSocket } from "./lib/ws.js";
 import type {
   ActiveCopySubscription,
-  BacktestStagePreset,
+  BacktestStartParams,
   CopyOperationRecord,
+  DataSourceMode,
   DecisionDetailRecord,
+  ExecutionNetwork,
   FundingAccountState,
+  HlPortfolioState,
   IntelEventRecord,
   MacroIndexItem,
   StreamConnectionState,
   StreamNotification,
+  SystemBannerState,
   TerminalTab,
   WalletSession,
   WhaleCandidate,
@@ -56,31 +73,116 @@ import type {
 
 const queryClient = new QueryClient();
 const MAX_WHALE_SELECTION = 8;
+const PUBLIC_POLL_INTERVAL_MS = 30_000;
+const ARBITRUM_CHAIN_ID = 42161;
+const NETWORK_STORAGE_KEY = "echelonfi_network";
+
+const EMPTY_PORTFOLIO: HlPortfolioState = {
+  loading: false,
+  error: null,
+  walletHl: null,
+  fundingHl: null,
+  copyHl: null,
+  updatedAtMs: 0,
+};
+
+function readInitialNetwork(): ExecutionNetwork {
+  if (typeof window === "undefined") {
+    return "mainnet";
+  }
+  try {
+    const saved = window.localStorage.getItem(NETWORK_STORAGE_KEY);
+    return saved === "testnet" ? "testnet" : "mainnet";
+  } catch {
+    return "mainnet";
+  }
+}
 
 export interface TerminalWorkspaceProps {
   readonly initialTab?: TerminalTab;
+  readonly initialNetwork?: ExecutionNetwork;
   readonly initialSession?: WalletSession | null;
   readonly initialFundingAccount?: FundingAccountState | null;
   readonly initialRawWhales?: readonly WhaleCandidate[];
 }
 
+function resolveBacktestTimeRange(params: BacktestStartParams): { startMs: number; endMs: number } {
+  if (params.stage === "custom" && params.customStart && params.customEnd) {
+    const startMs = Date.parse(`${params.customStart}T00:00:00Z`);
+    const endMs = Date.parse(`${params.customEnd}T23:59:59Z`);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      return { startMs, endMs };
+    }
+  }
+  const endMs = Date.now();
+  const lookbackDays =
+    params.stage === "7d" ? 7 : params.stage === "1m" ? 30 : params.stage === "3m" ? 90 : 180;
+  return { startMs: endMs - lookbackDays * 86_400_000, endMs };
+}
+
+function extractPromptMeta(rawJson: string | undefined): {
+  promptText?: string;
+  rawResponse?: string;
+  modelName?: string;
+  latencyMs?: number;
+} {
+  if (!rawJson) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    return {
+      promptText: typeof parsed.prompt_text === "string" ? parsed.prompt_text : undefined,
+      rawResponse:
+        typeof parsed.raw_response === "string"
+          ? parsed.raw_response
+          : parsed.raw_response
+            ? JSON.stringify(parsed.raw_response, null, 2)
+            : undefined,
+      modelName: typeof parsed.model_name === "string" ? parsed.model_name : undefined,
+      latencyMs:
+        typeof parsed.latency_ms === "number" && Number.isFinite(parsed.latency_ms)
+          ? parsed.latency_ms
+          : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export function TerminalWorkspace({
   initialTab = "radar",
+  initialNetwork,
   initialSession = null,
   initialFundingAccount = null,
-  initialRawWhales = DEMO_RAW_WHALE_POOL,
+  initialRawWhales = [],
 }: TerminalWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<TerminalTab>(initialTab);
-  const [gatewayOnline, setGatewayOnline] = useState(false);
-  const [session, setSession] = useState<WalletSession | null>(initialSession);
-  const [fundingAccount, setFundingAccount] = useState<FundingAccountState | null>(
-    initialFundingAccount,
+  const [network, setNetwork] = useState<ExecutionNetwork>(
+    () => initialNetwork ?? readInitialNetwork(),
   );
+  const [gatewayOnline, setGatewayOnline] = useState(false);
+  const [dataMode, setDataMode] = useState<DataSourceMode>("offline");
+  const [systemBanner, setSystemBanner] = useState<SystemBannerState | null>(null);
+  const [session, setSession] = useState<WalletSession | null>(initialSession);
+  const [profileAccounts, setProfileAccounts] = useState<readonly FundingAccountState[]>(() =>
+    initialFundingAccount ? [initialFundingAccount] : [],
+  );
+  const [agentMeta, setAgentMeta] = useState<{
+    agentAddress?: string;
+    agentValidUntilMs?: number;
+    agentStatus?: string;
+  }>({});
+  const [portfolio, setPortfolio] = useState<HlPortfolioState>(EMPTY_PORTFOLIO);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [walletBusy, setWalletBusy] = useState(false);
   const [walletError, setWalletError] = useState<string | null>(null);
 
+  // 严格默认空数组，绝不在未明确进入演示模式前静默展示 DEMO_* 假数据
   const [rawWhales, setRawWhales] = useState<readonly WhaleCandidate[]>(initialRawWhales);
+  const [radarObservedAtMs, setRadarObservedAtMs] = useState(0);
+  const [radarLoading, setRadarLoading] = useState(false);
+  const [radarError, setRadarError] = useState<string | null>(null);
   const [selectedAddresses, setSelectedAddresses] = useState<readonly string[]>(() =>
     filterEligibleTraders(initialRawWhales)
       .slice(0, 2)
@@ -88,15 +190,16 @@ export function TerminalWorkspace({
   );
 
   const [activeSubscription, setActiveSubscription] = useState<ActiveCopySubscription | null>(null);
-  const [copyOperations, setCopyOperations] =
-    useState<readonly CopyOperationRecord[]>(DEMO_COPY_OPERATIONS);
-  const [macroIndices, setMacroIndices] = useState<readonly MacroIndexItem[]>(DEMO_MACRO_INDICES);
-  const [intelEvents, setIntelEvents] = useState<readonly IntelEventRecord[]>(DEMO_INTEL_EVENTS);
+  const [copyOperations, setCopyOperations] = useState<readonly CopyOperationRecord[]>([]);
+  const [macroIndices, setMacroIndices] = useState<readonly MacroIndexItem[]>([]);
+  const [intelEvents, setIntelEvents] = useState<readonly IntelEventRecord[]>([]);
+  const [intelLoading, setIntelLoading] = useState(false);
+  const [intelError, setIntelError] = useState<string | null>(null);
   const [streamState, setStreamState] = useState<StreamConnectionState>("disconnected");
-  const [notifications, setNotifications] =
-    useState<readonly StreamNotification[]>(DEMO_STREAM_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<readonly StreamNotification[]>([]);
   const [activeDecision, setActiveDecision] = useState<DecisionDetailRecord | null>(null);
   const [toastText, setToastText] = useState<string | null>(null);
+  const refreshingSessionRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToastText(msg);
@@ -105,77 +208,294 @@ export function TerminalWorkspace({
     }, 3200);
   }, []);
 
+  // 按当前全局网络筛选托管账户（同时支持未标注网络的初始测试对象）
+  const { fundingAccount, primaryCopyAccount } = useMemo(() => {
+    const matched = profileAccounts.filter((acc) => {
+      const accNet = protoEnumToNetwork(acc.executionNetwork);
+      return accNet === null || accNet === network;
+    });
+    const fundingBase =
+      matched.find((acc) => acc.role === "funding") ??
+      profileAccounts.find((acc) => acc.role === "funding") ??
+      null;
+    const funding: FundingAccountState | null = fundingBase
+      ? { ...fundingBase, ...agentMeta }
+      : null;
+    const copy = matched.find((acc) => acc.role === "primary_copy") ?? null;
+    return { fundingAccount: funding, primaryCopyAccount: copy };
+  }, [profileAccounts, network, agentMeta]);
+
+  const realizedPnlUsd = useMemo(
+    () =>
+      copyOperations.reduce(
+        (acc, op) => acc + (Number.isFinite(op.realizedPnlUsd) ? op.realizedPnlUsd : 0),
+        0,
+      ),
+    [copyOperations],
+  );
+
+  const handleNetworkChange = useCallback(
+    (next: ExecutionNetwork) => {
+      setNetwork(next);
+      try {
+        window.localStorage.setItem(NETWORK_STORAGE_KEY, next);
+      } catch {
+        // 忽略无存储权限环境
+      }
+      showToast(`已切换至 Hyperliquid ${next.toUpperCase()}，正在刷新余额与账户状态`);
+    },
+    [showToast],
+  );
+
+  const refreshPortfolio = useCallback(
+    async (
+      targetNetwork: ExecutionNetwork,
+      walletAddr: string,
+      fundingAddr?: string,
+      copyAddr?: string,
+    ) => {
+      setPortfolio((prev) => ({ ...prev, loading: true, error: null }));
+      const states = await fetchHlAccountStates(targetNetwork, [walletAddr, fundingAddr, copyAddr]);
+      const walletHl = states[walletAddr.toLowerCase()] ?? null;
+      const fundingHl = fundingAddr ? (states[fundingAddr.toLowerCase()] ?? null) : null;
+      const copyHl = copyAddr ? (states[copyAddr.toLowerCase()] ?? null) : null;
+
+      const errors = [walletHl?.error, fundingHl?.error, copyHl?.error].filter(Boolean) as string[];
+      setPortfolio({
+        loading: false,
+        error: errors.length > 0 ? errors.join("；") : null,
+        walletHl,
+        fundingHl,
+        copyHl,
+        updatedAtMs: Date.now(),
+      });
+    },
+    [],
+  );
+
   const eligibleWhales = useMemo(() => filterEligibleTraders(rawWhales), [rawWhales]);
 
-  // 探测网关健康并加载公开数据（离线时自动使用脱敏演示数据并显著标识）
-  useEffect(() => {
-    let active = true;
-    const bootstrap = async () => {
-      const healthy = await checkGatewayHealth();
-      if (!active) return;
-      setGatewayOnline(healthy);
-      if (!healthy) {
+  const loadPublicData = useCallback(async () => {
+    setRadarLoading(true);
+    setIntelLoading(true);
+    setRadarError(null);
+    setIntelError(null);
+
+    const healthy = await checkGatewayHealth();
+    setGatewayOnline(healthy);
+    if (!healthy) {
+      setDataMode((prev) => (prev === "demo" ? "demo" : "offline"));
+      setRadarLoading(false);
+      setIntelLoading(false);
+      return;
+    }
+
+    setDataMode((prev) => (prev === "demo" ? "demo" : "live"));
+    const [banner, lb, macros, evs] = await Promise.allSettled([
+      fetchSystemBanner(),
+      fetchPublicLeaderboard(),
+      fetchMacroIndices(),
+      fetchIntelEvents(),
+    ]);
+
+    if (banner.status === "fulfilled") {
+      setSystemBanner(banner.value);
+    }
+
+    if (lb.status === "fulfilled") {
+      setRadarObservedAtMs(lb.value.observedAtMs);
+      setRawWhales((prev) =>
+        session?.mode === "live" && prev.some((w) => !w.isMaskedAddress) ? prev : lb.value.entries,
+      );
+    } else {
+      setRadarError(lb.reason instanceof Error ? lb.reason.message : "榜单请求失败");
+    }
+
+    const intelErrs: string[] = [];
+    if (macros.status === "fulfilled") {
+      setMacroIndices(macros.value);
+    } else {
+      intelErrs.push(macros.reason instanceof Error ? macros.reason.message : "宏观指数请求失败");
+    }
+    if (evs.status === "fulfilled") {
+      setIntelEvents(evs.value);
+    } else {
+      intelErrs.push(evs.reason instanceof Error ? evs.reason.message : "风险事件请求失败");
+    }
+    if (intelErrs.length > 0) {
+      setIntelError(intelErrs.join("；"));
+    }
+
+    setRadarLoading(false);
+    setIntelLoading(false);
+  }, [session?.mode]);
+
+  const loadAuthenticatedData = useCallback(
+    async (liveSession: WalletSession, targetNetwork: ExecutionNetwork) => {
+      if (liveSession.mode !== "live") {
         return;
       }
-      const [lb, macros, evs] = await Promise.allSettled([
-        fetchPublicLeaderboard(),
-        fetchMacroIndices(),
-        fetchIntelEvents(),
+      const execNet = networkToProtoEnum(targetNetwork);
+      const [profileRes, watchedRes, subsRes, ordersRes] = await Promise.allSettled([
+        fetchMyProfile(liveSession.accessToken),
+        fetchWatchedTraders(liveSession.accessToken, systemBanner?.defaultSignalNetwork),
+        fetchMySubscriptions(liveSession.accessToken),
+        fetchMyOrders(liveSession.accessToken),
       ]);
-      if (!active) return;
-      if (lb.status === "fulfilled" && lb.value.length > 0) {
-        setRawWhales(lb.value);
-      }
-      if (macros.status === "fulfilled" && macros.value.length > 0) {
-        setMacroIndices(macros.value);
-      }
-      if (evs.status === "fulfilled" && evs.value.length > 0) {
-        setIntelEvents(evs.value);
-      }
-    };
-    void bootstrap();
-    return () => {
-      active = false;
-    };
-  }, []);
 
-  // 仅真实网关会话下签发一次性 Ticket 并通过 AuthFrame 连接 /ws/stream
+      let nextFundingAddr: string | undefined;
+      let nextCopyAddr: string | undefined;
+
+      if (profileRes.status === "fulfilled") {
+        const accounts = profileRes.value.accounts;
+        setProfileAccounts(accounts);
+        const netMatches = accounts.filter((acc) => {
+          const accNet = protoEnumToNetwork(acc.executionNetwork);
+          return accNet === null || accNet === targetNetwork;
+        });
+        const fAcc =
+          netMatches.find((a) => a.role === "funding") ??
+          accounts.find((a) => a.role === "funding");
+        const cAcc = netMatches.find((a) => a.role === "primary_copy");
+        nextFundingAddr = fAcc?.address || profileRes.value.fundingAddress || undefined;
+        nextCopyAddr = cAcc?.address || undefined;
+
+        if (fAcc?.provisioned && fAcc.accountId) {
+          const agent = await fetchAgentHealth(
+            liveSession.accessToken,
+            fAcc.accountId,
+            execNet,
+          ).catch(() => null);
+          if (agent) {
+            setAgentMeta({
+              agentAddress: agent.agentAddress || undefined,
+              agentValidUntilMs: agent.validUntilMs || undefined,
+              agentStatus: agent.status,
+            });
+          }
+        }
+      } else {
+        showToast(
+          `加载账户档案失败：${profileRes.reason instanceof Error ? profileRes.reason.message : "未知错误"}`,
+        );
+      }
+
+      if (watchedRes.status === "fulfilled" && watchedRes.value.length > 0) {
+        setRawWhales(watchedRes.value);
+        setRadarObservedAtMs(Date.now());
+        setRadarError(null);
+      }
+
+      if (subsRes.status === "fulfilled") {
+        const preferred =
+          subsRes.value.find((s) => s.status === "active") ??
+          subsRes.value.find((s) => s.status === "paused") ??
+          null;
+        setActiveSubscription(preferred);
+      }
+
+      if (ordersRes.status === "fulfilled") {
+        setCopyOperations(ordersRes.value);
+      }
+
+      await refreshPortfolio(
+        targetNetwork,
+        liveSession.walletAddress,
+        nextFundingAddr,
+        nextCopyAddr,
+      );
+    },
+    [refreshPortfolio, showToast, systemBanner?.defaultSignalNetwork],
+  );
+
+  // 初次加载与 30s 定期刷新公开数据（演示模式不覆盖）
+  useEffect(() => {
+    if (session?.mode === "demo") {
+      return;
+    }
+    void loadPublicData();
+    const timer = globalThis.setInterval(() => {
+      void loadPublicData();
+    }, PUBLIC_POLL_INTERVAL_MS);
+    return () => {
+      globalThis.clearInterval(timer);
+    };
+  }, [loadPublicData, session?.mode]);
+
+  // 登录态切换网络时自动重新拉取当前网络链上余额、持仓与 Agent 状态
+  useEffect(() => {
+    if (session?.mode !== "live") {
+      return;
+    }
+    void refreshPortfolio(
+      network,
+      session.walletAddress,
+      fundingAccount?.address,
+      primaryCopyAccount?.address,
+    );
+  }, [network, session, fundingAccount?.address, primaryCopyAccount?.address, refreshPortfolio]);
+
+  // 注册统一 401 处理器：优先尝试 RefreshSession，失败则提示并退登清理状态
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (session?.mode !== "live" || refreshingSessionRef.current) {
+        return;
+      }
+      refreshingSessionRef.current = true;
+      void refreshAuthSession(session.refreshToken)
+        .then((refreshed) => {
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  accessToken: refreshed.accessToken,
+                  expiresAtMs: refreshed.expiresAtMs,
+                }
+              : null,
+          );
+        })
+        .catch(() => {
+          setSession(null);
+          setProfileAccounts([]);
+          setAgentMeta({});
+          setPortfolio(EMPTY_PORTFOLIO);
+          setActiveSubscription(null);
+          setCopyOperations([]);
+          setNotifications([]);
+          setStreamState("disconnected");
+          showToast("登录会话已过期，请重新连接钱包完成 SIWE 签名");
+        })
+        .finally(() => {
+          refreshingSessionRef.current = false;
+        });
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [session, showToast]);
+
+  // 仅真实网关会话下签发一次性 Ticket 并通过 createEchelonStreamClient 连接 /ws/stream
   useEffect(() => {
     if (session?.mode !== "live" || !gatewayOnline) {
       return;
     }
-    let disconnect: (() => void) | undefined;
-    let cancelled = false;
-
-    const connect = async () => {
-      try {
-        const ticketResp = await issueStreamTicket(session.accessToken, [
-          "copy.fill",
-          "decision.eval",
-          "account.events",
-        ]);
-        if (cancelled) return;
-        disconnect = connectStreamSocket({
-          ticket: ticketResp.ticket,
-          topics: ticketResp.acceptedTopics,
-          onStateChange: setStreamState,
-          onEvent: (note) => {
-            setNotifications((prev) => [note, ...prev].slice(0, 40));
-          },
-        });
-      } catch {
-        if (!cancelled) {
-          setStreamState("degraded");
-        }
-      }
-    };
-
-    void connect();
-    return () => {
-      cancelled = true;
-      disconnect?.();
-    };
-  }, [session, gatewayOnline]);
+    const topics = ["copy.fill", "decision.eval", "account.events"];
+    const disconnect = connectStreamSocket({
+      getTicket: async () => {
+        const resp = await issueStreamTicket(session.accessToken, topics);
+        return resp.ticket;
+      },
+      topics,
+      onStateChange: setStreamState,
+      onEvent: (note) => {
+        setNotifications((prev) => [note, ...prev].slice(0, 40));
+      },
+      onBusinessEvent: () => {
+        void loadAuthenticatedData(session, network);
+      },
+    });
+    return disconnect;
+  }, [session, gatewayOnline, network, loadAuthenticatedData]);
 
   const handleToggleSelectWhale = (address: string) => {
     setSelectedAddresses((prev) => {
@@ -208,20 +528,34 @@ export function TerminalWorkspace({
       if (!address) {
         throw new Error("未获取到钱包地址");
       }
-      const challenge = await issueSiweNonce(address);
+
+      let chainId = ARBITRUM_CHAIN_ID;
+      try {
+        const chainHex = (await provider.request({ method: "eth_chainId" })) as string;
+        const parsed = Number.parseInt(chainHex, 16);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          chainId = parsed;
+        }
+      } catch {
+        chainId = ARBITRUM_CHAIN_ID;
+      }
+      if (chainId !== ARBITRUM_CHAIN_ID) {
+        showToast(`当前钱包链 ID 为 ${chainId}（推荐切换至 Arbitrum ${ARBITRUM_CHAIN_ID}）`);
+      }
+
+      const challenge = await issueSiweNonce(address, chainId);
       const signature = (await provider.request({
         method: "personal_sign",
         params: [challenge.message, address],
       })) as string;
-      const newSession = await verifySiweSignature(challenge.message, signature);
+      const newSession = await verifySiweSignature(challenge.message, signature, chainId);
       setSession(newSession);
-
-      const profile = await fetchMyProfile(newSession.accessToken).catch(() => null);
-      if (profile) {
-        setFundingAccount(profile.fundingAccount);
-      }
+      setDataMode("live");
+      setCopyOperations([]);
+      setNotifications([]);
+      await loadAuthenticatedData(newSession, network);
       setWalletModalOpen(false);
-      showToast("SIWE 登录成功，正在后台同步资金账户状态");
+      showToast(`SIWE 登录成功，已同步 HL ${network.toUpperCase()} 真实余额与业务数据`);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : "钱包登录失败，请重试");
     } finally {
@@ -231,22 +565,42 @@ export function TerminalWorkspace({
 
   const handleEnterDemoSession = () => {
     setWalletError(null);
+    setDataMode("demo");
+    setRawWhales(DEMO_RAW_WHALE_POOL);
+    setRadarObservedAtMs(Date.now());
+    setRadarError(null);
+    setSelectedAddresses(
+      filterEligibleTraders(DEMO_RAW_WHALE_POOL)
+        .slice(0, 2)
+        .map((w) => w.address),
+    );
+    setCopyOperations(DEMO_COPY_OPERATIONS);
+    setMacroIndices(DEMO_MACRO_INDICES);
+    setIntelEvents(DEMO_INTEL_EVENTS);
+    setIntelError(null);
+    setNotifications(DEMO_STREAM_NOTIFICATIONS);
     setSession({
       accessToken: "",
       walletAddress: "0x8a42c19d70e5b31a4c9f6e8d12b4a709c3e5f812",
+      chainId: ARBITRUM_CHAIN_ID,
       expiresAtMs: Date.now() + 3_600_000,
       mode: "demo",
     });
-    setFundingAccount({
-      accountId: "demo-funding",
-      role: "funding",
-      address: "0x8a42c19d70e5b31a4c9f6e8d12b4a709c3e5f812",
-      availableUsdc: 12480.5,
-      marginUsedUsdc: 0,
-      provisioned: true,
-    });
+    setProfileAccounts([
+      {
+        accountId: "demo-funding",
+        role: "funding",
+        address: "0x8a42c19d70e5b31a4c9f6e8d12b4a709c3e5f812",
+        executionNetwork: networkToProtoEnum(network),
+        availableUsdc: 12480.5,
+        marginUsedUsdc: 0,
+        provisioned: true,
+      },
+    ]);
+    setAgentMeta({});
+    setPortfolio(EMPTY_PORTFOLIO);
     setWalletModalOpen(false);
-    showToast("已进入本地演示会话（模拟账户数据，不会产生真实下单）");
+    showToast("已进入本地演示会话（模拟数据，不会产生真实下单）");
   };
 
   const handleProvisionAccount = async () => {
@@ -254,20 +608,43 @@ export function TerminalWorkspace({
     setWalletBusy(true);
     setWalletError(null);
     try {
+      const execNet = networkToProtoEnum(network);
       if (session.mode === "live" && gatewayOnline) {
-        const account = await ensureTradingAccounts(session.accessToken);
-        setFundingAccount(account);
+        const result = await ensureTradingAccounts(session.accessToken, execNet);
+        setProfileAccounts((prev) => {
+          const rest = prev.filter((acc) => protoEnumToNetwork(acc.executionNetwork) !== network);
+          return [
+            ...rest,
+            { ...result.fundingAccount, executionNetwork: execNet },
+            ...(result.primaryCopyAccount
+              ? [{ ...result.primaryCopyAccount, executionNetwork: execNet }]
+              : []),
+          ];
+        });
+        setAgentMeta({
+          agentAddress: result.fundingAccount.agentAddress,
+          agentValidUntilMs: result.fundingAccount.agentValidUntilMs,
+        });
+        await refreshPortfolio(
+          network,
+          session.walletAddress,
+          result.fundingAccount.address,
+          result.primaryCopyAccount?.address,
+        );
       } else {
-        setFundingAccount((prev) => ({
-          accountId: prev?.accountId ?? "demo-funding",
-          role: "funding",
-          address: prev?.address ?? session.walletAddress,
-          availableUsdc: prev?.availableUsdc ?? 0,
-          marginUsedUsdc: prev?.marginUsedUsdc ?? 0,
-          provisioned: true,
-        }));
+        setProfileAccounts([
+          {
+            accountId: "demo-funding",
+            role: "funding",
+            address: session.walletAddress,
+            executionNetwork: execNet,
+            availableUsdc: fundingAccount?.availableUsdc ?? 0,
+            marginUsedUsdc: 0,
+            provisioned: true,
+          },
+        ]);
       }
-      showToast("托管子账户与授权已静默就绪");
+      showToast(`HL ${network.toUpperCase()} 托管子账户与授权已就绪`);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : "开通账户失败");
     } finally {
@@ -276,28 +653,54 @@ export function TerminalWorkspace({
   };
 
   const handleSimulateDeposit = (amountUsd: number) => {
-    setFundingAccount((prev) => ({
-      accountId: prev?.accountId ?? "demo-funding",
-      role: "funding",
-      address: prev?.address ?? session?.walletAddress ?? "",
-      availableUsdc: (prev?.availableUsdc ?? 0) + amountUsd,
-      marginUsedUsdc: prev?.marginUsedUsdc ?? 0,
-      provisioned: true,
-    }));
+    if (session?.mode !== "demo") {
+      return;
+    }
+    setProfileAccounts((prev) =>
+      prev.length > 0
+        ? prev.map((acc) =>
+            acc.role === "funding"
+              ? { ...acc, availableUsdc: acc.availableUsdc + amountUsd, provisioned: true }
+              : acc,
+          )
+        : [
+            {
+              accountId: "demo-funding",
+              role: "funding",
+              address: session.walletAddress,
+              availableUsdc: amountUsd,
+              marginUsedUsdc: 0,
+              provisioned: true,
+            },
+          ],
+    );
     showToast(`演示资金已增加 $${amountUsd.toFixed(2)} USDC`);
   };
 
   const handleLogout = async () => {
     setWalletBusy(true);
+    setWalletError(null);
     try {
       if (session?.mode === "live" && gatewayOnline) {
-        await logoutSession(session.accessToken).catch(() => undefined);
+        await logoutSession(session.accessToken).catch((err) => {
+          showToast(`注销通知网关失败：${err instanceof Error ? err.message : "已清除本地会话"}`);
+        });
       }
       setSession(null);
-      setFundingAccount(null);
+      setProfileAccounts([]);
+      setAgentMeta({});
+      setPortfolio(EMPTY_PORTFOLIO);
       setActiveSubscription(null);
+      setCopyOperations([]);
+      setNotifications([]);
+      setSelectedAddresses([]);
+      setRawWhales([]);
+      setMacroIndices([]);
+      setIntelEvents([]);
+      setDataMode(gatewayOnline ? "live" : "offline");
       setStreamState("disconnected");
       setWalletModalOpen(false);
+      void loadPublicData();
     } finally {
       setWalletBusy(false);
     }
@@ -308,7 +711,10 @@ export function TerminalWorkspace({
   ) => {
     let subscriptionId = createIdempotencyKey("sub-demo");
     if (session?.mode === "live" && gatewayOnline) {
-      const resp = await createCopySubscription(session.accessToken, config);
+      const resp = await createCopySubscription(session.accessToken, config, {
+        signalNetwork: systemBanner?.defaultSignalNetwork ?? "NETWORK_MODE_MAINNET",
+        executionNetwork: networkToProtoEnum(network),
+      });
       subscriptionId = resp.subscriptionId;
     }
     setActiveSubscription({
@@ -317,10 +723,17 @@ export function TerminalWorkspace({
       status: "active",
       createdAtMs: Date.now(),
     });
-    showToast("智能跟单已启动，后台正在静默管理子账户划转与风控");
+    showToast(`智能跟单已在 HL ${network.toUpperCase()} 启动`);
+    if (session?.mode === "live" && gatewayOnline) {
+      await loadAuthenticatedData(session, network);
+    }
   };
 
-  const handlePauseSubscription = () => {
+  const handlePauseSubscription = async () => {
+    if (!activeSubscription) return;
+    if (session?.mode === "live" && gatewayOnline) {
+      await pauseCopySubscription(session.accessToken, activeSubscription.subscriptionId);
+    }
     setActiveSubscription((prev) => (prev ? { ...prev, status: "paused" } : prev));
     showToast("已暂停新开仓，已有持仓平仓快轨继续运行");
   };
@@ -329,62 +742,130 @@ export function TerminalWorkspace({
     if (!activeSubscription) return;
     if (session?.mode === "live" && gatewayOnline) {
       await stopCopySubscription(session.accessToken, activeSubscription.subscriptionId, true);
+      setActiveSubscription((prev) => (prev ? { ...prev, status: "stopped" } : prev));
+      await loadAuthenticatedData(session, network);
+      showToast("已触发一键停止并平仓任务，正在同步真实订单流水");
+      return;
     }
     setActiveSubscription((prev) => (prev ? { ...prev, status: "stopped" } : prev));
-    setCopyOperations((prev) => {
-      const fallbackDecision = prev[0]?.decision ?? DEMO_COPY_OPERATIONS[0]?.decision;
-      if (!fallbackDecision) {
-        return prev;
-      }
-      return [
-        {
-          id: `op-stop-${Date.now()}`,
-          subscriptionId: activeSubscription.subscriptionId,
-          traderAddress: activeSubscription.targetTraderAddress,
-          coin: "ALL",
-          side: "SELL",
-          leg: "CLOSE",
-          price: 0,
-          size: 0,
-          notionalUsd: 0,
-          realizedPnlUsd: 0,
-          slippageBps: 0,
-          status: "filled",
-          executedAtMs: Date.now(),
-          decision: fallbackDecision,
-        },
-        ...prev,
-      ];
-    });
-    showToast("已触发一键停止并平仓任务");
+    showToast("演示订阅已停止（模拟模式不会生成虚假平仓决策记录）");
   };
 
-  const handleStartRemoteBacktest = async (params: {
-    traders: readonly string[];
-    stage: BacktestStagePreset;
-    initialEquityUsd: number;
-    decisionEnabled: boolean;
-  }): Promise<string | null> => {
-    if (session?.mode !== "live" || !gatewayOnline) {
-      return null;
+  const handleViewDecision = async (
+    decision: DecisionDetailRecord | undefined,
+    decisionId?: string,
+  ) => {
+    const resolvedId = decision?.decisionId ?? decisionId;
+    if (decision && (decision.promptText || session?.mode !== "live" || !gatewayOnline)) {
+      setActiveDecision(decision);
+      return;
     }
-    const endMs = Date.now();
-    const lookbackDays =
-      params.stage === "7d" ? 7 : params.stage === "1m" ? 30 : params.stage === "3m" ? 90 : 180;
-    const startMs = endMs - lookbackDays * 86_400_000;
+    if (!resolvedId || session?.mode !== "live" || !gatewayOnline) {
+      if (decision) {
+        setActiveDecision(decision);
+      }
+      return;
+    }
+    setActiveDecision(
+      decision
+        ? { ...decision, loading: true, error: undefined }
+        : {
+            decisionId: resolvedId,
+            signalId: "",
+            coin: "--",
+            side: "BUY",
+            action: "follow",
+            slippageBand: "normal",
+            maxOpenSlippageBps: 0,
+            cacheHit: false,
+            latencyMs: null,
+            degradedToRuleLayer: false,
+            modelName: "",
+            promptText: "",
+            responseJson: "{}",
+            decidedAtMs: 0,
+            loading: true,
+          },
+    );
     try {
-      const resp = await createBacktestJob(session.accessToken, {
-        name: `组合回测-${params.traders.length}位锦鲤`,
-        traders: params.traders,
-        startMs,
-        endMs,
-        initialEquityUsd: params.initialEquityUsd,
-        decisionEnabled: params.decisionEnabled,
+      const detail = await fetchDecisionDetail(session.accessToken, resolvedId);
+      const ansMeta = extractPromptMeta(detail.answersJson);
+      const attrMeta = extractPromptMeta(detail.attributionJson);
+      setActiveDecision({
+        decisionId: detail.summary?.decisionId ?? resolvedId,
+        signalId: detail.summary?.signalId ?? decision?.signalId ?? "",
+        coin: detail.summary?.coin ?? decision?.coin ?? "--",
+        side: decision?.side ?? "BUY",
+        action: (detail.summary?.action ?? decision?.action ?? "follow")
+          .toLowerCase()
+          .includes("skip")
+          ? "skip"
+          : "follow",
+        slippageBand: detail.summary?.slippageBand
+          ? protoBandToLocal(detail.summary.slippageBand)
+          : (decision?.slippageBand ?? "normal"),
+        maxOpenSlippageBps: Number(
+          detail.summary?.maxOpenSlippageBps ?? decision?.maxOpenSlippageBps ?? 0,
+        ),
+        cacheHit: Boolean(detail.summary?.cacheHit ?? decision?.cacheHit),
+        latencyMs:
+          detail.latencyMs ??
+          ansMeta.latencyMs ??
+          attrMeta.latencyMs ??
+          decision?.latencyMs ??
+          null,
+        degradedToRuleLayer: Boolean(
+          detail.summary?.degradedToRuleLayer ?? decision?.degradedToRuleLayer,
+        ),
+        modelName:
+          detail.modelName ?? ansMeta.modelName ?? attrMeta.modelName ?? decision?.modelName ?? "",
+        promptText:
+          detail.promptText ??
+          ansMeta.promptText ??
+          attrMeta.promptText ??
+          decision?.promptText ??
+          "",
+        responseJson: ansMeta.rawResponse ?? detail.answersJson ?? decision?.responseJson ?? "{}",
+        attributionJson: detail.attributionJson || undefined,
+        decidedAtMs: Number(detail.summary?.decidedAtMs ?? decision?.decidedAtMs ?? 0),
       });
-      return resp.jobId;
-    } catch {
-      return null;
+    } catch (err) {
+      setActiveDecision((prev) =>
+        prev
+          ? {
+              ...prev,
+              loading: false,
+              error: err instanceof Error ? err.message : "查询真实决策详情失败",
+            }
+          : null,
+      );
     }
+  };
+
+  const handleStartRemoteBacktest = async (params: BacktestStartParams): Promise<string> => {
+    if (session?.mode !== "live" || !gatewayOnline) {
+      throw new Error("请先连接浏览器钱包完成 SIWE 登录后再启动真实回测。");
+    }
+    const { startMs, endMs } = resolveBacktestTimeRange(params);
+    const resp = await createBacktestJob(session.accessToken, {
+      ...params,
+      network: params.network ?? network,
+      name: `组合回测-${params.traders.length}位锦鲤`,
+      startMs,
+      endMs,
+    });
+    return resp.jobId;
+  };
+
+  const handlePollRemoteBacktest = async (jobId: string, initialEquityUsd: number) => {
+    if (session?.mode !== "live" || !gatewayOnline) {
+      throw new Error("当前非真实网关会话");
+    }
+    const [job, trades] = await Promise.all([
+      getBacktestJob(session.accessToken, jobId),
+      listBacktestOperations(session.accessToken, jobId, initialEquityUsd),
+    ]);
+    return { job, trades };
   };
 
   const handleControlRemoteBacktest = async (
@@ -394,7 +875,7 @@ export function TerminalWorkspace({
     if (session?.mode !== "live" || !gatewayOnline) {
       return;
     }
-    await controlBacktestJob(session.accessToken, jobId, action).catch(() => undefined);
+    await controlBacktestJob(session.accessToken, jobId, action);
   };
 
   const handleOpenAccountStep = (step: "provision" | "deposit" | "copy") => {
@@ -410,8 +891,11 @@ export function TerminalWorkspace({
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        network={network}
+        onNetworkChange={handleNetworkChange}
         session={session}
         fundingAccount={fundingAccount}
+        walletTotalUsdc={portfolio.walletHl?.totalUsdc ?? null}
         gatewayOnline={gatewayOnline}
         streamState={streamState}
         selectedWhaleCount={selectedAddresses.length}
@@ -420,11 +904,37 @@ export function TerminalWorkspace({
         onOpenAccountStep={handleOpenAccountStep}
       />
 
+      <AccountBalanceBar
+        session={session}
+        network={network}
+        fundingAccount={fundingAccount}
+        primaryCopyAccount={primaryCopyAccount}
+        portfolio={portfolio}
+        realizedPnlUsd={realizedPnlUsd}
+        onRefresh={() => {
+          if (session?.mode === "live") {
+            void refreshPortfolio(
+              network,
+              session.walletAddress,
+              fundingAccount?.address,
+              primaryCopyAccount?.address,
+            );
+          }
+        }}
+        onOpenWalletModal={() => setWalletModalOpen(true)}
+      />
+
       <main className="mx-auto max-w-[1480px] px-4 py-5 sm:px-6 space-y-4">
-        {!gatewayOnline ? (
+        {dataMode === "demo" ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#38bdf8]/35 bg-[#38bdf8]/[0.08] px-3.5 py-2 text-xs text-[#38bdf8]">
+            <span>
+              当前为显式本地演示体验模式（模拟账户与脱敏演示数据），不会产生任何真实链上成交。
+            </span>
+          </div>
+        ) : !gatewayOnline ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/[0.07] px-3.5 py-2 text-xs text-[#f59e0b]">
             <span>
-              当前未检测到本地网关（127.0.0.1:4200），已切换至脱敏演示数据模式，所有跟单与回测操作不会产生真实链上成交。
+              当前未检测到后端网关连接，已停止展示演示假数据。请启动网关后刷新，或在钱包弹窗中显式进入「本地演示体验」。
             </span>
           </div>
         ) : null}
@@ -434,6 +944,11 @@ export function TerminalWorkspace({
             rawWhales={rawWhales}
             selectedAddresses={selectedAddresses}
             maxSelection={MAX_WHALE_SELECTION}
+            dataMode={dataMode}
+            observedAtMs={radarObservedAtMs}
+            loading={radarLoading}
+            errorMessage={radarError}
+            onRefresh={() => void loadPublicData()}
             onToggleSelect={handleToggleSelectWhale}
             onClearSelection={() => setSelectedAddresses([])}
             onSendToCopy={() => setActiveTab("copy")}
@@ -446,11 +961,17 @@ export function TerminalWorkspace({
             eligibleWhales={eligibleWhales}
             selectedAddresses={selectedAddresses}
             activeSubscription={activeSubscription}
+            fundingAccount={fundingAccount}
+            primaryCopyAccount={primaryCopyAccount}
+            portfolio={portfolio}
+            network={network}
+            isLiveSession={session?.mode === "live"}
+            defaultExecutionNetwork={networkToProtoEnum(network)}
             operations={copyOperations}
             onStartSubscription={handleStartSubscription}
             onPauseSubscription={handlePauseSubscription}
             onStopAndCloseAll={handleStopAndCloseAll}
-            onViewDecision={setActiveDecision}
+            onViewDecision={(dec, id) => void handleViewDecision(dec, id)}
           />
         ) : null}
 
@@ -459,10 +980,14 @@ export function TerminalWorkspace({
             eligibleWhales={eligibleWhales}
             selectedAddresses={selectedAddresses}
             maxTraders={MAX_WHALE_SELECTION}
+            network={network}
+            isLoggedIn={session?.mode === "live"}
+            onRequireLogin={() => setWalletModalOpen(true)}
             onUpdateTraders={setSelectedAddresses}
             onStartRemoteJob={handleStartRemoteBacktest}
+            onPollRemoteJob={handlePollRemoteBacktest}
             onControlRemoteJob={handleControlRemoteBacktest}
-            onViewDecision={setActiveDecision}
+            onViewDecision={(dec) => void handleViewDecision(dec)}
           />
         ) : null}
 
@@ -472,6 +997,9 @@ export function TerminalWorkspace({
             events={intelEvents}
             streamState={streamState}
             notifications={notifications}
+            loading={intelLoading}
+            errorMessage={intelError}
+            onRefresh={() => void loadPublicData()}
           />
         ) : null}
       </main>
@@ -487,8 +1015,11 @@ export function TerminalWorkspace({
 
       <WalletModal
         open={walletModalOpen}
+        network={network}
         session={session}
         fundingAccount={fundingAccount}
+        primaryCopyAccount={primaryCopyAccount}
+        portfolio={portfolio}
         gatewayOnline={gatewayOnline}
         busy={walletBusy}
         errorMessage={walletError}

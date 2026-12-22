@@ -137,6 +137,74 @@ func (q *Queries) GetBacktestJob(ctx context.Context, id pgtype.UUID) (BacktestJ
 	return i, err
 }
 
+const getBacktestJobByUserAndIdempotencyKey = `-- name: GetBacktestJobByUserAndIdempotencyKey :one
+SELECT id, user_id, idempotency_key, name, network, dataset_split, status, window_start_ms, window_end_ms, config_snapshot, progress_pct, processed_events, total_events_est, owner_instance_id, lease_expires_at, state_epoch, artifact_path, summary_metrics, error_message, started_at, completed_at, created_at, updated_at FROM backtest.jobs
+WHERE user_id = $1 AND idempotency_key = $2
+`
+
+type GetBacktestJobByUserAndIdempotencyKeyParams struct {
+	UserID         string `json:"user_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+func (q *Queries) GetBacktestJobByUserAndIdempotencyKey(ctx context.Context, arg GetBacktestJobByUserAndIdempotencyKeyParams) (BacktestJob, error) {
+	row := q.db.QueryRow(ctx, getBacktestJobByUserAndIdempotencyKey, arg.UserID, arg.IdempotencyKey)
+	var i BacktestJob
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.IdempotencyKey,
+		&i.Name,
+		&i.Network,
+		&i.DatasetSplit,
+		&i.Status,
+		&i.WindowStartMs,
+		&i.WindowEndMs,
+		&i.ConfigSnapshot,
+		&i.ProgressPct,
+		&i.ProcessedEvents,
+		&i.TotalEventsEst,
+		&i.OwnerInstanceID,
+		&i.LeaseExpiresAt,
+		&i.StateEpoch,
+		&i.ArtifactPath,
+		&i.SummaryMetrics,
+		&i.ErrorMessage,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getBacktestTradeEventBySignalID = `-- name: GetBacktestTradeEventBySignalID :one
+SELECT seq, job_id, event_type, payload_json, created_at FROM backtest.job_events
+WHERE job_id = $1
+  AND event_type = 'trade_simulated'
+  AND payload_json->>'signal_id' = $2::text
+ORDER BY seq DESC
+LIMIT 1
+`
+
+type GetBacktestTradeEventBySignalIDParams struct {
+	JobID    pgtype.UUID `json:"job_id"`
+	SignalID string      `json:"signal_id"`
+}
+
+func (q *Queries) GetBacktestTradeEventBySignalID(ctx context.Context, arg GetBacktestTradeEventBySignalIDParams) (BacktestJobEvent, error) {
+	row := q.db.QueryRow(ctx, getBacktestTradeEventBySignalID, arg.JobID, arg.SignalID)
+	var i BacktestJobEvent
+	err := row.Scan(
+		&i.Seq,
+		&i.JobID,
+		&i.EventType,
+		&i.PayloadJson,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const insertBacktestJobEvent = `-- name: InsertBacktestJobEvent :one
 INSERT INTO backtest.job_events (job_id, event_type, payload_json)
 VALUES ($1, $2, $3)
@@ -395,7 +463,7 @@ SET progress_pct = $3,
     processed_events = $4,
     total_events_est = COALESCE($5, total_events_est),
     updated_at = NOW()
-WHERE id = $1 AND state_epoch = $2
+WHERE id = $1 AND state_epoch = $2 AND status = 'running'
 RETURNING id, user_id, idempotency_key, name, network, dataset_split, status, window_start_ms, window_end_ms, config_snapshot, progress_pct, processed_events, total_events_est, owner_instance_id, lease_expires_at, state_epoch, artifact_path, summary_metrics, error_message, started_at, completed_at, created_at, updated_at
 `
 

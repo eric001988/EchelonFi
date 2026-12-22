@@ -50,9 +50,11 @@ type CandleSummary struct {
 type PITFeatures struct {
 	CutoffMs      int64               `json:"cutoff_ms"`
 	WhaleStats    WhaleStatsSummary   `json:"whale_stats"`
+	AllFills      []TradeFeature      `json:"-"`
 	RecentFills   []TradeFeature      `json:"recent_fills"`
 	CandleSummary CandleSummary       `json:"candle_summary"`
 	Candles       []CandleFeature     `json:"candles"`
+	Candles15m    []CandleFeature     `json:"candles_15m,omitempty"`
 	IntelEvents   []IntelFeature      `json:"intel_events"`
 	MacroIndices  []MacroIndexFeature `json:"macro_indices"`
 	FilteredCount int                 `json:"filtered_count"`
@@ -110,6 +112,16 @@ func (a *PITFeatureAssembler) Assemble(ctx context.Context, req EvalRequest) (PI
 	if err != nil {
 		return PITFeatures{}, fmt.Errorf("read pit closed candles: %w", err)
 	}
+	var rawCandles15m []CandleFeature
+	if a.candleInterval != "15m" {
+		q15 := q
+		q15.CandleInterval = "15m"
+		q15.CandleLimit = DefaultCandle15mLimit
+		q15.FromMs = max(cutoff-24*60*60*1000, 0)
+		if c15, err15 := a.reader.ReadClosedCandles(ctx, q15); err15 == nil {
+			rawCandles15m = c15
+		}
+	}
 	rawIntel, err := a.reader.ReadAnonymizedIntel(ctx, q)
 	if err != nil {
 		return PITFeatures{}, fmt.Errorf("read pit anonymized intel: %w", err)
@@ -138,29 +150,10 @@ func (a *PITFeatureAssembler) Assemble(ctx context.Context, req EvalRequest) (PI
 	})
 
 	// 2. 代码层强制过滤未收盘或未来 K 线（is_closed && close_time_ms <= cutoff）。
-	candles := make([]CandleFeature, 0, len(rawCandles))
-	for _, c := range rawCandles {
-		if !c.IsClosed || c.CloseTimeMs <= 0 || c.CloseTimeMs > cutoff {
-			filtered++
-			continue
-		}
-		candles = append(candles, c)
-	}
-	sort.Slice(candles, func(i, j int) bool {
-		return candles[i].CloseTimeMs < candles[j].CloseTimeMs
-	})
-	dedup := make([]CandleFeature, 0, len(candles))
-	for _, c := range candles {
-		if n := len(dedup); n > 0 && dedup[n-1].CloseTimeMs == c.CloseTimeMs {
-			dedup[n-1] = c
-			continue
-		}
-		dedup = append(dedup, c)
-	}
-	candles = dedup
-	if len(candles) > a.candleLimit {
-		candles = candles[len(candles)-a.candleLimit:]
-	}
+	candles, filt1 := filterDedupCandlesPIT(rawCandles, cutoff, a.candleLimit)
+	filtered += filt1
+	candles15m, filt15 := filterDedupCandlesPIT(rawCandles15m, cutoff, DefaultCandle15mLimit)
+	filtered += filt15
 
 	// 3. 代码层强制双时间戳过滤脱敏情报（published_at_ms <= cutoff && effective_available_at_ms <= cutoff）。
 	intel := make([]IntelFeature, 0, len(rawIntel))
@@ -205,13 +198,45 @@ func (a *PITFeatureAssembler) Assemble(ctx context.Context, req EvalRequest) (PI
 	return PITFeatures{
 		CutoffMs:      cutoff,
 		WhaleStats:    whaleStats,
+		AllFills:      fills,
 		RecentFills:   recentFills,
 		CandleSummary: summarizeCandles(candles),
 		Candles:       candles,
+		Candles15m:    candles15m,
 		IntelEvents:   intel,
 		MacroIndices:  macro,
 		FilteredCount: filtered,
 	}, nil
+}
+
+func filterDedupCandlesPIT(raw []CandleFeature, cutoff int64, limit int) ([]CandleFeature, int) {
+	if len(raw) == 0 {
+		return nil, 0
+	}
+	filtered := 0
+	out := make([]CandleFeature, 0, len(raw))
+	for _, c := range raw {
+		if !c.IsClosed || c.CloseTimeMs <= 0 || c.CloseTimeMs > cutoff {
+			filtered++
+			continue
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CloseTimeMs < out[j].CloseTimeMs
+	})
+	dedup := make([]CandleFeature, 0, len(out))
+	for _, c := range out {
+		if n := len(dedup); n > 0 && dedup[n-1].CloseTimeMs == c.CloseTimeMs {
+			dedup[n-1] = c
+			continue
+		}
+		dedup = append(dedup, c)
+	}
+	if limit > 0 && len(dedup) > limit {
+		dedup = dedup[len(dedup)-limit:]
+	}
+	return dedup, filtered
 }
 
 func summarizeWhaleFills(fills []TradeFeature, targetCoin string, filtered int) WhaleStatsSummary {
@@ -314,7 +339,7 @@ func BuildTraderFillsPITSQL(q FeatureQuery) (string, error) {
 		return "", fmt.Errorf("%w: invalid pit time range [%d, %d]", ErrInvalidEvalRequest, q.FromMs, q.CutoffMs)
 	}
 	return fmt.Sprintf(`
-SELECT coin, side, dir, px, sz, notional_usd, closed_pnl, fee, crossed, fill_time_ms, ingested_at_ms
+SELECT tid, coin, side, dir, px, sz, notional_usd, start_position, closed_pnl, fee, crossed, fill_time_ms, ingested_at_ms
 FROM echelonfi.v_trader_fills_dedup(
     network = '%s',
     trader = '%s',
@@ -322,7 +347,7 @@ FROM echelonfi.v_trader_fills_dedup(
     to_ms = %d
 )
 WHERE fill_time_ms <= %d
-ORDER BY fill_time_ms ASC
+ORDER BY fill_time_ms ASC, tid ASC
 LIMIT 500`, network, trader, q.FromMs, q.CutoffMs, q.CutoffMs), nil
 }
 
@@ -445,8 +470,8 @@ func (r *CHFeatureReader) ReadTraderFills(ctx context.Context, q FeatureQuery) (
 		var f TradeFeature
 		var crossed uint8
 		if scanErr := rows.Scan(
-			&f.Coin, &f.Side, &f.Dir, &f.Px, &f.Sz, &f.NotionalUSD,
-			&f.ClosedPnl, &f.Fee, &crossed, &f.FillTimeMs, &f.IngestedAtMs,
+			&f.Tid, &f.Coin, &f.Side, &f.Dir, &f.Px, &f.Sz, &f.NotionalUSD,
+			&f.StartPosition, &f.ClosedPnl, &f.Fee, &crossed, &f.FillTimeMs, &f.IngestedAtMs,
 		); scanErr != nil {
 			return nil, fmt.Errorf("scan trader fill row: %w", scanErr)
 		}

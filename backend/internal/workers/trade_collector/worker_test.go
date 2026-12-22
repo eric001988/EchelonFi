@@ -436,10 +436,11 @@ func TestWorker_ReloadRuntimeConfigFromDB(t *testing.T) {
 		t.Fatalf("New worker: %v", err)
 	}
 	w.reloadRuntimeConfig(context.Background())
-	if w.cfg.CandleConcurrency != 12 || w.cfg.CandleWriteBatchRows != 150 || w.cfg.HistoryBackfillDays != 45 || w.cfg.HistoryBackfillCoinsPerCycle != 5 {
-		t.Fatalf("unexpected hot reloaded config: %+v", w.cfg)
+	snap := w.candleRuntimeSnapshot()
+	if snap.CandleConcurrency != 12 || snap.CandleWriteBatchRows != 150 || snap.HistoryBackfillDays != 45 || snap.HistoryBackfillCoinsPerCycle != 5 {
+		t.Fatalf("unexpected hot reloaded config: %+v", snap)
 	}
-	if len(w.cfg.FallbackCandles.EnabledChannels) != 1 || w.cfg.FallbackCandles.EnabledChannels[0] != "okx_swap" {
-		t.Fatalf("expected fallback channels hot reloaded to [okx_swap], got %v", w.cfg.FallbackCandles.EnabledChannels)
+	if len(snap.FallbackCandles.EnabledChannels) != 1 || snap.FallbackCandles.EnabledChannels[0] != "okx_swap" {
+		t.Fatalf("expected fallback channels hot reloaded to [okx_swap], got %v", snap.FallbackCandles.EnabledChannels)
 	}
 }

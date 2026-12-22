@@ -249,6 +249,99 @@ func (q *Queries) ListActivePromptSkills(ctx context.Context) ([]DecisionPromptS
 	return items, nil
 }
 
+const listAllPromptSkills = `-- name: ListAllPromptSkills :many
+SELECT id, skill_id, skill_digest, name, category, status, priority, trigger_dsl, prompt_block_en, counter_examples_en, incompatible_skills, max_tokens, parent_digest, created_by_round_id, change_notes, created_at, updated_at FROM decision.prompt_skills
+WHERE ($1::boolean = FALSE OR status = 'active')
+ORDER BY priority ASC, skill_id ASC, created_at DESC
+LIMIT $2 OFFSET $3
+`
+
+type ListAllPromptSkillsParams struct {
+	Column1 bool  `json:"column_1"`
+	Limit   int32 `json:"limit"`
+	Offset  int32 `json:"offset"`
+}
+
+func (q *Queries) ListAllPromptSkills(ctx context.Context, arg ListAllPromptSkillsParams) ([]DecisionPromptSkill, error) {
+	rows, err := q.db.Query(ctx, listAllPromptSkills, arg.Column1, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DecisionPromptSkill{}
+	for rows.Next() {
+		var i DecisionPromptSkill
+		if err := rows.Scan(
+			&i.ID,
+			&i.SkillID,
+			&i.SkillDigest,
+			&i.Name,
+			&i.Category,
+			&i.Status,
+			&i.Priority,
+			&i.TriggerDsl,
+			&i.PromptBlockEn,
+			&i.CounterExamplesEn,
+			&i.IncompatibleSkills,
+			&i.MaxTokens,
+			&i.ParentDigest,
+			&i.CreatedByRoundID,
+			&i.ChangeNotes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPromptCacheEntries = `-- name: ListPromptCacheEntries :many
+SELECT prompt_hash, model_name, questions_hash, response_json, latency_ms, hit_count, cached_at, last_hit_at FROM decision.prompt_cache
+WHERE ($1::text = '' OR model_name = $1)
+ORDER BY last_hit_at DESC, cached_at DESC
+LIMIT $2 OFFSET $3
+`
+
+type ListPromptCacheEntriesParams struct {
+	Column1 string `json:"column_1"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+func (q *Queries) ListPromptCacheEntries(ctx context.Context, arg ListPromptCacheEntriesParams) ([]DecisionPromptCache, error) {
+	rows, err := q.db.Query(ctx, listPromptCacheEntries, arg.Column1, arg.Limit, arg.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DecisionPromptCache{}
+	for rows.Next() {
+		var i DecisionPromptCache
+		if err := rows.Scan(
+			&i.PromptHash,
+			&i.ModelName,
+			&i.QuestionsHash,
+			&i.ResponseJson,
+			&i.LatencyMs,
+			&i.HitCount,
+			&i.CachedAt,
+			&i.LastHitAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordPromptCacheHit = `-- name: RecordPromptCacheHit :exec
 UPDATE decision.prompt_cache
 SET hit_count = hit_count + 1,

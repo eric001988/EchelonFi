@@ -42,6 +42,22 @@ VALUES (
 )
 RETURNING *;
 
+-- name: InsertOrderOnConflictDoNothing :one
+INSERT INTO engine.orders (
+    subscription_id, signal_id, execution_network, account_addr, coin,
+    leg, leg_seq, side, order_type, reduce_only, cloid,
+    observed_open_epoch, effective_slippage_bps, slippage_source,
+    limit_px, requested_sz, status, cross_network_mode, config_digest, decision_id
+)
+VALUES (
+    $1, $2, $3, LOWER($4), $5,
+    $6, $7, $8, $9, $10, LOWER($11),
+    sqlc.narg('observed_open_epoch'), sqlc.narg('effective_slippage_bps'), sqlc.narg('slippage_source'),
+    $12, $13, $14, $15, $16, sqlc.narg('decision_id')
+)
+ON CONFLICT (cloid) DO NOTHING
+RETURNING *;
+
 -- name: GetOrderByCloid :one
 SELECT * FROM engine.orders WHERE cloid = LOWER($1);
 
@@ -73,6 +89,14 @@ WHERE execution_network = $1
   AND coin = $3
   AND status IN ('SUBMITTING', 'SUBMITTED_PENDING_VERIFY')
 ORDER BY updated_at ASC;
+
+-- name: HasPendingSubmittingOrVerifyForAccount :one
+SELECT EXISTS (
+    SELECT 1 FROM engine.orders
+    WHERE execution_network = $1
+      AND account_addr = LOWER($2)
+      AND status IN ('SUBMITTING', 'SUBMITTED_PENDING_VERIFY')
+) AS has_pending;
 
 -- name: ListOrdersBySubscription :many
 SELECT * FROM engine.orders

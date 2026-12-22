@@ -16,6 +16,7 @@ import (
 	"echelonfi/internal/model"
 	"echelonfi/internal/model/envelope"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/pkg/netpool"
 	"github.com/google/uuid"
 )
 
@@ -36,6 +37,9 @@ type Worker struct {
 	mediaBuf []MediaItem
 	eventBuf []AssetCategoryEvent
 	macroBuf []MacroIndexItem
+
+	pollMu     sync.Mutex
+	lastPolled map[string]time.Time
 
 	draining atomic.Bool
 	wg       sync.WaitGroup
@@ -59,16 +63,26 @@ func New(cfg Config, deps Deps, logger *slog.Logger) *Worker {
 	}
 	client := deps.HTTPClient
 	if client == nil {
-		transport := &http.Transport{
-			DialContext:           NewSafeDialContext(cfg.HTTPTimeout, cfg.AllowPrivateHosts),
-			MaxIdleConns:          32,
-			MaxIdleConnsPerHost:   4,
-			IdleConnTimeout:       60 * time.Second,
-			ResponseHeaderTimeout: cfg.HTTPTimeout,
+		if poolCfg, poolErr := netpool.LoadFromEnv("INTEL_SCRAPER_HTTP_PROXY_POOL"); poolErr == nil && poolCfg.Enabled() {
+			if pooled, cliErr := netpool.NewHTTPClient(cfg.HTTPTimeout, poolCfg); cliErr == nil {
+				client = pooled
+				logger.Info("intel-scraper proxy pool enabled", slog.String("proxy_pool", poolCfg.Summary()))
+			} else {
+				logger.Warn("init intel-scraper proxy pool failed, falling back to direct", slog.String("error", cliErr.Error()))
+			}
 		}
-		client = &http.Client{
-			Timeout:   cfg.HTTPTimeout,
-			Transport: transport,
+		if client == nil {
+			transport := &http.Transport{
+				DialContext:           NewSafeDialContext(cfg.HTTPTimeout, cfg.AllowPrivateHosts),
+				MaxIdleConns:          32,
+				MaxIdleConnsPerHost:   4,
+				IdleConnTimeout:       60 * time.Second,
+				ResponseHeaderTimeout: cfg.HTTPTimeout,
+			}
+			client = &http.Client{
+				Timeout:   cfg.HTTPTimeout,
+				Transport: transport,
+			}
 		}
 	}
 
@@ -82,6 +96,7 @@ func New(cfg Config, deps Deps, logger *slog.Logger) *Worker {
 		mediaBuf:   make([]MediaItem, 0, cfg.BatchSize),
 		eventBuf:   make([]AssetCategoryEvent, 0, cfg.BatchSize),
 		macroBuf:   make([]MacroIndexItem, 0, 16),
+		lastPolled: make(map[string]time.Time),
 	}
 	if deps.Metrics != nil {
 		w.mRuns = deps.Metrics.Counter("intel_scrape_runs_total", "情报抓取轮次总数")
@@ -280,18 +295,16 @@ func (w *Worker) ScrapeOnce(ctx context.Context, cmd ScrapeCommand) (ScrapeRepor
 	}
 
 	flushed, flushErr := w.FlushWithStats(ctx)
+	report.MediaWritten = flushed.media
+	report.EventsWritten = flushed.events
+	report.MacroWritten = flushed.macro
 	if flushErr != nil {
 		errs = append(errs, flushErr)
-	} else {
-		report.MediaWritten = flushed.media
-		report.EventsWritten = flushed.events
-		report.MacroWritten = flushed.macro
-		if len(publishQueue) > 0 {
-			pubCount, pubErr := w.publishIngestedEvents(ctx, publishQueue)
-			report.OutboxPublished = pubCount
-			if pubErr != nil {
-				errs = append(errs, pubErr)
-			}
+	} else if len(publishQueue) > 0 {
+		pubCount, pubErr := w.publishIngestedEvents(ctx, publishQueue)
+		report.OutboxPublished = pubCount
+		if pubErr != nil {
+			errs = append(errs, pubErr)
 		}
 	}
 
@@ -335,32 +348,52 @@ func (w *Worker) FlushWithStats(ctx context.Context) (flushCounts, error) {
 		return flushCounts{media: len(media), events: len(events), macro: len(macros)}, nil
 	}
 
+	var counts flushCounts
 	var errs []error
+	var retryMedia []MediaItem
+	var retryEvents []AssetCategoryEvent
+	var retryMacros []MacroIndexItem
+
 	if len(media) > 0 {
 		if err := w.deps.MediaWriter.WriteMediaItems(ctx, media); err != nil {
 			errs = append(errs, fmt.Errorf("write %s (%d rows): %w", TableIntelMediaItems, len(media), err))
+			retryMedia = media
+		} else {
+			counts.media = len(media)
 		}
 	}
 	if len(events) > 0 {
 		if err := w.deps.MediaWriter.WriteAssetCategoryEvents(ctx, events); err != nil {
 			errs = append(errs, fmt.Errorf("write %s (%d rows): %w", TableIntelAssetCategoryEvents, len(events), err))
+			retryEvents = events
+		} else {
+			counts.events = len(events)
 		}
 	}
 	if len(macros) > 0 {
 		if err := w.deps.MediaWriter.WriteMacroIndices(ctx, macros); err != nil {
 			errs = append(errs, fmt.Errorf("write %s (%d rows): %w", TableIntelMacroIndices, len(macros), err))
+			retryMacros = macros
+		} else {
+			counts.macro = len(macros)
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		// 写失败回填缓冲以便 Drain 或下一轮重试。
+		// 分表独立回填：仅重试写失败的表，防止已落盘的 media 表被重复暴涨写入。
 		w.bufMu.Lock()
-		w.mediaBuf = append(media, w.mediaBuf...)
-		w.eventBuf = append(events, w.eventBuf...)
-		w.macroBuf = append(macros, w.macroBuf...)
+		if len(retryMedia) > 0 {
+			w.mediaBuf = append(retryMedia, w.mediaBuf...)
+		}
+		if len(retryEvents) > 0 {
+			w.eventBuf = append(retryEvents, w.eventBuf...)
+		}
+		if len(retryMacros) > 0 {
+			w.macroBuf = append(retryMacros, w.macroBuf...)
+		}
 		w.bufMu.Unlock()
-		return flushCounts{}, err
+		return counts, err
 	}
-	return flushCounts{media: len(media), events: len(events), macro: len(macros)}, nil
+	return counts, nil
 }
 
 // Drain 进入排水态，停止新任务接收，等待在途任务结束，排空缓冲区与消息消费者。
@@ -532,6 +565,39 @@ func (w *Worker) runLoop(ctx context.Context) error {
 		}()
 	}
 
+	runDue := func() {
+		keys := w.dueSourceKeys(w.deps.Now())
+		if len(keys) == 0 {
+			return
+		}
+		report, err := w.ScrapeOnce(ctx, ScrapeCommand{SourceKeys: keys})
+		if err != nil && !errors.Is(err, model.ErrDraining) && ctx.Err() == nil {
+			w.logger.Warn("scheduled intel scrape completed with errors",
+				slog.Int("due_sources", len(keys)),
+				slog.Int("succeeded", report.SourcesSucceeded),
+				slog.Int("failed", report.SourcesFailed),
+				slog.Int("media_written", report.MediaWritten),
+				slog.Int("events_written", report.EventsWritten),
+				slog.Int("macro_written", report.MacroWritten),
+				slog.String("error", err.Error()),
+			)
+			return
+		}
+		if err == nil && ctx.Err() == nil {
+			w.logger.Info("scheduled intel scrape completed",
+				slog.Int("due_sources", len(keys)),
+				slog.Int("succeeded", report.SourcesSucceeded),
+				slog.Int("media_written", report.MediaWritten),
+				slog.Int("events_written", report.EventsWritten),
+				slog.Int("macro_written", report.MacroWritten),
+				slog.Int("dedup_skipped", report.DedupSkipped),
+			)
+		}
+	}
+
+	// 启动后立即执行一次首轮抓取，避免空等首个 pollTicker。
+	runDue()
+
 	pollTicker := time.NewTicker(w.cfg.PollInterval)
 	defer pollTicker.Stop()
 	reloadTicker := time.NewTicker(w.cfg.ConfigReloadInterval)
@@ -550,17 +616,30 @@ func (w *Worker) runLoop(ctx context.Context) error {
 				w.logger.Warn("periodic intel config reload failed", slog.String("error", err.Error()))
 			}
 		case <-pollTicker.C:
-			report, err := w.ScrapeOnce(ctx, ScrapeCommand{})
-			if err != nil && !errors.Is(err, model.ErrDraining) && ctx.Err() == nil {
-				w.logger.Warn("scheduled intel scrape completed with errors",
-					slog.Int("succeeded", report.SourcesSucceeded),
-					slog.Int("failed", report.SourcesFailed),
-					slog.Int("media_written", report.MediaWritten),
-					slog.String("error", err.Error()),
-				)
-			}
+			runDue()
 		}
 	}
+}
+
+func (w *Worker) dueSourceKeys(now time.Time) []string {
+	rc := w.runtimeCfg.Load()
+	if rc == nil || len(rc.Sources) == 0 {
+		return nil
+	}
+	w.pollMu.Lock()
+	defer w.pollMu.Unlock()
+	var due []string
+	for _, src := range rc.Sources {
+		if !src.Enabled || strings.TrimSpace(src.SourceURL) == "" {
+			continue
+		}
+		interval := time.Duration(max(src.PollIntervalSec, 30)) * time.Second
+		if last, ok := w.lastPolled[src.SourceKey]; !ok || now.Sub(last) >= interval {
+			due = append(due, src.SourceKey)
+			w.lastPolled[src.SourceKey] = now
+		}
+	}
+	return due
 }
 
 func (w *Worker) consumeCmdLoop(ctx context.Context) {

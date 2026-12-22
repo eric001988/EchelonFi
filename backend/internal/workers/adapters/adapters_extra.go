@@ -3,7 +3,6 @@ package adapters
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -605,16 +604,55 @@ func (a *IntelCHAdapter) WriteMediaItems(ctx context.Context, items []intel_scra
 	return nil
 }
 
-func (a *IntelCHAdapter) WriteAssetCategoryEvents(_ context.Context, events []intel_scraper.AssetCategoryEvent) error {
+func (a *IntelCHAdapter) WriteAssetCategoryEvents(ctx context.Context, events []intel_scraper.AssetCategoryEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
-	return errors.New("ch.Client WriteAssetCategoryEvents facade not yet exposed")
+	rows := make([]ch.IntelAssetCategoryEventRow, len(events))
+	for i := range events {
+		rows[i] = ch.IntelAssetCategoryEventRow{
+			ItemID:                 events[i].ItemID,
+			Source:                 events[i].Source,
+			AssetSymbol:            events[i].AssetSymbol,
+			EventCategory:          events[i].EventCategory,
+			SourceCategory:         events[i].SourceCategory,
+			AssetClass:             events[i].AssetClass,
+			ImpactScope:            events[i].ImpactScope,
+			SeverityLevel:          events[i].SeverityLevel,
+			SentimentScore:         events[i].SentimentScore,
+			EventDedupBucket:       events[i].EventDedupBucket,
+			PublishedAtMs:          events[i].PublishedAtMs,
+			IngestedAtMs:           events[i].IngestedAtMs,
+			EffectiveAvailableAtMs: events[i].EffectiveAvailableAtMs,
+			IsBackfilled:           events[i].IsBackfilled,
+			ClassifierHash:         events[i].ClassifierHash,
+		}
+	}
+	if err := a.Client.WriteIntelAssetCategoryEvents(ctx, rows); err != nil {
+		return fmt.Errorf("write intel asset category events: %w", err)
+	}
+	return nil
 }
 
-func (a *IntelCHAdapter) WriteMacroIndices(_ context.Context, items []intel_scraper.MacroIndexItem) error {
+func (a *IntelCHAdapter) WriteMacroIndices(ctx context.Context, items []intel_scraper.MacroIndexItem) error {
 	if len(items) == 0 {
 		return nil
 	}
-	return errors.New("ch.Client WriteMacroIndices facade not yet exposed")
+	rows := make([]ch.IntelMacroIndexRow, len(items))
+	for i := range items {
+		rows[i] = ch.IntelMacroIndexRow{
+			IndexName:              items[i].IndexName,
+			ValueNum:               items[i].ValueNum,
+			Classification:         items[i].Classification,
+			PublishedAtMs:          items[i].PublishedAtMs,
+			IngestedAtMs:           items[i].IngestedAtMs,
+			EffectiveAvailableAtMs: items[i].EffectiveAvailableAtMs,
+			IsBackfilled:           items[i].IsBackfilled,
+			Source:                 items[i].Source,
+		}
+	}
+	if err := a.Client.WriteIntelMacroIndices(ctx, rows); err != nil {
+		return fmt.Errorf("write intel macro indices: %w", err)
+	}
+	return nil
 }

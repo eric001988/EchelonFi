@@ -94,6 +94,37 @@ type IntelMediaItemRow struct {
 	ClassifierHash         string
 }
 
+// IntelAssetCategoryEventRow 对应 echelonfi.intel_asset_category_events 的显式列写入结构（15 列）。
+type IntelAssetCategoryEventRow struct {
+	ItemID                 string
+	Source                 string
+	AssetSymbol            string
+	EventCategory          string
+	SourceCategory         string
+	AssetClass             string
+	ImpactScope            string
+	SeverityLevel          uint8
+	SentimentScore         float32
+	EventDedupBucket       string
+	PublishedAtMs          int64
+	IngestedAtMs           int64
+	EffectiveAvailableAtMs int64
+	IsBackfilled           uint8
+	ClassifierHash         string
+}
+
+// IntelMacroIndexRow 对应 echelonfi.intel_macro_indices 的显式列写入结构（8 列）。
+type IntelMacroIndexRow struct {
+	IndexName              string
+	ValueNum               float64
+	Classification         string
+	PublishedAtMs          int64
+	IngestedAtMs           int64
+	EffectiveAvailableAtMs int64
+	IsBackfilled           uint8
+	Source                 string
+}
+
 // DecisionLogRow 对应 echelonfi.model_decisions 的显式列写入结构。
 type DecisionLogRow struct {
 	DecisionID            string
@@ -214,6 +245,35 @@ var (
 		"sentiment_score",
 		"asset_tags",
 		"classifier_hash",
+	}
+
+	intelAssetCategoryEventsColumns = []string{
+		"item_id",
+		"source",
+		"asset_symbol",
+		"event_category",
+		"source_category",
+		"asset_class",
+		"impact_scope",
+		"severity_level",
+		"sentiment_score",
+		"event_dedup_bucket",
+		"published_at_ms",
+		"ingested_at_ms",
+		"effective_available_at_ms",
+		"is_backfilled",
+		"classifier_hash",
+	}
+
+	intelMacroIndicesColumns = []string{
+		"index_name",
+		"value_num",
+		"classification",
+		"published_at_ms",
+		"ingested_at_ms",
+		"effective_available_at_ms",
+		"is_backfilled",
+		"source",
 	}
 
 	decisionLogsColumns = []string{
@@ -372,6 +432,51 @@ func (c *Client) WriteIntelMediaItems(ctx context.Context, rows []IntelMediaItem
 			fixedString(r.ClassifierHash, 16),
 		); err != nil {
 			return fmt.Errorf("append intel media item row: %w", err)
+		}
+		return nil
+	})
+}
+
+// WriteIntelAssetCategoryEvents 按显式列名批量写入 echelonfi.intel_asset_category_events。
+func (c *Client) WriteIntelAssetCategoryEvents(ctx context.Context, rows []IntelAssetCategoryEventRow) error {
+	return c.sendExplicitBatch(ctx, "echelonfi.intel_asset_category_events", intelAssetCategoryEventsColumns, rows, func(batch driver.Batch, r IntelAssetCategoryEventRow) error {
+		if err := batch.Append(
+			r.ItemID,
+			r.Source,
+			r.AssetSymbol,
+			r.EventCategory,
+			defaultStr(r.SourceCategory, "global_media"),
+			defaultStr(r.AssetClass, "market_wide"),
+			r.ImpactScope,
+			r.SeverityLevel,
+			r.SentimentScore,
+			r.EventDedupBucket,
+			r.PublishedAtMs,
+			r.IngestedAtMs,
+			r.EffectiveAvailableAtMs,
+			r.IsBackfilled,
+			fixedString(r.ClassifierHash, 16),
+		); err != nil {
+			return fmt.Errorf("append intel asset category event row: %w", err)
+		}
+		return nil
+	})
+}
+
+// WriteIntelMacroIndices 按显式列名批量写入 echelonfi.intel_macro_indices。
+func (c *Client) WriteIntelMacroIndices(ctx context.Context, rows []IntelMacroIndexRow) error {
+	return c.sendExplicitBatch(ctx, "echelonfi.intel_macro_indices", intelMacroIndicesColumns, rows, func(batch driver.Batch, r IntelMacroIndexRow) error {
+		if err := batch.Append(
+			r.IndexName,
+			r.ValueNum,
+			r.Classification,
+			r.PublishedAtMs,
+			r.IngestedAtMs,
+			r.EffectiveAvailableAtMs,
+			r.IsBackfilled,
+			r.Source,
+		); err != nil {
+			return fmt.Errorf("append intel macro index row: %w", err)
 		}
 		return nil
 	})

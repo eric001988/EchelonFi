@@ -64,7 +64,7 @@ func main() {
 	deps := trade_collector.Deps{
 		LeaseStore:   &adapters.TradeCollectorPGAdapter{Store: pgStore},
 		CHWriter:     &adapters.TradeCollectorCHAdapter{Client: chClient},
-		MarketSource: trade_collector.NewHLMarketSource(workerCfg.APIURL, workerCfg.WSURL),
+		MarketSource: trade_collector.NewHLMarketSourceWithOptions(workerCfg.APIURL, workerCfg.WSURL, workerCfg.FallbackCandles, workerCfg.ProxyPool, logger),
 		Metrics:      reg,
 	}
 

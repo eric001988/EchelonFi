@@ -75,7 +75,9 @@ func (s *fakeLeaseStore) AdvanceSyncWatermarkMonotonic(_ context.Context, taskTy
 	if lastSyncedMs > wm.LastSyncedTimeMs {
 		wm.LastSyncedTimeMs = lastSyncedMs
 	}
-	wm.EarliestCoveredTimeMs = earliestMs
+	if earliestMs > 0 && (wm.EarliestCoveredTimeMs == 0 || earliestMs < wm.EarliestCoveredTimeMs) {
+		wm.EarliestCoveredTimeMs = earliestMs
+	}
 	wm.RecordsSyncedTotal += recordsAdded
 	wm.Status = "ok"
 	s.watermarks[k] = wm
@@ -102,9 +104,10 @@ func (s *fakeLeaseStore) UpsertUniverseCoin(_ context.Context, coin UniverseCoin
 }
 
 type fakeCHWriter struct {
-	mu      sync.Mutex
-	trades  []MarketTrade
-	candles []MarketCandle
+	mu          sync.Mutex
+	trades      []MarketTrade
+	candles     []MarketCandle
+	candleBatch []int
 }
 
 func (w *fakeCHWriter) WriteMarketTradesSlice(_ context.Context, rows []MarketTrade) error {
@@ -118,19 +121,30 @@ func (w *fakeCHWriter) WriteMarketCandles(_ context.Context, rows []MarketCandle
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.candles = append(w.candles, rows...)
+	w.candleBatch = append(w.candleBatch, len(rows))
 	return nil
 }
 
 type fakeMarketSource struct {
 	assets  []UniverseCoin
 	candles []MarketCandle
+	mu      sync.Mutex
+	calls   []string
+	fn      func(coin, interval string, startMs, endMs int64) []MarketCandle
 }
 
 func (s *fakeMarketSource) ResolveAllPerpAssets(_ context.Context, _ string) ([]UniverseCoin, error) {
 	return s.assets, nil
 }
 
-func (s *fakeMarketSource) CandleSnapshot(_ context.Context, _, _, _ string, _, _ int64) ([]MarketCandle, error) {
+func (s *fakeMarketSource) CandleSnapshot(_ context.Context, _, coin, interval string, startMs, endMs int64) ([]MarketCandle, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, fmt.Sprintf("%s:%s:%d:%d", coin, interval, startMs, endMs))
+	fn := s.fn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(coin, interval, startMs, endMs), nil
+	}
 	return s.candles, nil
 }
 
@@ -318,5 +332,81 @@ func TestWorker_SyncClosedCandles(t *testing.T) {
 	wm := store.watermarks[TaskCandles+"|mainnet|BTC:15m"]
 	if wm.LastSyncedTimeMs != 2000 {
 		t.Fatalf("expected candle watermark advanced to 2000, got %+v", wm)
+	}
+}
+
+func TestWorker_ChunkedFlushSkipSyncedAndHistoricalBackfill(t *testing.T) {
+	const durMs int64 = 15 * 60 * 1000
+	nowMs := int64(1766000000000)
+	latestClosedEnd := (nowMs / durMs) * durMs
+
+	store := newFakeLeaseStore()
+	// ETH:15m 已追平最新已收盘根，增量循环应跳过。
+	store.watermarks[TaskCandles+"|mainnet|ETH:15m"] = SyncWatermark{
+		LastSyncedTimeMs:      latestClosedEnd,
+		EarliestCoveredTimeMs: latestClosedEnd - 100*24*60*60*1000,
+	}
+
+	chW := &fakeCHWriter{}
+	src := &fakeMarketSource{
+		fn: func(coin, interval string, startMs, _ int64) []MarketCandle {
+			rows := make([]MarketCandle, 0, 5)
+			for i := range 5 {
+				openMs := startMs + int64(i)*durMs
+				rows = append(rows, MarketCandle{
+					Network:     "mainnet",
+					Coin:        coin,
+					Interval:    interval,
+					OpenTimeMs:  openMs,
+					CloseTimeMs: openMs + durMs,
+					Open:        decimal.NewFromInt(100),
+					Close:       decimal.NewFromInt(101),
+				})
+			}
+			return rows
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.ShardCount = 1
+	cfg.CandleIntervals = []string{"15m"}
+	cfg.CandleConcurrency = 2
+	cfg.CandleWriteBatchRows = 2
+	cfg.HistoryBackfillDays = 30
+	cfg.HistoryBackfillCoinsPerCycle = 1
+
+	w, err := New(cfg, Deps{
+		LeaseStore:   store,
+		CHWriter:     chW,
+		MarketSource: src,
+		Clock:        func() time.Time { return time.UnixMilli(nowMs) },
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New worker: %v", err)
+	}
+	w.coins = []string{"BTC", "ETH"}
+
+	if err = w.SyncClosedCandlesOnce(context.Background()); err != nil {
+		t.Fatalf("SyncClosedCandlesOnce failed: %v", err)
+	}
+	for _, b := range chW.candleBatch {
+		if b > 2 {
+			t.Fatalf("expected every CH write batch <= 2 rows, got %v", chW.candleBatch)
+		}
+	}
+	if len(chW.candleBatch) < 3 {
+		t.Fatalf("expected chunked writes, got batches=%v", chW.candleBatch)
+	}
+
+	// 验证 BTC 增量 + 历史回补均被执行且 EarliestCoveredTimeMs 已向左推进。
+	btcWM := store.watermarks[TaskCandles+"|mainnet|BTC:15m"]
+	if btcWM.EarliestCoveredTimeMs == 0 || btcWM.EarliestCoveredTimeMs >= latestClosedEnd-durMs {
+		t.Fatalf("expected BTC earliest watermark moved left by backfill, got %+v", btcWM)
+	}
+	// ETH 已达增量水位与历史深度目标，不应发起任何请求。
+	for _, call := range src.calls {
+		if len(call) >= 3 && call[:3] == "ETH" {
+			t.Fatalf("expected synced ETH skipped, but saw call %s", call)
+		}
 	}
 }

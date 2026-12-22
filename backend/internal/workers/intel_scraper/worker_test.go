@@ -489,3 +489,54 @@ func TestConfigEventTriggersReload(t *testing.T) {
 		t.Fatalf("run returned error: %v", err)
 	}
 }
+
+type selectiveFailWriter struct {
+	fakeMediaWriter
+	failEvents bool
+}
+
+func (s *selectiveFailWriter) WriteAssetCategoryEvents(ctx context.Context, events []AssetCategoryEvent) error {
+	if s.failEvents {
+		return errors.New("events write failed")
+	}
+	return s.fakeMediaWriter.WriteAssetCategoryEvents(ctx, events)
+}
+
+func TestDueSourceKeysAndPartialFlushRetry(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	writer := &selectiveFailWriter{failEvents: true}
+	w := New(Config{Network: "mainnet"}, Deps{
+		MediaWriter: writer,
+		Now:         func() time.Time { return now },
+	}, slog.New(slog.DiscardHandler))
+	w.SetRuntimeConfig(CompileRuntimeConfig("mainnet", []SourceConfig{
+		{SourceKey: "fast", SourceURL: "https://a.example/rss", PollIntervalSec: 60, Enabled: true},
+		{SourceKey: "slow", SourceURL: "https://b.example/rss", PollIntervalSec: 900, Enabled: true},
+		{SourceKey: "off", SourceURL: "https://c.example/rss", PollIntervalSec: 60, Enabled: false},
+	}, nil, nil, now))
+
+	if due := w.dueSourceKeys(now); len(due) != 2 {
+		t.Fatalf("expected 2 initial due sources, got %v", due)
+	}
+	if due := w.dueSourceKeys(now.Add(120 * time.Second)); len(due) != 1 || due[0] != "fast" {
+		t.Fatalf("expected only fast due after 120s, got %v", due)
+	}
+	if due := w.dueSourceKeys(now.Add(900 * time.Second)); len(due) != 2 {
+		t.Fatalf("expected both due after 900s, got %v", due)
+	}
+
+	// 验证 events 写入失败时仅回填 eventBuf，不重放已成功的 mediaBuf。
+	w.enqueueMedia(MediaItem{ItemID: "m1"}, []AssetCategoryEvent{{ItemID: "m1", AssetSymbol: "BTC"}})
+	stats, err := w.FlushWithStats(context.Background())
+	if err == nil || stats.media != 1 || stats.events != 0 {
+		t.Fatalf("expected partial success media=1 events=0 err!=nil, got %+v err=%v", stats, err)
+	}
+	writer.failEvents = false
+	stats2, err2 := w.FlushWithStats(context.Background())
+	if err2 != nil || stats2.media != 0 || stats2.events != 1 {
+		t.Fatalf("expected retry only events=1 media=0, got %+v err=%v", stats2, err2)
+	}
+	if len(writer.media) != 1 {
+		t.Fatalf("expected media written exactly once, got %d", len(writer.media))
+	}
+}

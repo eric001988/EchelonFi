@@ -11,7 +11,7 @@ cd "$ROOT_DIR"
 PATTERN='(/v[0-9]+([^a-zA-Z0-9_]|$)|echelon\.v[0-9]+|\bschema_version\b|\bquestions_schema_version\b|\bv2_)'
 
 # 合法第三方/工具版本路径白名单（按行精准剔除）
-ALLOW_REGEX='(api\.privy\.io/v1|pgx/v5|clickhouse-go/v2|goose/v3|math/rand/v2|msgpack/v5|github\.com/[^[:space:]"'"'"']+/v[0-9]+|connectrpc\.com/[^[:space:]"'"'"']+/v[0-9]+|golang\.org/x/[^[:space:]"'"'"']+/v[0-9]+|google\.golang\.org/[^[:space:]"'"'"']+/v[0-9]+|gopkg\.in/[^[:space:]"'"'"']+/v[0-9]+|go\.uber\.org/[^[:space:]"'"'"']+/v[0-9]+|buf\.build/[^[:space:]"'"'"']+/v[0-9]+)'
+ALLOW_REGEX='(api\.privy\.io/v1|fapi\.binance\.com/fapi/v1|api\.bybit\.com/v5|www\.okx\.com/api/v5|pgx/v5|clickhouse-go/v2|goose/v3|math/rand/v2|msgpack/v5|github\.com/[^[:space:]"'"'"']+/v[0-9]+|connectrpc\.com/[^[:space:]"'"'"']+/v[0-9]+|golang\.org/x/[^[:space:]"'"'"']+/v[0-9]+|google\.golang\.org/[^[:space:]"'"'"']+/v[0-9]+|gopkg\.in/[^[:space:]"'"'"']+/v[0-9]+|go\.uber\.org/[^[:space:]"'"'"']+/v[0-9]+|buf\.build/[^[:space:]"'"'"']+/v[0-9]+)'
 
 SCAN_TARGETS=()
 [[ -d proto ]] && SCAN_TARGETS+=(proto)

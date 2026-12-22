@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -92,10 +93,11 @@ type Worker struct {
 	handover *HandoverManager
 	batchW   *ch.RingBufferBatchWriter[MarketTrade]
 
-	maxFlushedTS atomic.Int64
-	flushedCount atomic.Int64
-	coinsMu      sync.RWMutex
-	coins        []string
+	maxFlushedTS   atomic.Int64
+	flushedCount   atomic.Int64
+	coinsMu        sync.RWMutex
+	coins          []string
+	backfillCursor int
 }
 
 // New 创建 trade_collector Worker。
@@ -200,7 +202,7 @@ func RunWorker(ctx context.Context, cfg Config, deps Deps, logger *slog.Logger) 
 	return w.Run(ctx)
 }
 
-// Run 启动宇宙同步、五步租约接管、WS 采集批刷、租约续期与 K 线同步循环。
+// Run 启动宇宙同步、五步租约接管（支持热切窗口退避重试）、WS 采集批刷、租约续期与独立 K 线同步协程。
 func (w *Worker) Run(ctx context.Context) error {
 	shardCoins, err := w.loadShardCoins(ctx)
 	if err != nil {
@@ -228,12 +230,32 @@ func (w *Worker) Run(ctx context.Context) error {
 		},
 	}
 
-	lease, err := w.handover.AcquireAndHandover(ctx, shardCoins, cb)
-	if err != nil {
-		if drainErr := w.batchW.Close(context.Background()); drainErr != nil {
-			w.logger.Warn("trade_collector cleanup flush failed", slog.String("error", drainErr.Error()))
+	var lease ShardLease
+	for {
+		lease, err = w.handover.AcquireAndHandover(ctx, shardCoins, cb)
+		if err == nil {
+			break
 		}
-		return err
+		if ctx.Err() != nil {
+			if drainErr := w.batchW.Close(context.Background()); drainErr != nil {
+				w.logger.Warn("trade_collector cleanup flush failed", slog.String("error", drainErr.Error()))
+			}
+			return ctx.Err()
+		}
+		w.logger.Warn("acquire shard lease failed, retrying after backoff",
+			slog.String("shard_id", w.cfg.ShardID()),
+			slog.String("error", err.Error()),
+		)
+		timer := time.NewTimer(3 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			if drainErr := w.batchW.Close(context.Background()); drainErr != nil {
+				w.logger.Warn("trade_collector cleanup flush failed", slog.String("error", drainErr.Error()))
+			}
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 	w.metrics.FenceToken.Set(lease.FenceToken)
 
@@ -243,19 +265,37 @@ func (w *Worker) Run(ctx context.Context) error {
 		slog.Int("shard_count", w.cfg.ShardCount),
 		slog.Int("assigned_coins", len(shardCoins)),
 		slog.Int64("fence_token", lease.FenceToken),
+		slog.Int("candle_concurrency", w.cfg.CandleConcurrency),
+		slog.String("fallback_channels", strings.Join(w.cfg.FallbackCandles.EnabledChannels, ",")),
+		slog.String("proxy_pool", w.cfg.ProxyPool.Summary()),
+		slog.Int("history_backfill_days", w.cfg.HistoryBackfillDays),
+		slog.Int("candle_write_batch_rows", w.cfg.CandleWriteBatchRows),
 	)
+
+	// 解耦 K 线并发拉取与 3s 租约续期，确保全量 371+ 币同步绝不阻塞租约心跳。
+	candleCtx, cancelCandle := context.WithCancel(ctx)
+	var candleWG sync.WaitGroup
+	candleWG.Add(1)
+	go func() {
+		defer candleWG.Done()
+		w.runCandleLoop(candleCtx)
+	}()
+
+	stopAndDrain := func() error {
+		cancelCandle()
+		candleWG.Wait()
+		drainCtx, cancel := context.WithTimeout(context.Background(), w.cfg.DrainTimeout)
+		defer cancel()
+		return w.handover.DrainHandover(drainCtx, cb)
+	}
 
 	renewTicker := time.NewTicker(w.cfg.RenewInterval)
 	defer renewTicker.Stop()
-	candleTicker := time.NewTicker(w.cfg.CandleSyncInterval)
-	defer candleTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			drainCtx, cancel := context.WithTimeout(context.Background(), w.cfg.DrainTimeout)
-			defer cancel()
-			return w.handover.DrainHandover(drainCtx, cb)
+			return stopAndDrain()
 		case <-renewTicker.C:
 			renewed, renewErr := w.store.RenewShardLease(
 				ctx,
@@ -273,18 +313,29 @@ func (w *Worker) Run(ctx context.Context) error {
 				w.logger.Info("shard lease transferred, entering graceful handover drain",
 					slog.String("shard_id", w.cfg.ShardID()),
 				)
-				drainCtx, cancel := context.WithTimeout(context.Background(), w.cfg.DrainTimeout)
-				errDrain := w.handover.DrainHandover(drainCtx, cb)
-				cancel()
-				return errDrain
+				return stopAndDrain()
 			}
 			if maxTS := w.maxFlushedTS.Load(); maxTS > 0 {
 				if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskTradesSlice, w.cfg.Network, w.cfg.ShardScopeKey(), maxTS, maxTS, 0); advErr != nil {
 					w.logger.Warn("trade_collector advance watermark failed", slog.String("error", advErr.Error()))
 				}
 			}
-		case <-candleTicker.C:
-			if syncErr := w.SyncClosedCandlesOnce(ctx); syncErr != nil {
+		}
+	}
+}
+
+func (w *Worker) runCandleLoop(ctx context.Context) {
+	if syncErr := w.SyncClosedCandlesOnce(ctx); syncErr != nil && ctx.Err() == nil {
+		w.logger.Error("trade_collector initial candle sync failed", slog.String("error", syncErr.Error()))
+	}
+	ticker := time.NewTicker(w.cfg.CandleSyncInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if syncErr := w.SyncClosedCandlesOnce(ctx); syncErr != nil && ctx.Err() == nil {
 				w.logger.Error("trade_collector sync closed candles failed", slog.String("error", syncErr.Error()))
 			}
 		}
@@ -298,14 +349,30 @@ func (w *Worker) onTrade(t MarketTrade) {
 	}
 }
 
-// SyncClosedCandlesOnce 拉取并仅持久化本分片已收盘 K 线，同时单调推进水位。
+type candleTask struct {
+	coin     string
+	interval string
+	scopeKey string
+	fromMs   int64
+	toMs     int64
+	backfill bool
+}
+
+type candleTaskResult struct {
+	task    candleTask
+	closed  []MarketCandle
+	fetchEr error
+}
+
+// SyncClosedCandlesOnce 使用受控并发协程池拉取已收盘增量 K 线并按批次流式写 CH，
+// 随后执行受配额限制的历史深度滚动回补。
 func (w *Worker) SyncClosedCandlesOnce(ctx context.Context) error {
 	w.coinsMu.RLock()
 	coins := append([]string(nil), w.coins...)
 	w.coinsMu.RUnlock()
 
 	nowMs := w.nowFn().UnixMilli()
-	var batch []MarketCandle
+	var tasks []candleTask
 	for _, coin := range coins {
 		for _, interval := range w.cfg.CandleIntervals {
 			durMs, err := IntervalDurationMs(interval)
@@ -313,50 +380,239 @@ func (w *Worker) SyncClosedCandlesOnce(ctx context.Context) error {
 				return err
 			}
 			scopeKey := coin + ":" + interval
+			latestClosedEndMs := (nowMs / durMs) * durMs
 			fromMs := nowMs - durMs*10
 			if wm, found, wmErr := w.store.GetSyncWatermark(ctx, TaskCandles, w.cfg.Network, scopeKey); wmErr == nil && found && wm.LastSyncedTimeMs > 0 {
+				if latestClosedEndMs > 0 && wm.LastSyncedTimeMs >= latestClosedEndMs {
+					continue
+				}
 				fromMs = wm.LastSyncedTimeMs - durMs
 			}
-			candles, fetchErr := w.source.CandleSnapshot(ctx, w.cfg.Network, coin, interval, fromMs, nowMs)
-			if fetchErr != nil {
-				if markErr := w.store.MarkSyncWatermarkFailed(ctx, TaskCandles, w.cfg.Network, scopeKey, fetchErr.Error()); markErr != nil {
-					w.logger.Warn("mark candle watermark failed error", slog.String("error", markErr.Error()))
+			tasks = append(tasks, candleTask{
+				coin:     coin,
+				interval: interval,
+				scopeKey: scopeKey,
+				fromMs:   fromMs,
+				toMs:     nowMs,
+			})
+		}
+	}
+
+	var firstErr error
+	if len(tasks) > 0 {
+		if err := w.executeCandleTasks(ctx, tasks, nowMs); err != nil {
+			firstErr = err
+		}
+	}
+	if ctx.Err() == nil && w.cfg.HistoryBackfillDays > 0 && w.cfg.HistoryBackfillCoinsPerCycle > 0 && nowMs > 0 {
+		targetEarliestMs := nowMs - int64(w.cfg.HistoryBackfillDays)*24*60*60*1000
+		if targetEarliestMs > 0 {
+			if bfErr := w.backfillHistoricalCandlesOnce(ctx, coins, nowMs); bfErr != nil && firstErr == nil {
+				firstErr = bfErr
+			}
+		}
+	}
+	return firstErr
+}
+
+func backfillChunkSpanMs(interval string) int64 {
+	const dayMs = int64(24 * 60 * 60 * 1000)
+	switch interval {
+	case "15m":
+		return 10 * dayMs
+	case "1h":
+		return 30 * dayMs
+	case "4h":
+		return 60 * dayMs
+	case "1d":
+		return 90 * dayMs
+	default:
+		return 10 * dayMs
+	}
+}
+
+func (w *Worker) backfillHistoricalCandlesOnce(ctx context.Context, coins []string, nowMs int64) error {
+	totalPairs := len(coins) * len(w.cfg.CandleIntervals)
+	if totalPairs == 0 {
+		return nil
+	}
+	targetEarliestMs := max(nowMs-int64(w.cfg.HistoryBackfillDays)*24*60*60*1000, 0)
+	startIdx := w.backfillCursor % totalPairs
+	var tasks []candleTask
+	scanned := 0
+
+	for scanned < totalPairs && len(tasks) < w.cfg.HistoryBackfillCoinsPerCycle {
+		idx := (startIdx + scanned) % totalPairs
+		scanned++
+		coin := coins[idx/len(w.cfg.CandleIntervals)]
+		interval := w.cfg.CandleIntervals[idx%len(w.cfg.CandleIntervals)]
+		durMs, err := IntervalDurationMs(interval)
+		if err != nil {
+			return err
+		}
+		scopeKey := coin + ":" + interval
+		wm, found, wmErr := w.store.GetSyncWatermark(ctx, TaskCandles, w.cfg.Network, scopeKey)
+		if wmErr != nil {
+			continue
+		}
+		if found && wm.EarliestCoveredTimeMs > 0 && wm.EarliestCoveredTimeMs <= targetEarliestMs {
+			continue
+		}
+		chunkToMs := (nowMs / durMs) * durMs
+		if found && wm.EarliestCoveredTimeMs > 0 {
+			chunkToMs = wm.EarliestCoveredTimeMs
+		}
+		if chunkToMs <= 0 || chunkToMs <= targetEarliestMs {
+			continue
+		}
+		chunkFromMs := max(chunkToMs-backfillChunkSpanMs(interval), targetEarliestMs)
+		if chunkFromMs >= chunkToMs {
+			continue
+		}
+		tasks = append(tasks, candleTask{
+			coin:     coin,
+			interval: interval,
+			scopeKey: scopeKey,
+			fromMs:   chunkFromMs,
+			toMs:     chunkToMs,
+			backfill: true,
+		})
+	}
+	w.backfillCursor = (startIdx + scanned) % totalPairs
+	if len(tasks) == 0 {
+		return nil
+	}
+	w.logger.Info("starting historical candle backfill batch",
+		slog.Int("tasks", len(tasks)),
+		slog.Int("target_days", w.cfg.HistoryBackfillDays),
+	)
+	return w.executeCandleTasks(ctx, tasks, nowMs)
+}
+
+func (w *Worker) executeCandleTasks(ctx context.Context, tasks []candleTask, nowMs int64) error {
+	workers := min(max(w.cfg.CandleConcurrency, 1), len(tasks))
+	jobs := make(chan candleTask, len(tasks))
+	results := make(chan candleTaskResult, workers*2)
+	for _, t := range tasks {
+		jobs <- t
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				candles, fetchErr := w.source.CandleSnapshot(ctx, w.cfg.Network, t.coin, t.interval, t.fromMs, t.toMs)
+				if fetchErr != nil {
+					results <- candleTaskResult{task: t, fetchEr: fetchErr}
+					continue
+				}
+				results <- candleTaskResult{task: t, closed: FilterClosedCandles(candles, nowMs)}
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	batchRows := max(w.cfg.CandleWriteBatchRows, 1)
+	var buffer []MarketCandle
+	var firstErr error
+	var flushedTotal int
+
+	flushBuf := func() error {
+		if len(buffer) == 0 {
+			return nil
+		}
+		if err := w.flushCandlesChunked(ctx, buffer); err != nil {
+			buffer = buffer[:0]
+			return err
+		}
+		flushedTotal += len(buffer)
+		buffer = buffer[:0]
+		return nil
+	}
+
+	for res := range results {
+		if res.fetchEr != nil {
+			if markErr := w.store.MarkSyncWatermarkFailed(ctx, TaskCandles, w.cfg.Network, res.task.scopeKey, res.fetchEr.Error()); markErr != nil {
+				w.logger.Warn("mark candle watermark failed error", slog.String("error", markErr.Error()))
+			}
+			continue
+		}
+		if len(res.closed) == 0 {
+			if res.task.backfill {
+				// 远端无更早历史（如新币未上市）时向左推进 earliest_covered_time_ms 避免下轮死循环。
+				if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskCandles, w.cfg.Network, res.task.scopeKey, 0, res.task.fromMs, 0); advErr != nil {
+					w.logger.Warn("advance empty backfill watermark failed", slog.String("scope", res.task.scopeKey), slog.String("error", advErr.Error()))
+				}
+			}
+			continue
+		}
+		buffer = append(buffer, res.closed...)
+		if res.task.backfill {
+			if err := flushBuf(); err != nil {
+				if firstErr == nil {
+					firstErr = err
 				}
 				continue
 			}
-			closed := FilterClosedCandles(candles, nowMs)
-			if len(closed) == 0 {
-				continue
+			if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskCandles, w.cfg.Network, res.task.scopeKey, 0, res.task.fromMs, 0); advErr != nil {
+				w.logger.Warn("advance backfill earliest watermark failed", slog.String("scope", res.task.scopeKey), slog.String("error", advErr.Error()))
 			}
-			batch = append(batch, closed...)
+		} else if len(buffer) >= batchRows {
+			if err := flushBuf(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	if len(batch) == 0 {
-		return nil
+	if err := flushBuf(); err != nil && firstErr == nil {
+		firstErr = err
 	}
-	if err := w.chWriter.WriteMarketCandles(ctx, batch); err != nil {
-		w.metrics.FlushErrors.Inc()
-		return fmt.Errorf("write closed candles batch: %w", err)
+	if flushedTotal > 0 {
+		w.logger.Info("trade_collector candles synced",
+			slog.Int("tasks", len(tasks)),
+			slog.Int("flushed_rows", flushedTotal),
+			slog.Int("concurrency", workers),
+		)
 	}
-	w.metrics.CandlesFlushed.Add(uint64(len(batch)))
+	return firstErr
+}
 
-	// 仅在 CH 批量写入成功后，按 coin:interval 单调推进水位。
-	maxByScope := make(map[string]int64)
-	countByScope := make(map[string]int64)
-	minByScope := make(map[string]int64)
-	for _, c := range batch {
-		scope := c.Coin + ":" + c.Interval
-		if c.CloseTimeMs > maxByScope[scope] {
-			maxByScope[scope] = c.CloseTimeMs
+func (w *Worker) flushCandlesChunked(ctx context.Context, rows []MarketCandle) error {
+	batchSize := max(w.cfg.CandleWriteBatchRows, 1)
+	for start := 0; start < len(rows); start += batchSize {
+		end := min(start+batchSize, len(rows))
+		chunk := rows[start:end]
+		if err := w.chWriter.WriteMarketCandles(ctx, chunk); err != nil {
+			w.metrics.FlushErrors.Inc()
+			return fmt.Errorf("write closed candles batch (%d rows): %w", len(chunk), err)
 		}
-		if minByScope[scope] == 0 || c.OpenTimeMs < minByScope[scope] {
-			minByScope[scope] = c.OpenTimeMs
+		w.metrics.CandlesFlushed.Add(uint64(len(chunk)))
+
+		maxByScope := make(map[string]int64)
+		minByScope := make(map[string]int64)
+		countByScope := make(map[string]int64)
+		for _, c := range chunk {
+			scope := c.Coin + ":" + c.Interval
+			if c.CloseTimeMs > maxByScope[scope] {
+				maxByScope[scope] = c.CloseTimeMs
+			}
+			if minByScope[scope] == 0 || c.OpenTimeMs < minByScope[scope] {
+				minByScope[scope] = c.OpenTimeMs
+			}
+			countByScope[scope]++
 		}
-		countByScope[scope]++
-	}
-	for scope, maxTS := range maxByScope {
-		if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskCandles, w.cfg.Network, scope, maxTS, minByScope[scope], countByScope[scope]); advErr != nil {
-			w.logger.Warn("advance candle watermark failed", slog.String("scope", scope), slog.String("error", advErr.Error()))
+		for scope, maxTS := range maxByScope {
+			if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskCandles, w.cfg.Network, scope, maxTS, minByScope[scope], countByScope[scope]); advErr != nil {
+				w.logger.Warn("advance candle watermark failed", slog.String("scope", scope), slog.String("error", advErr.Error()))
+			}
 		}
 	}
 	return nil

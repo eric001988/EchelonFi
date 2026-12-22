@@ -10,6 +10,8 @@ import (
 
 	"echelonfi/internal/platform/config"
 	"echelonfi/pkg/hlsdk"
+	"echelonfi/pkg/marketcandles"
+	"echelonfi/pkg/netpool"
 )
 
 const (
@@ -50,6 +52,14 @@ const (
 	DefaultBackfillLookbackMs int64 = 5000
 	// DefaultDrainTimeout 为停机排水超时上限。
 	DefaultDrainTimeout = 35 * time.Second
+	// DefaultCandleConcurrency 为 K 线同步与历史回补的受控并发协程数。
+	DefaultCandleConcurrency = 6
+	// DefaultHistoryBackfillDays 为历史 K 线深度滚动回补目标天数（0 表示关闭）。
+	DefaultHistoryBackfillDays = 90
+	// DefaultHistoryBackfillCoinsPerCycle 为每轮滚动历史回补的最大任务数。
+	DefaultHistoryBackfillCoinsPerCycle = 10
+	// DefaultCandleWriteBatchRows 为 ClickHouse candles 单批写入最大行数（控制内存峰值）。
+	DefaultCandleWriteBatchRows = 200
 )
 
 // Config 描述 trade_collector 运行参数。
@@ -68,12 +78,18 @@ type Config struct {
 	FlushTimeout       time.Duration
 	MaxRetries         int
 	RetryBaseDelay     time.Duration
-	CandleIntervals    []string
-	CandleSyncInterval time.Duration
-	BackfillLookbackMs int64
-	DrainTimeout       time.Duration
-	WSURL              string
-	APIURL             string
+	CandleIntervals              []string
+	CandleSyncInterval           time.Duration
+	CandleConcurrency            int
+	HistoryBackfillDays          int
+	HistoryBackfillCoinsPerCycle int
+	CandleWriteBatchRows         int
+	FallbackCandles              marketcandles.Config
+	ProxyPool                    netpool.Config
+	BackfillLookbackMs           int64
+	DrainTimeout                 time.Duration
+	WSURL                        string
+	APIURL                       string
 }
 
 // DefaultConfig 返回默认配置。
@@ -98,12 +114,17 @@ func DefaultConfig() Config {
 		FlushTimeout:       DefaultFlushTimeout,
 		MaxRetries:         DefaultMaxRetries,
 		RetryBaseDelay:     DefaultRetryBaseDelay,
-		CandleIntervals:    []string{"15m", "1h", "4h"},
-		CandleSyncInterval: DefaultCandleSyncInterval,
-		BackfillLookbackMs: DefaultBackfillLookbackMs,
-		DrainTimeout:       DefaultDrainTimeout,
-		WSURL:              netCfg.WSURL,
-		APIURL:             netCfg.APIURL,
+		CandleIntervals:              []string{"15m", "1h", "4h"},
+		CandleSyncInterval:           DefaultCandleSyncInterval,
+		CandleConcurrency:            DefaultCandleConcurrency,
+		HistoryBackfillDays:          DefaultHistoryBackfillDays,
+		HistoryBackfillCoinsPerCycle: DefaultHistoryBackfillCoinsPerCycle,
+		CandleWriteBatchRows:         DefaultCandleWriteBatchRows,
+		FallbackCandles:              marketcandles.DefaultConfig(),
+		BackfillLookbackMs:           DefaultBackfillLookbackMs,
+		DrainTimeout:                 DefaultDrainTimeout,
+		WSURL:                        netCfg.WSURL,
+		APIURL:                       netCfg.APIURL,
 	}
 }
 
@@ -154,6 +175,24 @@ func LoadConfigFromEnv() (Config, error) {
 	}
 	if cfg.DrainTimeout, err = config.Duration("TRADE_COLLECTOR_DRAIN_TIMEOUT", cfg.DrainTimeout); err != nil {
 		return Config{}, fmt.Errorf("load drain timeout: %w", err)
+	}
+	if cfg.CandleConcurrency, err = config.Int("TRADE_COLLECTOR_CANDLE_CONCURRENCY", cfg.CandleConcurrency); err != nil {
+		return Config{}, fmt.Errorf("load candle concurrency: %w", err)
+	}
+	if cfg.HistoryBackfillDays, err = config.Int("TRADE_COLLECTOR_HISTORY_BACKFILL_DAYS", cfg.HistoryBackfillDays); err != nil {
+		return Config{}, fmt.Errorf("load history backfill days: %w", err)
+	}
+	if cfg.HistoryBackfillCoinsPerCycle, err = config.Int("TRADE_COLLECTOR_HISTORY_BACKFILL_COINS_PER_CYCLE", cfg.HistoryBackfillCoinsPerCycle); err != nil {
+		return Config{}, fmt.Errorf("load history backfill coins per cycle: %w", err)
+	}
+	if cfg.CandleWriteBatchRows, err = config.Int("TRADE_COLLECTOR_CANDLE_WRITE_BATCH_ROWS", cfg.CandleWriteBatchRows); err != nil {
+		return Config{}, fmt.Errorf("load candle write batch rows: %w", err)
+	}
+	if cfg.FallbackCandles, err = marketcandles.LoadConfigFromEnv("TRADE_COLLECTOR"); err != nil {
+		return Config{}, fmt.Errorf("load fallback candle config: %w", err)
+	}
+	if cfg.ProxyPool, err = netpool.LoadFromEnv("TRADE_COLLECTOR_HTTP_PROXY_POOL"); err != nil {
+		return Config{}, fmt.Errorf("load proxy pool config: %w", err)
 	}
 	if raw := strings.TrimSpace(os.Getenv("TRADE_COLLECTOR_CANDLE_INTERVALS")); raw != "" {
 		intervals := make([]string, 0)
@@ -229,6 +268,25 @@ func (c Config) normalized() (Config, error) {
 	if c.DrainTimeout <= 0 {
 		c.DrainTimeout = def.DrainTimeout
 	}
+	if c.CandleConcurrency < 1 {
+		c.CandleConcurrency = def.CandleConcurrency
+	} else if c.CandleConcurrency > 32 {
+		c.CandleConcurrency = 32
+	}
+	if c.HistoryBackfillDays < 0 {
+		c.HistoryBackfillDays = 0
+	}
+	if c.HistoryBackfillCoinsPerCycle < 0 {
+		c.HistoryBackfillCoinsPerCycle = 0
+	}
+	if c.CandleWriteBatchRows <= 0 {
+		c.CandleWriteBatchRows = def.CandleWriteBatchRows
+	}
+	fbNorm, err := c.FallbackCandles.Normalized()
+	if err != nil {
+		return Config{}, err
+	}
+	c.FallbackCandles = fbNorm
 	return c, nil
 }
 

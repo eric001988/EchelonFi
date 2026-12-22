@@ -5,20 +5,25 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"echelonfi/internal/model/ch"
 	"echelonfi/pkg/hlsdk"
+	"echelonfi/pkg/marketcandles"
+	"echelonfi/pkg/netpool"
 	"github.com/shopspring/decimal"
 )
 
-// HLHistoryBackfiller 默认接 pkg/hlsdk 只读 REST，当本地 CH 缺锦鲤历史成交或 K 线时在线补拉。
+// HLHistoryBackfiller 默认接 pkg/hlsdk 只读 REST，当本地 CH 缺锦鲤历史成交或 K 线时在线补拉；
+// 原生永续 K 线出现缺口时自动共用 pkg/marketcandles 回退多渠道补充。
 type HLHistoryBackfiller struct {
-	mainnet *hlsdk.InfoClient
-	testnet *hlsdk.InfoClient
-	logger  *slog.Logger
+	mainnet  *hlsdk.InfoClient
+	testnet  *hlsdk.InfoClient
+	fallback *marketcandles.FallbackClient
+	logger   *slog.Logger
 
 	mu      sync.Mutex
 	fetched map[string]struct{}
@@ -30,11 +35,32 @@ func NewHLHistoryBackfiller(mainnet, testnet *hlsdk.InfoClient, logger *slog.Log
 	if logger == nil {
 		logger = slog.Default()
 	}
+	fbCfg, err := marketcandles.LoadConfigFromEnv("TRADE_COLLECTOR")
+	if err != nil {
+		logger.Warn("load fallback candle config failed, using defaults", slog.String("error", err.Error()))
+		fbCfg = marketcandles.DefaultConfig()
+	}
+	var fb *marketcandles.FallbackClient
+	if len(fbCfg.EnabledChannels) > 0 {
+		var fbHTTP *http.Client
+		if poolCfg, poolErr := netpool.LoadFromEnv(netpool.FallbackEnvKey); poolErr == nil && poolCfg.Enabled() {
+			if cli, cliErr := netpool.NewHTTPClient(fbCfg.HTTPTimeout, poolCfg); cliErr == nil {
+				fbHTTP = cli
+			}
+		}
+		fbClient, fbErr := marketcandles.NewFallbackClient(fbCfg, fbHTTP)
+		if fbErr != nil {
+			logger.Warn("init fallback candle client failed, running HL-only backfill", slog.String("error", fbErr.Error()))
+		} else {
+			fb = fbClient
+		}
+	}
 	return &HLHistoryBackfiller{
-		mainnet: mainnet,
-		testnet: testnet,
-		logger:  logger,
-		fetched: make(map[string]struct{}),
+		mainnet:  mainnet,
+		testnet:  testnet,
+		fallback: fb,
+		logger:   logger,
+		fetched:  make(map[string]struct{}),
 	}
 }
 
@@ -176,7 +202,7 @@ func (b *HLHistoryBackfiller) BackfillWhaleFills(
 	return traderRows, sliceRows, nil
 }
 
-// BackfillCandles 在线补拉缺失的历史 K 线数据。
+// BackfillCandles 在线补拉缺失的历史 K 线数据；mainnet 原生永续存在缺口时自动回退多渠道补齐。
 func (b *HLHistoryBackfiller) BackfillCandles(
 	ctx context.Context,
 	network, coin, interval string,
@@ -196,54 +222,177 @@ func (b *HLHistoryBackfiller) BackfillCandles(
 	if err != nil {
 		return nil, err
 	}
-	rawCandles, err := cli.CandleSnapshotPaginated(ctx, hlsdk.PaginatedCandleParams{
+	durMs, _ := marketcandles.IntervalDurationMs(interval)
+	rawCandles, hlErr := cli.CandleSnapshotPaginated(ctx, hlsdk.PaginatedCandleParams{
 		Coin:      coin,
 		Interval:  interval,
 		StartTime: fromMs,
 		EndTime:   toMs,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("backfill candles from hyperliquid (%s %s %s): %w", netName, coin, interval, err)
-	}
 
 	nowMs := time.Now().UTC().UnixMilli()
-	rows := make([]ch.MarketCandleRow, 0, len(rawCandles))
-	for _, c := range rawCandles {
-		o, oErr := decimal.NewFromString(c.O)
-		h, hErr := decimal.NewFromString(c.H)
-		l, lErr := decimal.NewFromString(c.L)
-		cl, cErr := decimal.NewFromString(c.C)
-		v, vErr := decimal.NewFromString(c.V)
-		if oErr != nil || hErr != nil || lErr != nil || cErr != nil || vErr != nil {
-			continue
+	hlRows := make([]ch.MarketCandleRow, 0, len(rawCandles))
+	var earliestHL int64
+	if hlErr == nil {
+		for _, c := range rawCandles {
+			o, oErr := decimal.NewFromString(c.O)
+			h, hErr := decimal.NewFromString(c.H)
+			l, lErr := decimal.NewFromString(c.L)
+			cl, cErr := decimal.NewFromString(c.C)
+			v, vErr := decimal.NewFromString(c.V)
+			if oErr != nil || hErr != nil || lErr != nil || cErr != nil || vErr != nil {
+				continue
+			}
+			var tradeCount uint32
+			if c.N > 0 {
+				tradeCount = uint32(min(c.N, int64(^uint32(0))))
+			}
+			closeMs := c.TClose
+			if durMs > 0 {
+				closeMs = c.T + durMs
+			}
+			if earliestHL == 0 || c.T < earliestHL {
+				earliestHL = c.T
+			}
+			hlRows = append(hlRows, ch.MarketCandleRow{
+				Network:      netName,
+				Coin:         coin,
+				Interval:     interval,
+				OpenTimeMs:   c.T,
+				CloseTimeMs:  closeMs,
+				Open:         o,
+				High:         h,
+				Low:          l,
+				Close:        cl,
+				Volume:       v,
+				QuoteVolume:  v.Mul(cl),
+				TradeCount:   tradeCount,
+				IsClosed:     1,
+				IngestedAtMs: nowMs,
+				Source:       "hl_backtest_backfill",
+			})
 		}
-		var tradeCount uint32
-		if c.N > 0 {
-			tradeCount = uint32(min(c.N, int64(^uint32(0))))
+	}
+
+	canFallback := netName == "mainnet" && b.fallback != nil && b.fallback.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
+	var extRows []marketcandles.Candle
+	if canFallback {
+		needFallback := false
+		missingEnd := toMs
+		if hlErr != nil || len(hlRows) == 0 {
+			needFallback = true
+		} else if earliestHL > fromMs+2*durMs {
+			needFallback = true
+			missingEnd = earliestHL
 		}
-		rows = append(rows, ch.MarketCandleRow{
+		if needFallback && fromMs < missingEnd {
+			anchor := b.buildCandleAnchor(ctx, cli, coin, interval, hlRows, nowMs)
+			var fbErr error
+			extRows, fbErr = b.fallback.FetchCandles(ctx, coin, interval, fromMs, missingEnd, anchor)
+			if fbErr != nil && len(extRows) == 0 {
+				b.logger.Warn("backtest fallback candles failed",
+					slog.String("coin", coin),
+					slog.String("interval", interval),
+					slog.String("error", fbErr.Error()),
+				)
+			}
+		}
+	}
+
+	if len(hlRows) == 0 && len(extRows) == 0 && hlErr != nil {
+		return nil, fmt.Errorf("backfill candles from hyperliquid (%s %s %s): %w", netName, coin, interval, hlErr)
+	}
+
+	// 按 OpenTimeMs 合并，HL 原生优先。
+	merged := make(map[int64]ch.MarketCandleRow, len(hlRows)+len(extRows))
+	for _, r := range extRows {
+		merged[r.OpenTimeMs] = ch.MarketCandleRow{
 			Network:      netName,
 			Coin:         coin,
 			Interval:     interval,
-			OpenTimeMs:   c.T,
-			CloseTimeMs:  c.TClose,
-			Open:         o,
-			High:         h,
-			Low:          l,
-			Close:        cl,
-			Volume:       v,
-			QuoteVolume:  v.Mul(cl),
-			TradeCount:   tradeCount,
+			OpenTimeMs:   r.OpenTimeMs,
+			CloseTimeMs:  r.CloseTimeMs,
+			Open:         r.Open,
+			High:         r.High,
+			Low:          r.Low,
+			Close:        r.Close,
+			Volume:       r.Volume,
+			QuoteVolume:  r.QuoteVolume,
+			TradeCount:   r.TradeCount,
 			IsClosed:     1,
 			IngestedAtMs: nowMs,
-			Source:       "hl_backtest_backfill",
-		})
+			Source:       r.Source,
+		}
 	}
+	for _, r := range hlRows {
+		merged[r.OpenTimeMs] = r
+	}
+	rows := make([]ch.MarketCandleRow, 0, len(merged))
+	for _, r := range merged {
+		rows = append(rows, r)
+	}
+	slices.SortFunc(rows, func(a, b ch.MarketCandleRow) int {
+		switch {
+		case a.OpenTimeMs < b.OpenTimeMs:
+			return -1
+		case a.OpenTimeMs > b.OpenTimeMs:
+			return 1
+		default:
+			return 0
+		}
+	})
 
 	b.mu.Lock()
 	b.fetched[cacheKey] = struct{}{}
 	b.mu.Unlock()
 	return rows, nil
+}
+
+func (b *HLHistoryBackfiller) buildCandleAnchor(
+	ctx context.Context,
+	cli *hlsdk.InfoClient,
+	coin, interval string,
+	hlRows []ch.MarketCandleRow,
+	nowMs int64,
+) marketcandles.PriceAnchor {
+	if len(hlRows) > 0 {
+		earliest := hlRows[0]
+		for _, r := range hlRows[1:] {
+			if r.OpenTimeMs < earliest.OpenTimeMs {
+				earliest = r
+			}
+		}
+		if earliest.Close.IsPositive() {
+			return marketcandles.PriceAnchor{
+				OpenTimeMs: earliest.OpenTimeMs,
+				Close:      earliest.Close,
+				Interval:   interval,
+			}
+		}
+	}
+	raw, err := cli.CandleSnapshot(ctx, hlsdk.CandleSnapshotParams{
+		Coin:      coin,
+		Interval:  "1h",
+		StartTime: nowMs - 3*60*60*1000,
+		EndTime:   nowMs,
+	})
+	if err != nil || len(raw) == 0 {
+		return marketcandles.PriceAnchor{}
+	}
+	for i := len(raw) - 1; i >= 0; i-- {
+		c := raw[i]
+		if c.T+60*60*1000 > nowMs {
+			continue
+		}
+		if closePx, parseErr := decimal.NewFromString(strings.TrimSpace(c.C)); parseErr == nil && closePx.IsPositive() {
+			return marketcandles.PriceAnchor{
+				OpenTimeMs: c.T,
+				Close:      closePx,
+				Interval:   "1h",
+			}
+		}
+	}
+	return marketcandles.PriceAnchor{}
 }
 
 func deriveSliceParties(side, trader string, crossed bool) (buyer, seller, taker, maker string) {

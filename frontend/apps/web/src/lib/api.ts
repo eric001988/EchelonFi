@@ -481,6 +481,7 @@ export async function fetchAgentHealth(
 ): Promise<{
   agentAddress: string;
   status: string;
+  renewState: string;
   validUntilMs: number;
   remainingSeconds: number;
 }> {
@@ -489,6 +490,7 @@ export async function fetchAgentHealth(
     {
       agentAddress?: string;
       status?: string;
+      renewState?: string;
       validUntilMs?: string | number;
       remainingSeconds?: string | number;
     }
@@ -497,8 +499,28 @@ export async function fetchAgentHealth(
   return {
     agentAddress: resp.agentAddress ?? "",
     status: resp.status ?? "unknown",
+    renewState: resp.renewState ?? "idle",
     validUntilMs: Number(resp.validUntilMs ?? 0),
     remainingSeconds: Number(resp.remainingSeconds ?? 0),
+  };
+}
+
+export async function requestAgentRenewal(
+  accessToken: string,
+  accountId: string,
+  executionNetwork = "NETWORK_MODE_MAINNET",
+): Promise<{ accountId: string; renewState: string }> {
+  const resp = await callRpc<
+    { accountId: string; executionNetwork: string; idempotencyKey: string },
+    { accountId?: string; renewState?: string }
+  >(
+    APP_ACCOUNT_ROUTES.requestAgentRenewal,
+    { accountId, executionNetwork, idempotencyKey: createIdempotencyKey("agt-rot") },
+    accessToken,
+  );
+  return {
+    accountId: resp.accountId ?? accountId,
+    renewState: resp.renewState ?? "pending_user_signature",
   };
 }
 

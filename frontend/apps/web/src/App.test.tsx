@@ -15,6 +15,7 @@ import {
   mapIntelTitle,
   shortenAddress,
 } from "./lib/format.js";
+import { splitSignature } from "./lib/hlActions.js";
 import { parseHlAccountState } from "./lib/hlInfo.js";
 import {
   DEMO_COPY_OPERATIONS,
@@ -67,20 +68,20 @@ describe("web 格式化与过滤规则", () => {
 });
 
 describe("web 顶栏与极简三步引导", () => {
-  it("未登录展示连接钱包与极简三步静默引导条", () => {
+  it("未登录展示连接钱包与纯非托管三步引导条", () => {
     const html = renderToStaticMarkup(<TerminalWorkspace />);
     expect(html).toContain("EchelonFi");
     expect(html).toContain("连接钱包");
-    expect(html).toContain("1. 开户");
-    expect(html).toContain("2. 充值");
+    expect(html).toContain("1. 登录(SIWE)");
+    expect(html).toContain("2. 授权交易(无提币权)");
     expect(html).toContain("3. 一键跟单");
-    expect(html).toContain("后台静默自动处理");
+    expect(html).toContain("纯非托管架构");
     expect(html).toContain("Testnet");
     expect(html).toContain("Mainnet");
     expect(html).not.toMatch(/\/v\d+/i);
   });
 
-  it("登录后常驻展示缩略主地址、全局资金收益栏与 USDC 资金账户余额", () => {
+  it("登录后常驻展示缩略主地址、全局资金收益栏与主钱包 USDC 余额", () => {
     const html = renderToStaticMarkup(
       <TerminalWorkspace
         initialNetwork="mainnet"
@@ -101,10 +102,20 @@ describe("web 顶栏与极简三步引导", () => {
       />,
     );
     expect(html).toContain("0x8a42...5f812");
-    expect(html).toContain("USDC 资金账户");
+    expect(html).toContain("我的钱包 USDC (MAINNET)");
     expect(html).toContain("$12,480.50");
     expect(html).toContain('data-testid="account-balance-bar"');
+    expect(html).toContain('data-testid="balance-bar-agent-status"');
     expect(html).toContain("MAINNET");
+  });
+
+  it("splitSignature 正确解析 65 字节 EIP-712 签名为 Hyperliquid r/s/v", () => {
+    const rHex = "11".repeat(32);
+    const sHex = "22".repeat(32);
+    const parsed = splitSignature(`0x${rHex}${sHex}01`);
+    expect(parsed.r).toBe(`0x${rHex}`);
+    expect(parsed.s).toBe(`0x${sHex}`);
+    expect(parsed.v).toBe(28);
   });
 
   it("正确解析 Hyperliquid 现货+永续余额与实时持仓快照", () => {

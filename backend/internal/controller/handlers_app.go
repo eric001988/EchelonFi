@@ -156,79 +156,30 @@ func (h *accountAppHandler) ListMyTransfers(ctx context.Context, req *connect.Re
 	}), nil
 }
 
-func (h *accountAppHandler) RequestInternalTransfer(ctx context.Context, req *connect.Request[app.RequestInternalTransferRequest]) (*connect.Response[app.RequestInternalTransferResponse], error) {
-	claims, ok := ClaimsFromContext(ctx)
-	if !ok {
+func (h *accountAppHandler) RequestInternalTransfer(ctx context.Context, _ *connect.Request[app.RequestInternalTransferRequest]) (*connect.Response[app.RequestInternalTransferResponse], error) {
+	if _, ok := ClaimsFromContext(ctx); !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
 	}
-	if h.gw.deps.PG == nil {
-		return nil, MapError(ctx, ErrDependencyUnavailable)
-	}
-	srcAcc, err := h.gw.deps.PG.GetAccountByID(ctx, req.Msg.GetSourceAccountId())
-	if err != nil {
-		return nil, MapError(ctx, err)
-	}
-	dstAcc, err := h.gw.deps.PG.GetAccountByID(ctx, req.Msg.GetDestinationAccountId())
-	if err != nil {
-		return nil, MapError(ctx, err)
-	}
-	if (srcAcc.UserID != claims.SubjectID || dstAcc.UserID != claims.SubjectID) && !claims.IsAdmin() {
-		return nil, MapError(ctx, ErrForbidden)
-	}
-	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
-		Scope:          "internal_transfer",
-		UserID:         claims.SubjectID,
-		IdempotencyKey: req.Msg.GetIdempotencyKey(),
-		StreamName:     mq.StreamCmdWork,
-		Subject:        "cmd.vault.transfer",
-		TraceID:        RequestIDFromContext(ctx),
-		Summary: map[string]string{
-			"source_account_id":      req.Msg.GetSourceAccountId(),
-			"destination_account_id": req.Msg.GetDestinationAccountId(),
-			"amount_usdc":            req.Msg.GetAmountUsdc(),
-			"execution_network":      networkModeString(req.Msg.GetExecutionNetwork()),
-		},
-		PayloadMsg: req.Msg,
-	})
-	if err != nil {
-		return nil, MapError(ctx, err)
-	}
-	return connect.NewResponse(&app.RequestInternalTransferResponse{
-		Receipt: res.Receipt,
-	}), nil
+	return nil, NewConnectError(
+		connect.CodeFailedPrecondition,
+		"non_custodial_mode",
+		"当前为纯非托管架构，平台不托管资金；资金全程保留在您自己的 Hyperliquid 钱包中，无需内部划转。",
+		false,
+		RequestIDFromContext(ctx),
+	)
 }
 
-func (h *accountAppHandler) SubmitWithdraw(ctx context.Context, req *connect.Request[app.SubmitWithdrawRequest]) (*connect.Response[app.SubmitWithdrawResponse], error) {
-	claims, ok := ClaimsFromContext(ctx)
-	if !ok {
+func (h *accountAppHandler) SubmitWithdraw(ctx context.Context, _ *connect.Request[app.SubmitWithdrawRequest]) (*connect.Response[app.SubmitWithdrawResponse], error) {
+	if _, ok := ClaimsFromContext(ctx); !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
 	}
-	if h.gw.deps.Clients.Vault == nil {
-		return nil, MapError(ctx, ErrDependencyUnavailable)
-	}
-	resp, err := h.gw.deps.Clients.Vault.ExecuteWithdraw(ctx, connect.NewRequest(&internalpb.ExecuteWithdrawRequest{
-		SubjectId:          claims.SubjectID,
-		ExecutionNetwork:   req.Msg.GetExecutionNetwork(),
-		AmountUsdc:         req.Msg.GetAmountUsdc(),
-		DestinationAddress: req.Msg.GetDestinationAddress(),
-		OwnerSignature:     req.Msg.GetOwnerSignature(),
-		IdempotencyKey:     req.Msg.GetIdempotencyKey(),
-	}))
-	if err != nil {
-		return nil, fmt.Errorf("vault ExecuteWithdraw: %w", err)
-	}
-	return connect.NewResponse(&app.SubmitWithdrawResponse{
-		Transfer: &app.TransferRecord{
-			TransferId:         resp.Msg.GetTransferId(),
-			Kind:               app.TransferKind_TRANSFER_KIND_WITHDRAW,
-			ExecutionNetwork:   req.Msg.GetExecutionNetwork(),
-			DestinationAddress: req.Msg.GetDestinationAddress(),
-			AmountUsdc:         req.Msg.GetAmountUsdc(),
-			Status:             resp.Msg.GetStatus(),
-			TxHash:             resp.Msg.GetTxHash(),
-			CreatedAtMs:        resp.Msg.GetSubmittedAtMs(),
-		},
-	}), nil
+	return nil, NewConnectError(
+		connect.CodeFailedPrecondition,
+		"non_custodial_mode",
+		"当前为纯非托管架构，平台不支持后端代签提现；提币请直接在前端使用您的钱包直连 Hyperliquid 提交 withdraw3。",
+		false,
+		RequestIDFromContext(ctx),
+	)
 }
 
 func (h *accountAppHandler) GetAgentHealth(ctx context.Context, req *connect.Request[app.GetAgentHealthRequest]) (*connect.Response[app.GetAgentHealthResponse], error) {

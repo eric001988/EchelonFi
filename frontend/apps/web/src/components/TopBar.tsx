@@ -57,9 +57,11 @@ export function TopBar({
   onOpenWalletModal,
   onOpenAccountStep,
 }: TopBarProps) {
-  const stepOneDone = Boolean(session && fundingAccount?.provisioned);
+  const stepOneDone = Boolean(session);
   const stepTwoDone = Boolean(
-    session && ((walletTotalUsdc ?? 0) > 0 || (fundingAccount?.availableUsdc ?? 0) > 0),
+    session &&
+      (fundingAccount?.agentRenewState === "authorized" ||
+        (fundingAccount?.agentStatus === "active" && fundingAccount?.agentAddress)),
   );
   const stepThreeDone = hasActiveCopy;
 
@@ -193,9 +195,7 @@ export function TopBar({
               </span>
               <span className="h-3.5 w-px bg-[#1f2937]" aria-hidden="true" />
               <span className="flex items-center gap-1 font-mono tabular-nums">
-                <span className="text-[#8b98a8]">
-                  {walletTotalUsdc !== null ? `USDC (${network.toUpperCase()})` : "USDC 资金账户"}
-                </span>
+                <span className="text-[#8b98a8]">{`我的钱包 USDC (${network.toUpperCase()})`}</span>
                 <span className="font-semibold text-[#10b981]" data-testid="topbar-usdc-balance">
                   {formatUsd(displayedUsdc)}
                 </span>
@@ -221,14 +221,14 @@ export function TopBar({
           <div className="flex flex-wrap items-center gap-2">
             <StepChip
               number="1"
-              label="开户"
+              label="登录(SIWE)"
               done={stepOneDone}
               onClick={() => onOpenAccountStep("provision")}
             />
             <ArrowRight className="h-3 w-3 text-[#4b5563]" aria-hidden="true" />
             <StepChip
               number="2"
-              label="充值"
+              label="授权交易(无提币权)"
               done={stepTwoDone}
               onClick={() => onOpenAccountStep("deposit")}
             />
@@ -243,7 +243,7 @@ export function TopBar({
 
           <div className="flex items-center gap-1.5 text-[11px] text-[#8b98a8]">
             <ShieldCheck className="h-3.5 w-3.5 text-[#2dd4bf]" aria-hidden="true" />
-            <span>子账户开通、内部划转与授权均由后台静默自动处理</span>
+            <span>纯非托管架构 · 资金全程留在您的钱包 · 零私钥保存</span>
           </div>
         </div>
       </div>

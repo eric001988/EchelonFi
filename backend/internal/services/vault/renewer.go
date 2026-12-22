@@ -139,16 +139,23 @@ func (r *Renewer) Run(ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
-	if r.core.Privy() == nil || r.core.Chain() == nil {
-		r.log.Warn("agent renewer disabled because privy bridge or chain agent reader is not configured")
+	if r.core.Chain() == nil {
+		r.log.Warn("agent renewer disabled because chain agent reader is not configured")
 		<-ctx.Done()
 		return nil
 	}
-	r.log.Info("agent renewer started",
-		slog.String("owner", r.cfg.OwnerID),
-		slog.String("interval", r.cfg.ScanInterval.String()),
-		slog.String("threshold", r.cfg.Threshold.String()),
-	)
+	if r.core.Privy() == nil {
+		r.log.Info("agent renewer running in non-custodial expiry monitor mode (no Privy auto-sign)",
+			slog.String("owner", r.cfg.OwnerID),
+			slog.String("interval", r.cfg.ScanInterval.String()),
+		)
+	} else {
+		r.log.Info("agent renewer started",
+			slog.String("owner", r.cfg.OwnerID),
+			slog.String("interval", r.cfg.ScanInterval.String()),
+			slog.String("threshold", r.cfg.Threshold.String()),
+		)
+	}
 	ticker := time.NewTicker(r.cfg.ScanInterval)
 	defer ticker.Stop()
 
@@ -170,7 +177,21 @@ func (r *Renewer) ScanOnce(ctx context.Context) error {
 	if r.repo == nil {
 		return ErrRepositoryUnavailable
 	}
-	if r.core.Privy() == nil || r.core.Chain() == nil {
+	if r.core.Chain() == nil {
+		return nil
+	}
+	// 纯非托管模式：仅巡检即将过期（< 7 天）的 Agent 并记录提醒，绝不尝试后端代签续期。
+	if r.core.Privy() == nil {
+		now := r.now().UTC()
+		expiring, err := r.repo.ListExpiringActiveAgents(ctx, now.Add(7*24*time.Hour), r.cfg.BatchLimit)
+		if err != nil {
+			return fmt.Errorf("list expiring active agents: %w", err)
+		}
+		if len(expiring) > 0 {
+			r.log.Info("non-custodial agents expiring within 7d; awaiting user wallet re-approval",
+				slog.Int("count", len(expiring)),
+			)
+		}
 		return nil
 	}
 	now := r.now().UTC()

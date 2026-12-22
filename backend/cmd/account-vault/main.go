@@ -108,13 +108,13 @@ func main() {
 		}
 	}()
 
-	// 缺少 PrivyBridge / ChainAgentReader 时保持 /livez=200、/readyz=503，拒绝假就绪。
+	// 纯非托管模式：仅需 Hyperliquid 链上 extraAgents 只读校验器就绪即进入 Ready/Running。
 	if rt.Service.HasChainDependencies() {
 		if trErr := ctrl.Transition(lifecycle.StateReady); trErr == nil {
 			_ = ctrl.Transition(lifecycle.StateRunning) //nolint:errcheck // 正常启动态推进
 		}
 	} else {
-		logger.Warn("account-vault missing privy bridge or chain reader; holding /readyz=503 (/livez=200)")
+		logger.Warn("account-vault missing chain agent reader; holding /readyz=503 (/livez=200)")
 	}
 	logger.Info("service running", slog.String("addr", ln.Addr().String()), slog.String("state", ctrl.State().String()))
 

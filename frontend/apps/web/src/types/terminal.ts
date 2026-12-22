@@ -41,6 +41,7 @@ export interface FundingAccountState {
   readonly agentAddress?: string;
   readonly agentValidUntilMs?: number;
   readonly agentStatus?: string;
+  readonly agentRenewState?: string;
   readonly provisioned: boolean;
 }
 

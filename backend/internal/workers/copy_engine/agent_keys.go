@@ -326,11 +326,11 @@ func NewHLPriceProvider(cfg HLSignerConfig) MidPriceProvider {
 	}
 	mainCfg := hlsdk.GetNetworkConfig(hlsdk.NetworkMainnet)
 	if u := strings.TrimSpace(cfg.MainnetAPIURL); u != "" {
-		mainCfg.APIURL = strings.TrimRight(u, "/")
+		mainCfg.APIURL = strings.TrimRight(strings.TrimSuffix(strings.TrimRight(u, "/"), "/info"), "/")
 	}
 	testCfg := hlsdk.GetNetworkConfig(hlsdk.NetworkTestnet)
 	if u := strings.TrimSpace(cfg.TestnetAPIURL); u != "" {
-		testCfg.APIURL = strings.TrimRight(u, "/")
+		testCfg.APIURL = strings.TrimRight(strings.TrimSuffix(strings.TrimRight(u, "/"), "/info"), "/")
 	}
 	return &HLInfoPriceProvider{
 		info: map[Network]*hlsdk.InfoClient{
@@ -414,11 +414,11 @@ func NewHLSignerClient(views AgentKeyViewStore, keyring *AgentKeyring, cfg HLSig
 	}
 	mainCfg := hlsdk.GetNetworkConfig(hlsdk.NetworkMainnet)
 	if u := strings.TrimSpace(cfg.MainnetAPIURL); u != "" {
-		mainCfg.APIURL = strings.TrimRight(u, "/")
+		mainCfg.APIURL = strings.TrimRight(strings.TrimSuffix(strings.TrimRight(u, "/"), "/info"), "/")
 	}
 	testCfg := hlsdk.GetNetworkConfig(hlsdk.NetworkTestnet)
 	if u := strings.TrimSpace(cfg.TestnetAPIURL); u != "" {
-		testCfg.APIURL = strings.TrimRight(u, "/")
+		testCfg.APIURL = strings.TrimRight(strings.TrimSuffix(strings.TrimRight(u, "/"), "/info"), "/")
 	}
 	return &HLSignerClient{
 		views:      views,

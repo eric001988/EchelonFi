@@ -189,7 +189,7 @@ func TestServiceHMACAndProbesAndAllRPCs(t *testing.T) {
 		t.Fatalf("expected CodeInvalidArgument, got %v", valErr)
 	}
 
-	// RPC 5: EnsureTradingAccounts（首次创建 + 幂等）。
+	// RPC 5: EnsureTradingAccounts（纯非托管：绑定用户自有钱包地址 + 生成 180d 待授权无提币权 Agent + 幂等）。
 	ens1, err := client.EnsureTradingAccounts(ctx, connect.NewRequest(&internalpb.EnsureTradingAccountsRequest{
 		SubjectId:        userID,
 		WalletAddress:    walletAddr,
@@ -198,6 +198,9 @@ func TestServiceHMACAndProbesAndAllRPCs(t *testing.T) {
 	}))
 	if err != nil || !ens1.Msg.GetCreated() || ens1.Msg.GetAgentAddress() == "" {
 		t.Fatalf("EnsureTradingAccounts #1 failed: resp=%v err=%v", ens1, err)
+	}
+	if !strings.EqualFold(ens1.Msg.GetFundingAddress(), walletAddr) || !strings.EqualFold(ens1.Msg.GetPrimaryCopyAddress(), walletAddr) {
+		t.Fatalf("non-custodial funding address must equal user wallet, got funding=%s copy=%s want=%s", ens1.Msg.GetFundingAddress(), ens1.Msg.GetPrimaryCopyAddress(), walletAddr)
 	}
 	ens2, err := client.EnsureTradingAccounts(ctx, connect.NewRequest(&internalpb.EnsureTradingAccountsRequest{
 		SubjectId:        userID,
@@ -209,79 +212,59 @@ func TestServiceHMACAndProbesAndAllRPCs(t *testing.T) {
 		t.Fatalf("EnsureTradingAccounts #2 idempotency failed: resp=%v err=%v", ens2, err)
 	}
 
-	// RPC 6: ProvisionIsolatedAccount。
-	isoResp, err := client.ProvisionIsolatedAccount(ctx, connect.NewRequest(&internalpb.ProvisionIsolatedAccountRequest{
+	// RPC 6/7/8: 纯非托管模式必须硬性拒绝托管子账户创建、归集与后端代发提现。
+	if _, isoErr := client.ProvisionIsolatedAccount(ctx, connect.NewRequest(&internalpb.ProvisionIsolatedAccountRequest{
 		SubjectId:        userID,
 		ExecutionNetwork: common.NetworkMode_NETWORK_MODE_TESTNET,
 		Coin:             "ETH",
 		SubscriptionId:   "sub-eth-1",
 		IdempotencyKey:   "iso-1",
-	}))
-	if err != nil || isoResp.Msg.GetIsolatedAccountId() == "" {
-		t.Fatalf("ProvisionIsolatedAccount failed: resp=%v err=%v", isoResp, err)
+	})); connect.CodeOf(isoErr) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected CodeFailedPrecondition for ProvisionIsolatedAccount, got %v", isoErr)
 	}
-
-	// RPC 7: ReclaimIsolatedAccount。
-	recResp, err := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
+	if _, recErr := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
 		SubjectId:            userID,
 		ExecutionNetwork:     common.NetworkMode_NETWORK_MODE_TESTNET,
-		SourceAccountId:      isoResp.Msg.GetIsolatedAccountId(),
+		SourceAccountId:      ens1.Msg.GetFundingAccountId(),
 		TargetFundingAddress: ens1.Msg.GetFundingAddress(),
 		IdempotencyKey:       "reclaim-1",
-	}))
-	if err != nil || recResp.Msg.GetReclaimedAmountUsdc() != "125.50" {
-		t.Fatalf("ReclaimIsolatedAccount failed: resp=%v err=%v", recResp, err)
+	})); connect.CodeOf(recErr) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected CodeFailedPrecondition for ReclaimIsolatedAccount, got %v", recErr)
 	}
-
-	// RPC 8: ExecuteWithdraw（签名校验 + 幂等）。
 	dest := "0x9999999999999999999999999999999999999999"
-	wdMsg := BuildWithdrawMessage(userID, dest, "50.25", NetworkTestnet, "wd-1")
-	wdSig, err := vaultcore.SignPersonalMessage(walletPriv, wdMsg)
-	if err != nil {
-		t.Fatalf("sign withdraw: %v", err)
-	}
-	if _, badErr := client.ExecuteWithdraw(ctx, connect.NewRequest(&internalpb.ExecuteWithdrawRequest{
+	if _, wdErr := client.ExecuteWithdraw(ctx, connect.NewRequest(&internalpb.ExecuteWithdrawRequest{
 		SubjectId:          userID,
 		ExecutionNetwork:   common.NetworkMode_NETWORK_MODE_TESTNET,
 		AmountUsdc:         "50.25",
 		DestinationAddress: dest,
-		OwnerSignature:     sigHex, // 错误消息签名
-		IdempotencyKey:     "wd-bad",
-	})); connect.CodeOf(badErr) != connect.CodePermissionDenied {
-		t.Fatalf("expected CodePermissionDenied for wrong withdraw signature, got %v", badErr)
-	}
-	wdResp, err := client.ExecuteWithdraw(ctx, connect.NewRequest(&internalpb.ExecuteWithdrawRequest{
-		SubjectId:          userID,
-		ExecutionNetwork:   common.NetworkMode_NETWORK_MODE_TESTNET,
-		AmountUsdc:         "50.25",
-		DestinationAddress: dest,
-		OwnerSignature:     wdSig,
+		OwnerSignature:     sigHex,
 		IdempotencyKey:     "wd-1",
-	}))
-	if err != nil || wdResp.Msg.GetTxHash() != "0xwithdraw" {
-		t.Fatalf("ExecuteWithdraw failed: resp=%v err=%v", wdResp, err)
+	})); connect.CodeOf(wdErr) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected CodeFailedPrecondition for ExecuteWithdraw in non-custodial mode, got %v", wdErr)
 	}
 
-	// RPC 9: VaultGetAgentHealth（物理无密钥 + 错误字段脱敏）。
-	repo.leases[ens1.Msg.GetFundingAccountId()] = AgentRenewLease{
-		AccountID: ens1.Msg.GetFundingAccountId(),
-		Network:   NetworkTestnet,
-		Phase:     RenewPhaseFailed,
-		LastError: "leak aes256gcm:a1:secretdata",
-	}
-	healthResp, err := client.VaultGetAgentHealth(ctx, connect.NewRequest(&internalpb.VaultGetAgentHealthRequest{
+	// RPC 9: VaultGetAgentHealth（物理无密钥；未上链时返回 pending_user_signature，上链后返回 authorized）。
+	healthPending, err := client.VaultGetAgentHealth(ctx, connect.NewRequest(&internalpb.VaultGetAgentHealthRequest{
 		SubjectId:        userID,
 		AccountId:        ens1.Msg.GetFundingAccountId(),
 		ExecutionNetwork: common.NetworkMode_NETWORK_MODE_TESTNET,
 	}))
-	if err != nil {
-		t.Fatalf("VaultGetAgentHealth failed: %v", err)
+	if err != nil || healthPending.Msg.GetRenewState() != "pending_user_signature" || healthPending.Msg.GetStatus() != "pending_approval" {
+		t.Fatalf("expected pending_user_signature before on-chain approval, got resp=%+v err=%v", healthPending, err)
 	}
-	if strings.Contains(healthResp.Msg.GetLastRenewError(), "aes256gcm:") {
-		t.Fatalf("health error leaked ciphertext: %s", healthResp.Msg.GetLastRenewError())
+	chain.mu.Lock()
+	chain.agents[strings.ToLower(ens1.Msg.GetAgentAddress())] = true
+	chain.mu.Unlock()
+	healthAuth, err := client.VaultGetAgentHealth(ctx, connect.NewRequest(&internalpb.VaultGetAgentHealthRequest{
+		SubjectId:        userID,
+		AccountId:        ens1.Msg.GetFundingAccountId(),
+		ExecutionNetwork: common.NetworkMode_NETWORK_MODE_TESTNET,
+	}))
+	if err != nil || healthAuth.Msg.GetRenewState() != "authorized" || healthAuth.Msg.GetStatus() != AgentStatusActive {
+		t.Fatalf("expected authorized after on-chain extraAgents match, got resp=%+v err=%v", healthAuth, err)
 	}
 
-	// RPC 10: VaultForceRotateAgent（越权拦截 + 管理员放行）。
+	// RPC 10: VaultForceRotateAgent（越权拦截 + 管理员/本人轮换）。
 	otherUser, err := repo.GetOrCreateUserByAddress(ctx, "0x7777777777777777777777777777777777777777", "privy-other", now)
 	if err != nil {
 		t.Fatalf("create other user: %v", err)
@@ -313,35 +296,6 @@ func TestServiceHMACAndProbesAndAllRPCs(t *testing.T) {
 		t.Fatalf("VaultForceRotateAgent failed: resp=%v err=%v", rotResp, err)
 	}
 
-	// 安全回归：ReclaimIsolatedAccount 拒绝非隔离子账户、跨网与任意外部目标地址。
-	if _, badTypeErr := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
-		SubjectId:            userID,
-		ExecutionNetwork:     common.NetworkMode_NETWORK_MODE_TESTNET,
-		SourceAccountId:      ens1.Msg.GetFundingAccountId(),
-		TargetFundingAddress: ens1.Msg.GetFundingAddress(),
-		IdempotencyKey:       "reclaim-bad-type",
-	})); connect.CodeOf(badTypeErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("expected CodeFailedPrecondition for non-isolated source, got %v", badTypeErr)
-	}
-	if _, badNetErr := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
-		SubjectId:            userID,
-		ExecutionNetwork:     common.NetworkMode_NETWORK_MODE_MAINNET,
-		SourceAccountId:      isoResp.Msg.GetIsolatedAccountId(),
-		TargetFundingAddress: ens1.Msg.GetFundingAddress(),
-		IdempotencyKey:       "reclaim-bad-net",
-	})); connect.CodeOf(badNetErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("expected CodeFailedPrecondition for cross-network reclaim, got %v", badNetErr)
-	}
-	if _, badDestErr := client.ReclaimIsolatedAccount(ctx, connect.NewRequest(&internalpb.ReclaimIsolatedAccountRequest{
-		SubjectId:            userID,
-		ExecutionNetwork:     common.NetworkMode_NETWORK_MODE_TESTNET,
-		SourceAccountId:      isoResp.Msg.GetIsolatedAccountId(),
-		TargetFundingAddress: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-		IdempotencyKey:       "reclaim-bad-dest",
-	})); connect.CodeOf(badDestErr) != connect.CodePermissionDenied {
-		t.Fatalf("expected CodePermissionDenied for arbitrary target address, got %v", badDestErr)
-	}
-
 	// 安全回归：IssueSessionToken 超大 TTL 拒绝。
 	if _, ttlErr := client.IssueSessionToken(ctx, connect.NewRequest(&internalpb.IssueSessionTokenRequest{
 		SubjectId:  "sub-direct",
@@ -351,20 +305,25 @@ func TestServiceHMACAndProbesAndAllRPCs(t *testing.T) {
 		t.Fatalf("expected CodeInvalidArgument for excessive TTL, got %v", ttlErr)
 	}
 
-	// 安全回归：提现验签兼容带尾零金额 "100.00"。
-	wdMsgZeros := BuildWithdrawMessage(userID, dest, "100.00", NetworkTestnet, "wd-zeros")
-	wdSigZeros, err := vaultcore.SignPersonalMessage(walletPriv, wdMsgZeros)
+	// 非托管模式（Privy == nil）：VaultForceRotateAgent 生成全新待签 Agent，且不触发 Privy。
+	ncCore := newTestVaultCore(t, nil, chain)
+	ncSvc, err := NewService(ncCore, repo, nil, ServiceConfig{
+		NowFn: func() time.Time { return now },
+	})
 	if err != nil {
-		t.Fatalf("sign withdraw zeros: %v", err)
+		t.Fatalf("new non-custodial service: %v", err)
 	}
-	if _, wdZerosErr := client.ExecuteWithdraw(ctx, connect.NewRequest(&internalpb.ExecuteWithdrawRequest{
-		SubjectId:          userID,
-		ExecutionNetwork:   common.NetworkMode_NETWORK_MODE_TESTNET,
-		AmountUsdc:         "100.00",
-		DestinationAddress: dest,
-		OwnerSignature:     wdSigZeros,
-		IdempotencyKey:     "wd-zeros",
-	})); wdZerosErr != nil {
-		t.Fatalf("ExecuteWithdraw with trailing zeros failed: %v", wdZerosErr)
+	if !ncSvc.HasChainDependencies() {
+		t.Fatal("expected HasChainDependencies=true with chain reader only")
+	}
+	ncRot, err := ncSvc.VaultForceRotateAgent(ctx, connect.NewRequest(&internalpb.VaultForceRotateAgentRequest{
+		AccountId:        ens1.Msg.GetFundingAccountId(),
+		ExecutionNetwork: common.NetworkMode_NETWORK_MODE_TESTNET,
+		Actor:            userID,
+		Reason:           "user rotate",
+		IdempotencyKey:   "rot-nc-1",
+	}))
+	if err != nil || ncRot.Msg.GetRenewState() != "pending_user_signature" {
+		t.Fatalf("non-custodial rotate failed: resp=%v err=%v", ncRot, err)
 	}
 }

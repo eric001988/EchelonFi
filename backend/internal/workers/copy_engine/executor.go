@@ -168,6 +168,21 @@ func (e *Executor) ExecuteOpen(
 	if err != nil {
 		return OpenOrderOutcome{}, fmt.Errorf("fetch clearinghouse state before open: %w", err)
 	}
+	// 纯非托管主账户单仓防撞保护：若同币种已有相反方向的净持仓，拦截反向冲突开仓（减/平仓不受此限制）。
+	for _, pos := range snap.PositionsByCoin {
+		if !strings.EqualFold(pos.Coin, sig.Coin) || pos.Szi.IsZero() {
+			continue
+		}
+		if (isBuy && pos.Szi.IsNegative()) || (!isBuy && pos.Szi.IsPositive()) {
+			e.logger.Info("skipped open order due to opposite coin conflict on non-custodial account",
+				slog.String("subscription_id", sub.ID),
+				slog.String("coin", sig.Coin),
+				slog.String("existing_szi", pos.Szi.String()),
+				slog.Bool("incoming_buy", isBuy),
+			)
+			return OpenOrderOutcome{Status: OrderStatusAbortedSuperseded, Reason: "skipped_coin_conflict"}, nil
+		}
+	}
 	sizeRes, err := e.computeOpenSize(sub, bundle, liveMid, snap, sizeFactor, asset.SzDecimals)
 	if err != nil {
 		if errors.Is(err, copymath.ErrBelowMinNotional) {

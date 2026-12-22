@@ -19,7 +19,6 @@ import (
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
-	"github.com/shopspring/decimal"
 	"google.golang.org/protobuf/proto"
 
 	"echelonfi/gen/echelon/common"
@@ -33,7 +32,7 @@ const (
 	defaultSiweNonceTTL = 5 * time.Minute
 	defaultAccessTTL    = 15 * time.Minute
 	maxAccessTTL        = 24 * time.Hour
-	defaultAgentTTL     = 30 * 24 * time.Hour
+	defaultAgentTTL     = 180 * 24 * time.Hour
 )
 
 var _ internalpbconnect.VaultInternalServiceHandler = (*Service)(nil)
@@ -68,9 +67,9 @@ type Service struct {
 	isolatedLocks      sync.Map // key: userID|network -> *sync.Mutex
 }
 
-// HasChainDependencies 报告金库是否已接线 PrivyBridge 与 ChainAgentReader。
+// HasChainDependencies 报告金库是否已接线 Hyperliquid 链上 extraAgents 只读校验器（纯非托管模式不依赖 PrivyBridge）。
 func (s *Service) HasChainDependencies() bool {
-	return s != nil && s.core != nil && s.core.Privy() != nil && s.core.Chain() != nil
+	return s != nil && s.core != nil && s.core.Chain() != nil
 }
 
 func (s *Service) lockIsolatedUser(userID, network string) func() {
@@ -354,7 +353,8 @@ func (s *Service) VerifySiweAndIssueToken(ctx context.Context, req *connect.Requ
 	}), nil
 }
 
-// EnsureTradingAccounts 幂等创建 Privy 托管钱包与初始 30d Agent。
+// EnsureTradingAccounts 纯非托管模式幂等登记用户自有钱包地址并准备无提币权 180d 交易 Agent。
+// 资金全程留在用户自己钱包的 Hyperliquid 账户中，绝不创建 Privy 托管钱包、绝不代签授权。
 func (s *Service) EnsureTradingAccounts(ctx context.Context, req *connect.Request[internalpb.EnsureTradingAccountsRequest]) (*connect.Response[internalpb.EnsureTradingAccountsResponse], error) {
 	if err := s.validate(req.Msg); err != nil {
 		return nil, err
@@ -362,14 +362,16 @@ func (s *Service) EnsureTradingAccounts(ctx context.Context, req *connect.Reques
 	if s.repo == nil {
 		return nil, rpcError(connect.CodeUnavailable, ErrRepositoryUnavailable)
 	}
-	if s.core.Privy() == nil {
-		return nil, rpcError(connect.CodeUnavailable, errors.New("privy bridge is not configured"))
-	}
 
 	network, err := networkModeToString(req.Msg.GetExecutionNetwork())
 	if err != nil {
 		return nil, rpcError(connect.CodeInvalidArgument, err)
 	}
+	walletAddr := strings.ToLower(strings.TrimSpace(req.Msg.GetWalletAddress()))
+	if walletAddr == "" {
+		return nil, rpcError(connect.CodeInvalidArgument, errors.New("wallet_address is required"))
+	}
+
 	now := s.now().UTC()
 	existing, err := s.repo.GetAccountsByUserAndNetwork(ctx, req.Msg.GetSubjectId(), network)
 	if err != nil {
@@ -378,7 +380,7 @@ func (s *Service) EnsureTradingAccounts(ctx context.Context, req *connect.Reques
 
 	var fundingAcc *Account
 	for i := range existing {
-		if existing[i].AccountType == AccountTypeFunding && existing[i].DerivationIndex == 0 {
+		if existing[i].AccountType == AccountTypeFunding && existing[i].DerivationIndex == 0 && strings.EqualFold(existing[i].Address, walletAddr) {
 			fundingAcc = &existing[i]
 			break
 		}
@@ -386,22 +388,12 @@ func (s *Service) EnsureTradingAccounts(ctx context.Context, req *connect.Reques
 
 	created := false
 	if fundingAcc == nil {
-		wallet, wErr := s.core.Privy().EnsureUserAndWallet(
-			ctx,
-			req.Msg.GetIdempotencyKey(),
-			strings.ToLower(req.Msg.GetWalletAddress()),
-			network,
-			s.core.Policy(),
-		)
-		if wErr != nil {
-			return nil, rpcError(connect.CodeUnavailable, errors.New("failed to provision privy wallet"))
-		}
 		acc, isNew, uErr := s.repo.UpsertAccount(ctx, Account{
 			ID:              uuid.NewString(),
 			UserID:          req.Msg.GetSubjectId(),
 			AccountType:     AccountTypeFunding,
-			Address:         strings.ToLower(wallet.Address),
-			PrivyWalletID:   wallet.WalletID,
+			Address:         walletAddr,
+			PrivyWalletID:   "",
 			DerivationIndex: 0,
 			Network:         network,
 			Status:          AccountStatusActive,
@@ -409,13 +401,16 @@ func (s *Service) EnsureTradingAccounts(ctx context.Context, req *connect.Reques
 			UpdatedAt:       now,
 		})
 		if uErr != nil {
-			return nil, rpcError(connect.CodeInternal, errors.New("failed to persist funding account"))
+			return nil, rpcError(connect.CodeInternal, errors.New("failed to persist non-custodial user account"))
+		}
+		if acc.UserID != req.Msg.GetSubjectId() {
+			return nil, rpcError(connect.CodeAlreadyExists, errors.New("wallet address already bound to another user"))
 		}
 		fundingAcc = &acc
 		created = isNew
 	}
 
-	agent, err := s.ensureInitialAgent(ctx, *fundingAcc, req.Msg.GetIdempotencyKey(), now)
+	agent, err := s.ensureInitialNonCustodialAgent(ctx, *fundingAcc, now)
 	if err != nil {
 		return nil, err
 	}
@@ -431,309 +426,19 @@ func (s *Service) EnsureTradingAccounts(ctx context.Context, req *connect.Reques
 	}), nil
 }
 
-// ProvisionIsolatedAccount 在同币冲突时按需派生 copy_isolated 隔离子账户与初始 30d Agent。
-func (s *Service) ProvisionIsolatedAccount(ctx context.Context, req *connect.Request[internalpb.ProvisionIsolatedAccountRequest]) (*connect.Response[internalpb.ProvisionIsolatedAccountResponse], error) {
-	if err := s.validate(req.Msg); err != nil {
-		return nil, err
-	}
-	if s.repo == nil {
-		return nil, rpcError(connect.CodeUnavailable, ErrRepositoryUnavailable)
-	}
-	if s.core.Privy() == nil {
-		return nil, rpcError(connect.CodeUnavailable, errors.New("privy bridge is not configured"))
-	}
-
-	network, err := networkModeToString(req.Msg.GetExecutionNetwork())
-	if err != nil {
-		return nil, rpcError(connect.CodeInvalidArgument, err)
-	}
-	user, err := s.repo.GetUserByID(ctx, req.Msg.GetSubjectId())
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return nil, rpcError(connect.CodeNotFound, ErrNotFound)
-		}
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to load user"))
-	}
-	unlock := s.lockIsolatedUser(user.ID, network)
-	defer unlock()
-
-	derivIdx, err := s.repo.NextIsolatedDerivationIndex(ctx, user.ID, network)
-	if err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to allocate derivation index"))
-	}
-
-	wallet, err := s.core.Privy().ProvisionIsolatedWallet(
-		ctx,
-		req.Msg.GetIdempotencyKey(),
-		user.PrivyUserID,
-		network,
-		derivIdx,
-		s.core.Policy(),
-	)
-	if err != nil {
-		return nil, rpcError(connect.CodeUnavailable, errors.New("failed to provision isolated wallet"))
-	}
-
-	now := s.now().UTC()
-	acc, _, err := s.repo.UpsertAccount(ctx, Account{
-		ID:              uuid.NewString(),
-		UserID:          user.ID,
-		AccountType:     AccountTypeCopyIsolated,
-		Address:         strings.ToLower(wallet.Address),
-		PrivyWalletID:   wallet.WalletID,
-		DerivationIndex: derivIdx,
-		Network:         network,
-		Status:          AccountStatusActive,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	})
-	if err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to persist isolated account"))
-	}
-	if acc.UserID != user.ID || acc.AccountType != AccountTypeCopyIsolated {
-		return nil, rpcError(connect.CodeAlreadyExists, errors.New("isolated wallet address already bound to another account"))
-	}
-
-	agent, err := s.ensureInitialAgent(ctx, acc, req.Msg.GetIdempotencyKey(), now)
-	if err != nil {
-		return nil, err
-	}
-
-	return connect.NewResponse(&internalpb.ProvisionIsolatedAccountResponse{
-		IsolatedAccountId: acc.ID,
-		IsolatedAddress:   acc.Address,
-		AgentAddress:      agent.AgentAddress,
-		AgentValidUntilMs: agent.ValidUntil.UnixMilli(),
-	}), nil
+// ProvisionIsolatedAccount 纯非托管模式禁止服务端创建托管隔离子账户。
+func (s *Service) ProvisionIsolatedAccount(_ context.Context, _ *connect.Request[internalpb.ProvisionIsolatedAccountRequest]) (*connect.Response[internalpb.ProvisionIsolatedAccountResponse], error) {
+	return nil, rpcError(connect.CodeFailedPrecondition, errors.New("non-custodial mode: custodial isolated subaccounts are disabled"))
 }
 
-// ReclaimIsolatedAccount 回收隔离子账户资金回主资金账户。
-func (s *Service) ReclaimIsolatedAccount(ctx context.Context, req *connect.Request[internalpb.ReclaimIsolatedAccountRequest]) (*connect.Response[internalpb.ReclaimIsolatedAccountResponse], error) {
-	if err := s.validate(req.Msg); err != nil {
-		return nil, err
-	}
-	if s.repo == nil {
-		return nil, rpcError(connect.CodeUnavailable, ErrRepositoryUnavailable)
-	}
-	if s.core.Privy() == nil {
-		return nil, rpcError(connect.CodeUnavailable, errors.New("privy bridge is not configured"))
-	}
-
-	network, err := networkModeToString(req.Msg.GetExecutionNetwork())
-	if err != nil {
-		return nil, rpcError(connect.CodeInvalidArgument, err)
-	}
-	srcAcc, err := s.repo.GetAccountByID(ctx, req.Msg.GetSourceAccountId())
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return nil, rpcError(connect.CodeNotFound, ErrNotFound)
-		}
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to load source account"))
-	}
-	if srcAcc.UserID != req.Msg.GetSubjectId() {
-		return nil, rpcError(connect.CodePermissionDenied, errors.New("account does not belong to subject"))
-	}
-	if srcAcc.AccountType != AccountTypeCopyIsolated {
-		return nil, rpcError(connect.CodeFailedPrecondition, errors.New("source account is not a copy_isolated account"))
-	}
-	if !strings.EqualFold(srcAcc.Network, network) {
-		return nil, rpcError(connect.CodeFailedPrecondition, errors.New("source account network mismatch"))
-	}
-
-	accounts, err := s.repo.GetAccountsByUserAndNetwork(ctx, req.Msg.GetSubjectId(), network)
-	if err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to load user accounts"))
-	}
-	var fundingAcc *Account
-	for i := range accounts {
-		if accounts[i].AccountType == AccountTypeFunding {
-			fundingAcc = &accounts[i]
-			break
-		}
-	}
-	if fundingAcc == nil {
-		return nil, rpcError(connect.CodeNotFound, errors.New("funding account not found"))
-	}
-	targetAddr := strings.ToLower(strings.TrimSpace(req.Msg.GetTargetFundingAddress()))
-	if !strings.EqualFold(targetAddr, fundingAcc.Address) {
-		return nil, rpcError(connect.CodePermissionDenied, errors.New("target_funding_address must match subject funding account on same network"))
-	}
-
-	now := s.now().UTC()
-	tr, isNew, err := s.repo.CreateOrGetTransfer(ctx, Transfer{
-		ID:             uuid.NewString(),
-		UserID:         req.Msg.GetSubjectId(),
-		IdempotencyKey: req.Msg.GetIdempotencyKey(),
-		TransferType:   TransferTypeInternal,
-		FromAddress:    srcAcc.Address,
-		ToAddress:      fundingAcc.Address,
-		AmountUSDC:     decimal.NewFromFloat(0.000001), // 占位正数满足 DB amount_usdc > 0，成功后回填实际回收额
-		Network:        network,
-		Status:         TransferStatusPend,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	})
-	if err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to record reclaim transfer"))
-	}
-	if !isNew {
-		return connect.NewResponse(&internalpb.ReclaimIsolatedAccountResponse{
-			Status:              tr.Status,
-			ReclaimedAmountUsdc: tr.AmountUSDC.String(),
-			TransferTxHash:      tr.TxHash,
-		}), nil
-	}
-
-	result, err := s.core.Privy().ReclaimFunds(ctx, vaultcore.ReclaimFundsRequest{
-		IdempotencyKey:       req.Msg.GetIdempotencyKey(),
-		SourceWalletID:       srcAcc.PrivyWalletID,
-		SourceAccountAddress: srcAcc.Address,
-		TargetFundingAddress: fundingAcc.Address,
-		Network:              network,
-	})
-	if err != nil {
-		_ = s.repo.UpdateTransferResult(ctx, tr.ID, TransferStatusFail, "", err.Error(), s.now().UTC()) //nolint:errcheck // 保留上游错误返回
-		return nil, rpcError(connect.CodeUnavailable, errors.New("failed to reclaim isolated account funds"))
-	}
-	if err = s.repo.UpdateTransferResult(ctx, tr.ID, TransferStatusSubmit, result.TxHash, "", s.now().UTC()); err != nil {
-		s.log.Error("failed to persist submitted reclaim tx", slog.String("transfer_id", tr.ID), slog.String("error", err.Error()))
-	}
-
-	return connect.NewResponse(&internalpb.ReclaimIsolatedAccountResponse{
-		Status:              TransferStatusSubmit,
-		ReclaimedAmountUsdc: result.AmountUSDC,
-		TransferTxHash:      result.TxHash,
-	}), nil
+// ReclaimIsolatedAccount 纯非托管模式禁止服务端托管资金归集。
+func (s *Service) ReclaimIsolatedAccount(_ context.Context, _ *connect.Request[internalpb.ReclaimIsolatedAccountRequest]) (*connect.Response[internalpb.ReclaimIsolatedAccountResponse], error) {
+	return nil, rpcError(connect.CodeFailedPrecondition, errors.New("non-custodial mode: custodial reclaim is disabled"))
 }
 
-// ExecuteWithdraw 强制校验 Withdraw Deny Policy 边界与主钱包显式签名后执行提现。
-func (s *Service) ExecuteWithdraw(ctx context.Context, req *connect.Request[internalpb.ExecuteWithdrawRequest]) (*connect.Response[internalpb.ExecuteWithdrawResponse], error) {
-	if err := s.validate(req.Msg); err != nil {
-		return nil, err
-	}
-	if s.repo == nil {
-		return nil, rpcError(connect.CodeUnavailable, ErrRepositoryUnavailable)
-	}
-	if s.core.Privy() == nil {
-		return nil, rpcError(connect.CodeUnavailable, errors.New("privy bridge is not configured"))
-	}
-	if err := s.core.Policy().Validate(); err != nil {
-		return nil, rpcError(connect.CodeFailedPrecondition, err)
-	}
-
-	network, err := networkModeToString(req.Msg.GetExecutionNetwork())
-	if err != nil {
-		return nil, rpcError(connect.CodeInvalidArgument, err)
-	}
-	amount, err := decimal.NewFromString(strings.TrimSpace(req.Msg.GetAmountUsdc()))
-	if err != nil || !amount.IsPositive() {
-		return nil, rpcError(connect.CodeInvalidArgument, errors.New("amount_usdc must be a positive decimal string"))
-	}
-
-	user, err := s.repo.GetUserByID(ctx, req.Msg.GetSubjectId())
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return nil, rpcError(connect.CodeNotFound, ErrNotFound)
-		}
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to load user"))
-	}
-
-	// 强制要求用户显式主钱包签名授权，防止 API/Agent 绕过提现边界。
-	// 兼容规范化 amount.String() 与与数值严格相等的原始字符串（如 "100.00"）。
-	rawAmount := strings.TrimSpace(req.Msg.GetAmountUsdc())
-	withdrawMsg := BuildWithdrawMessage(
-		user.ID,
-		req.Msg.GetDestinationAddress(),
-		amount.String(),
-		network,
-		req.Msg.GetIdempotencyKey(),
-	)
-	sigErr := vaultcore.VerifyPersonalSign(withdrawMsg, req.Msg.GetOwnerSignature(), user.LoginAddress)
-	if sigErr != nil && rawAmount != amount.String() {
-		rawWithdrawMsg := BuildWithdrawMessage(
-			user.ID,
-			req.Msg.GetDestinationAddress(),
-			rawAmount,
-			network,
-			req.Msg.GetIdempotencyKey(),
-		)
-		sigErr = vaultcore.VerifyPersonalSign(rawWithdrawMsg, req.Msg.GetOwnerSignature(), user.LoginAddress)
-	}
-	if sigErr != nil {
-		return nil, rpcError(connect.CodePermissionDenied, fmt.Errorf("owner withdraw signature rejected: %w", sigErr))
-	}
-
-	accounts, err := s.repo.GetAccountsByUserAndNetwork(ctx, user.ID, network)
-	if err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to load funding account"))
-	}
-	var fundingAcc *Account
-	for i := range accounts {
-		if accounts[i].AccountType == AccountTypeFunding {
-			fundingAcc = &accounts[i]
-			break
-		}
-	}
-	if fundingAcc == nil {
-		return nil, rpcError(connect.CodeNotFound, errors.New("funding account not found"))
-	}
-
-	now := s.now().UTC()
-	tr, isNew, err := s.repo.CreateOrGetTransfer(ctx, Transfer{
-		ID:             uuid.NewString(),
-		UserID:         user.ID,
-		IdempotencyKey: req.Msg.GetIdempotencyKey(),
-		TransferType:   TransferTypeWithdraw,
-		FromAddress:    fundingAcc.Address,
-		ToAddress:      strings.ToLower(req.Msg.GetDestinationAddress()),
-		AmountUSDC:     amount,
-		Network:        network,
-		Status:         TransferStatusPend,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	})
-	if err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to record withdraw transfer"))
-	}
-	if !isNew {
-		return connect.NewResponse(&internalpb.ExecuteWithdrawResponse{
-			TransferId:    tr.ID,
-			Status:        tr.Status,
-			TxHash:        tr.TxHash,
-			SubmittedAtMs: tr.UpdatedAt.UnixMilli(),
-		}), nil
-	}
-
-	policyDigest, err := s.core.Policy().Digest()
-	if err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to compute policy digest"))
-	}
-	txHash, err := s.core.Privy().ExecuteWithdraw(ctx, vaultcore.WithdrawRequest{
-		IdempotencyKey:     req.Msg.GetIdempotencyKey(),
-		SubjectID:          user.ID,
-		WalletID:           fundingAcc.PrivyWalletID,
-		SourceAddress:      fundingAcc.Address,
-		DestinationAddress: strings.ToLower(req.Msg.GetDestinationAddress()),
-		AmountUSDC:         amount.String(),
-		Network:            network,
-		OwnerSignature:     req.Msg.GetOwnerSignature(),
-		PolicyDigest:       policyDigest,
-	})
-	if err != nil {
-		_ = s.repo.UpdateTransferResult(ctx, tr.ID, TransferStatusFail, "", err.Error(), s.now().UTC()) //nolint:errcheck // 保留原始上游错误返回
-		return nil, rpcError(connect.CodeUnavailable, errors.New("withdraw submission failed"))
-	}
-	submittedAt := s.now().UTC()
-	if err = s.repo.UpdateTransferResult(ctx, tr.ID, TransferStatusSubmit, txHash, "", submittedAt); err != nil {
-		s.log.Error("failed to persist submitted withdraw tx", slog.String("transfer_id", tr.ID), slog.String("error", err.Error()))
-	}
-
-	return connect.NewResponse(&internalpb.ExecuteWithdrawResponse{
-		TransferId:    tr.ID,
-		Status:        TransferStatusSubmit,
-		TxHash:        txHash,
-		SubmittedAtMs: submittedAt.UnixMilli(),
-	}), nil
+// ExecuteWithdraw 纯非托管模式拒绝后端代发提现，提币须由前端唤起用户自有钱包直连 Hyperliquid 提交 withdraw3。
+func (s *Service) ExecuteWithdraw(_ context.Context, _ *connect.Request[internalpb.ExecuteWithdrawRequest]) (*connect.Response[internalpb.ExecuteWithdrawResponse], error) {
+	return nil, rpcError(connect.CodeFailedPrecondition, errors.New("non-custodial mode: backend withdraw is disabled; submit withdraw3 directly from user wallet to Hyperliquid"))
 }
 
 // VaultGetAgentHealth 返回指定账户 Agent 健康元数据（响应契约物理无私钥或密文）。
@@ -776,10 +481,33 @@ func (s *Service) VaultGetAgentHealth(ctx context.Context, req *connect.Request[
 	}
 	if agent != nil {
 		resp.AgentAddress = agent.AgentAddress
-		resp.Status = agent.Status
 		resp.ValidUntilMs = agent.ValidUntil.UnixMilli()
+		now := s.now().UTC()
+		if !agent.ValidUntil.After(now) {
+			resp.Status = "expired"
+			resp.RenewState = "expired"
+		} else if s.core.Chain() != nil {
+			authorized, chainErr := s.core.Chain().HasExtraAgent(ctx, acc.Address, agent.AgentAddress, network)
+			if chainErr != nil {
+				resp.Status = "degraded"
+				resp.RenewState = "chain_check_failed"
+				resp.LastRenewError = sanitizeHealthError(chainErr.Error())
+			} else if authorized {
+				resp.Status = AgentStatusActive
+				resp.RenewState = "authorized"
+			} else {
+				resp.Status = "pending_approval"
+				resp.RenewState = "pending_user_signature"
+			}
+		} else {
+			resp.Status = agent.Status
+			if lease != nil {
+				resp.RenewState = string(lease.Phase)
+				resp.LastRenewError = sanitizeHealthError(lease.LastError)
+			}
+		}
 	}
-	if lease != nil {
+	if agent == nil && lease != nil {
 		resp.RenewState = string(lease.Phase)
 		resp.LastRenewError = sanitizeHealthError(lease.LastError)
 	}
@@ -825,6 +553,63 @@ func (s *Service) VaultForceRotateAgent(ctx context.Context, req *connect.Reques
 			return nil, rpcError(connect.CodePermissionDenied, errors.New("actor is not authorized to rotate this account"))
 		}
 	}
+	// 纯非托管模式：生成一对全新的 180d 待签名无提币权交易 Agent，由前端唤起用户主钱包亲签 ApproveAgent。
+	if s.core.Privy() == nil {
+		now := s.now().UTC()
+		lease, acquired, lErr := s.repo.AcquireRenewLease(ctx, acc.ID, network, actor, now, now.Add(DefaultLeaseTTL))
+		if lErr != nil {
+			return nil, rpcError(connect.CodeInternal, errors.New("failed to acquire agent rotate lease"))
+		}
+		if !acquired {
+			return nil, rpcError(connect.CodeAlreadyExists, ErrLeaseBusy)
+		}
+		agentAddr, privKeyHex, genErr := vaultcore.GenerateAgentKeyPair()
+		if genErr != nil {
+			return nil, rpcError(connect.CodeInternal, errors.New("failed to generate replacement agent key"))
+		}
+		defer clear(privKeyHex)
+		keyID, ciphertext, encErr := s.core.Keyring().EncryptAgentKey(acc.ID, agentAddr, network, privKeyHex)
+		if encErr != nil {
+			return nil, rpcError(connect.CodeInternal, errors.New("failed to encrypt replacement agent key"))
+		}
+		validUntil := now.Add(s.cfg.AgentTTL)
+		agentName := fmt.Sprintf("echelon-%s-%d", network, now.Unix())
+		if _, repErr := s.repo.ReplaceActiveAgent(ctx, ReplaceActiveAgentParams{
+			AccountID:           acc.ID,
+			AccountAddress:      acc.Address,
+			Network:             network,
+			LeaseOwner:          actor,
+			FenceToken:          lease.FenceToken,
+			NewAgentAddress:     agentAddr,
+			NewAgentName:        agentName,
+			NewKeyID:            keyID,
+			NewEncryptedPrivKey: ciphertext,
+			NewValidUntil:       validUntil,
+			Now:                 now,
+		}); repErr != nil {
+			if errors.Is(repErr, ErrStaleFence) {
+				return nil, rpcError(connect.CodeAlreadyExists, repErr)
+			}
+			return nil, rpcError(connect.CodeInternal, errors.New("failed to persist replacement agent key"))
+		}
+		var fence uint64
+		if lease.FenceToken > 0 {
+			fence = uint64(lease.FenceToken)
+		}
+		return connect.NewResponse(&internalpb.VaultForceRotateAgentResponse{
+			AccountId:  acc.ID,
+			RenewState: "pending_user_signature",
+			FenceToken: fence,
+			Receipt: &common.AsyncTaskReceipt{
+				TaskId:        req.Msg.GetIdempotencyKey(),
+				Scope:         "agent_rotate",
+				Status:        common.AsyncTaskStatus_ASYNC_TASK_STATUS_SUCCEEDED,
+				AcceptedAtMs:  now.UnixMilli(),
+				CorrelationId: req.Msg.GetActor(),
+			},
+		}), nil
+	}
+
 	result, err := s.renewer.ForceRotate(ctx, req.Msg.GetAccountId(), network)
 	if err != nil {
 		if errors.Is(err, ErrLeaseBusy) || errors.Is(err, ErrStaleFence) {
@@ -853,9 +638,9 @@ func (s *Service) VaultForceRotateAgent(ctx context.Context, req *connect.Reques
 	}), nil
 }
 
-func (s *Service) ensureInitialAgent(ctx context.Context, acc Account, idempotencyKey string, now time.Time) (AgentKey, error) {
+func (s *Service) ensureInitialNonCustodialAgent(ctx context.Context, acc Account, now time.Time) (AgentKey, error) {
 	existing, err := s.repo.GetActiveAgentKey(ctx, acc.ID, acc.Network)
-	if err == nil && existing != nil {
+	if err == nil && existing != nil && existing.ValidUntil.After(now) {
 		return *existing, nil
 	}
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -875,16 +660,28 @@ func (s *Service) ensureInitialAgent(ctx context.Context, acc Account, idempoten
 
 	validUntil := now.Add(s.cfg.AgentTTL)
 	agentName := fmt.Sprintf("echelon-%s-init", acc.Network)
-	if err = s.core.Privy().ApproveAgent(ctx, vaultcore.ApproveAgentRequest{
-		IdempotencyKey: idempotencyKey + ":agent",
-		WalletID:       acc.PrivyWalletID,
-		AccountAddress: acc.Address,
-		AgentAddress:   agentAddr,
-		AgentName:      agentName,
-		Network:        acc.Network,
-		ValidUntil:     validUntil,
-	}); err != nil {
-		return AgentKey{}, rpcError(connect.CodeUnavailable, errors.New("failed to approve initial agent"))
+	if existing != nil {
+		lease, acquired, lErr := s.repo.AcquireRenewLease(ctx, acc.ID, acc.Network, "vault-init", now, now.Add(DefaultLeaseTTL))
+		if lErr != nil || !acquired {
+			return AgentKey{}, rpcError(connect.CodeAlreadyExists, ErrLeaseBusy)
+		}
+		replaced, repErr := s.repo.ReplaceActiveAgent(ctx, ReplaceActiveAgentParams{
+			AccountID:           acc.ID,
+			AccountAddress:      acc.Address,
+			Network:             acc.Network,
+			LeaseOwner:          "vault-init",
+			FenceToken:          lease.FenceToken,
+			NewAgentAddress:     agentAddr,
+			NewAgentName:        agentName,
+			NewKeyID:            keyID,
+			NewEncryptedPrivKey: ciphertext,
+			NewValidUntil:       validUntil,
+			Now:                 now,
+		})
+		if repErr != nil {
+			return AgentKey{}, rpcError(connect.CodeInternal, errors.New("failed to replace expired agent key"))
+		}
+		return replaced, nil
 	}
 
 	saved, err := s.repo.InsertInitialAgentKey(ctx, AgentKey{

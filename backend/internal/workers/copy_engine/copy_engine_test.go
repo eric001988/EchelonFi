@@ -1442,3 +1442,59 @@ func TestUniqueLeaseOwner(t *testing.T) {
 		t.Fatalf("expected unique owners with prefix, got a=%q b=%q", a, b)
 	}
 }
+
+func TestExecutor_ExecuteOpen_SkipsOppositeCoinConflict(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	signer := &fakeSigner{
+		snapshot: HLAccountSnapshot{
+			AccountValue: decimal.NewFromInt(1000),
+			Withdrawable: decimal.NewFromInt(1000),
+			PositionsByCoin: map[string]HLPositionSnapshot{
+				"ETH": {Coin: "ETH", Szi: decimal.RequireFromString("-0.5"), EntryPx: decimal.NewFromInt(3000)},
+			},
+		},
+	}
+	orders := newMemOrderStore()
+	exec := NewExecutor(ExecutorConfig{OwnerID: "test-conflict"}, ExecutorDeps{
+		Orders: orders,
+		Signer: signer,
+		Prices: fakePrices{
+			mid:   decimal.NewFromInt(3000),
+			asset: hlsdk.ResolvedPerpAsset{Coin: "ETH", AssetIndex: 1, SzDecimals: 3},
+		},
+		Now: func() time.Time { return now },
+	})
+	capBps, err := copymath.NewValidatedSlippageBps(50)
+	if err != nil {
+		t.Fatalf("validate slippage: %v", err)
+	}
+	sub := baseSub()
+	sub.CoinAccountRoutes = nil
+	lease := LeaseHandle{
+		ExecutionNetwork: sub.ExecutionNetwork,
+		AccountAddr:      sub.CopyAccountAddress,
+		Coin:             "ETH",
+		FenceToken:       1,
+		ExpiresAt:        now.Add(5 * time.Second),
+	}
+	sigBuy := OpenSignal{
+		SignalID:      "sig-conflict-buy",
+		SignalNetwork: sub.SignalNetwork,
+		WhaleAddress:  sub.WhaleAddress,
+		Coin:          "ETH",
+		Kind:          OpenKindOpen,
+		WhaleSide:     SideBuy,
+		WhalePx:       decimal.NewFromInt(3000),
+		WhaleSz:       decimal.NewFromInt(1),
+	}
+	out, err := exec.ExecuteOpen(context.Background(), sigBuy, sub, nil, capBps, SlippageSourceModelBandCapped, decimal.NewFromInt(1), "dec-1", 0, lease)
+	if err != nil {
+		t.Fatalf("unexpected error on opposite conflict: %v", err)
+	}
+	if out.Status != OrderStatusAbortedSuperseded || out.Reason != "skipped_coin_conflict" {
+		t.Fatalf("expected skipped_coin_conflict, got %+v", out)
+	}
+	if len(signer.placed) != 0 {
+		t.Fatalf("expected no order placed on conflict, got %d", len(signer.placed))
+	}
+}

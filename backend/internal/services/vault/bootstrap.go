@@ -60,9 +60,11 @@ func BuildRuntimeFromEnv(logger *slog.Logger, repo VaultRepository) (*Runtime, e
 	}
 	hmacSecret := []byte(hmacRaw)
 
+	chainReader := NewHLChainAgentReaderFromEnv()
 	core, err := vaultcore.NewVaultCore(vaultcore.Options{
 		Keyring: keyring,
 		JWT:     signer,
+		Chain:   chainReader,
 		Policy:  vaultcore.DefaultWithdrawDenyPolicy(),
 	})
 	if err != nil {

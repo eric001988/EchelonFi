@@ -1,5 +1,5 @@
 import { Button } from "@echelonfi/ui";
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { AlertCircle, RefreshCw, ShieldCheck } from "lucide-react";
 import { formatSignedUsd, formatUsd, shortenAddress } from "../lib/format.js";
 import type {
   ExecutionNetwork,
@@ -12,7 +12,7 @@ export interface AccountBalanceBarProps {
   readonly session: WalletSession | null;
   readonly network: ExecutionNetwork;
   readonly fundingAccount: FundingAccountState | null;
-  readonly primaryCopyAccount: FundingAccountState | null;
+  readonly primaryCopyAccount?: FundingAccountState | null;
   readonly portfolio: HlPortfolioState;
   readonly realizedPnlUsd: number;
   readonly onRefresh: () => void;
@@ -23,7 +23,6 @@ export function AccountBalanceBar({
   session,
   network,
   fundingAccount,
-  primaryCopyAccount,
   portfolio,
   realizedPnlUsd,
   onRefresh,
@@ -33,24 +32,20 @@ export function AccountBalanceBar({
     return null;
   }
 
-  const walletTotal = portfolio.walletHl?.totalUsdc ?? 0;
-  const fundingTotal =
-    portfolio.fundingHl !== null
-      ? portfolio.fundingHl.totalUsdc
-      : (fundingAccount?.availableUsdc ?? 0);
-  const copyTotal =
-    portfolio.copyHl !== null
-      ? portfolio.copyHl.totalUsdc
-      : (primaryCopyAccount?.availableUsdc ?? 0) + (primaryCopyAccount?.marginUsedUsdc ?? 0);
-  const unrealizedPnl =
-    (portfolio.walletHl?.unrealizedPnl ?? 0) +
-    (portfolio.fundingHl?.unrealizedPnl ?? 0) +
-    (portfolio.copyHl?.unrealizedPnl ?? 0);
-
-  const needFundingHint =
-    session.mode === "live" &&
-    walletTotal > 0 &&
-    (!fundingAccount?.provisioned || (fundingTotal === 0 && copyTotal === 0));
+  const walletState = portfolio.walletHl;
+  const walletTotal =
+    walletState !== null
+      ? walletState.totalUsdc
+      : session.mode === "demo"
+        ? (fundingAccount?.availableUsdc ?? 0)
+        : 0;
+  const unrealizedPnl = walletState?.unrealizedPnl ?? 0;
+  const agentStatus = fundingAccount?.agentStatus ?? "";
+  const agentAuthorized =
+    fundingAccount?.agentRenewState === "authorized" ||
+    (agentStatus === "active" && Boolean(fundingAccount?.agentAddress));
+  const needDepositActivate = session.mode === "live" && !portfolio.loading && walletTotal <= 0;
+  const needAgentApprove = session.mode === "live" && walletTotal > 0 && !agentAuthorized;
 
   return (
     <section
@@ -62,48 +57,14 @@ export function AccountBalanceBar({
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
           <div className="flex flex-col">
             <span className="text-[10px] text-[#8b98a8]">
-              主钱包 ({shortenAddress(session.walletAddress)})
+              我的主钱包 USDC ({shortenAddress(session.walletAddress)})
             </span>
-            <span className="font-mono text-sm font-semibold tabular-nums text-[#e6edf3]">
+            <span className="font-mono text-sm font-semibold tabular-nums text-[#10b981]">
               {formatUsd(walletTotal)} <span className="text-[10px] text-[#8b98a8]">USDC</span>
             </span>
             <span className="font-mono text-[10px] tabular-nums text-[#8b98a8]">
-              现货 {formatUsd(portfolio.walletHl?.spotUsdc ?? 0)} · 永续{" "}
-              {formatUsd(portfolio.walletHl?.perpAccountValue ?? 0)}
-            </span>
-          </div>
-
-          <span className="hidden h-7 w-px bg-[#1f2937] sm:inline-block" aria-hidden="true" />
-
-          <div className="flex flex-col">
-            <span className="text-[10px] text-[#8b98a8]">
-              平台资金账户 (
-              {fundingAccount?.address ? shortenAddress(fundingAccount.address) : "未开通"})
-            </span>
-            <span className="font-mono text-sm font-semibold tabular-nums text-[#10b981]">
-              {formatUsd(fundingTotal)} <span className="text-[10px] text-[#8b98a8]">USDC</span>
-            </span>
-            <span className="font-mono text-[10px] tabular-nums text-[#8b98a8]">
-              现货 {formatUsd(portfolio.fundingHl?.spotUsdc ?? 0)} · 永续{" "}
-              {formatUsd(portfolio.fundingHl?.perpAccountValue ?? 0)}
-            </span>
-          </div>
-
-          <span className="hidden h-7 w-px bg-[#1f2937] sm:inline-block" aria-hidden="true" />
-
-          <div className="flex flex-col">
-            <span className="text-[10px] text-[#8b98a8]">
-              跟单账户总权益 (
-              {primaryCopyAccount?.address
-                ? shortenAddress(primaryCopyAccount.address)
-                : "按需开通"}
-              )
-            </span>
-            <span className="font-mono text-sm font-semibold tabular-nums text-[#e6edf3]">
-              {formatUsd(copyTotal)} <span className="text-[10px] text-[#8b98a8]">USDC</span>
-            </span>
-            <span className="font-mono text-[10px] tabular-nums text-[#8b98a8]">
-              HL {network.toUpperCase()}
+              现货 {formatUsd(walletState?.spotUsdc ?? 0)} · 永续{" "}
+              {formatUsd(walletState?.perpAccountValue ?? 0)} · HL {network.toUpperCase()}
             </span>
           </div>
 
@@ -124,7 +85,26 @@ export function AccountBalanceBar({
               {formatSignedUsd(unrealizedPnl)}
             </span>
             <span className="font-mono text-[10px] tabular-nums text-[#8b98a8]">
-              已实现 {formatSignedUsd(realizedPnlUsd)}
+              累计已实现 {formatSignedUsd(realizedPnlUsd)}
+            </span>
+          </div>
+
+          <span className="hidden h-7 w-px bg-[#1f2937] sm:inline-block" aria-hidden="true" />
+
+          <div className="flex flex-col">
+            <span className="text-[10px] text-[#8b98a8]">无提币权交易授权</span>
+            <span
+              className={[
+                "inline-flex items-center gap-1 font-mono text-xs font-semibold",
+                agentAuthorized ? "text-[#10b981]" : "text-[#f59e0b]",
+              ].join(" ")}
+              data-testid="balance-bar-agent-status"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              {agentAuthorized ? "已授权 (180天)" : "待授权"}
+            </span>
+            <span className="font-mono text-[10px] text-[#8b98a8]">
+              资金全程留在您的钱包 · 零托管
             </span>
           </div>
         </div>
@@ -136,17 +116,25 @@ export function AccountBalanceBar({
               title={portfolio.error}
             >
               <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
-              链上余额查询部分失败
+              链上余额查询异常
             </span>
           ) : null}
 
-          {needFundingHint ? (
+          {needDepositActivate ? (
             <Button
               variant="secondary"
               className="px-2.5 py-1 text-[11px] border-[#f59e0b]/40 text-[#f59e0b]"
               onClick={onOpenWalletModal}
             >
-              {fundingAccount?.provisioned ? "资金账户余额为 0 · 去充值" : "去开通资金账户"}
+              HL 余额为 0 · 查看激活指引
+            </Button>
+          ) : needAgentApprove ? (
+            <Button
+              variant="secondary"
+              className="px-2.5 py-1 text-[11px] border-[#2dd4bf]/40 text-[#2dd4bf]"
+              onClick={onOpenWalletModal}
+            >
+              签一次交易授权开启跟单
             </Button>
           ) : null}
 
@@ -160,7 +148,7 @@ export function AccountBalanceBar({
               className={`h-3 w-3 ${portfolio.loading ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
-            {portfolio.loading ? "刷新中..." : "刷新资金"}
+            刷新
           </Button>
         </div>
       </div>

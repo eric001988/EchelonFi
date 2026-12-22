@@ -123,36 +123,19 @@ export function CopyConsolePanel({
     readonly (HlPositionSnapshot & { ownerLabel: string })[]
   >(() => {
     const list: (HlPositionSnapshot & { ownerLabel: string })[] = [];
-    for (const pos of portfolio?.copyHl?.positions ?? []) {
-      list.push({ ...pos, ownerLabel: "跟单子账户" });
-    }
-    for (const pos of portfolio?.fundingHl?.positions ?? []) {
-      list.push({ ...pos, ownerLabel: "资金账户" });
-    }
     for (const pos of portfolio?.walletHl?.positions ?? []) {
-      list.push({ ...pos, ownerLabel: "主钱包" });
+      list.push({ ...pos, ownerLabel: "我的主钱包" });
     }
     return list;
   }, [portfolio]);
 
   const totalAccountEquity =
-    (portfolio?.walletHl?.totalUsdc ?? 0) +
-    (portfolio?.fundingHl !== null && portfolio?.fundingHl !== undefined
-      ? portfolio.fundingHl.totalUsdc
-      : (fundingAccount?.availableUsdc ?? 0)) +
-    (portfolio?.copyHl !== null && portfolio?.copyHl !== undefined
-      ? portfolio.copyHl.totalUsdc
-      : (primaryCopyAccount?.availableUsdc ?? 0) + (primaryCopyAccount?.marginUsedUsdc ?? 0));
+    portfolio?.walletHl !== null && portfolio?.walletHl !== undefined
+      ? portfolio.walletHl.totalUsdc
+      : (fundingAccount?.availableUsdc ?? 0);
 
-  const totalUnrealizedPnl =
-    (portfolio?.walletHl?.unrealizedPnl ?? 0) +
-    (portfolio?.fundingHl?.unrealizedPnl ?? 0) +
-    (portfolio?.copyHl?.unrealizedPnl ?? 0);
-
-  const totalMarginUsed =
-    (portfolio?.copyHl?.totalMarginUsed ?? 0) +
-    (portfolio?.fundingHl?.totalMarginUsed ?? 0) +
-    (portfolio?.walletHl?.totalMarginUsed ?? 0);
+  const totalUnrealizedPnl = portfolio?.walletHl?.unrealizedPnl ?? 0;
+  const totalMarginUsed = portfolio?.walletHl?.totalMarginUsed ?? 0;
 
   const handleStart = async () => {
     setActionError(null);
@@ -164,22 +147,24 @@ export function CopyConsolePanel({
       setActionError("当前选中为脱敏地址，无法实盘下单，请等待登录后从完整列表中切换目标。");
       return;
     }
-    if (isLiveSession && !fundingAccount?.provisioned) {
-      setActionError("请先点击右上角完成静默开户并确保资金账户已就绪。");
-      return;
-    }
     const parsedAllocation = Number(allocationUsd);
     if (!Number.isFinite(parsedAllocation) || parsedAllocation <= 0) {
       setActionError("请填写大于 0 的跟单分配额度 (USDC)。");
       return;
     }
     const availableBalance =
-      portfolio?.fundingHl !== null && portfolio?.fundingHl !== undefined
-        ? portfolio.fundingHl.totalUsdc
+      portfolio?.walletHl !== null && portfolio?.walletHl !== undefined
+        ? portfolio.walletHl.totalUsdc
         : (fundingAccount?.availableUsdc ?? 0);
-    if (isLiveSession && fundingAccount && parsedAllocation > availableBalance) {
+    if (isLiveSession && availableBalance <= 0) {
       setActionError(
-        `分配额度 (${formatUsd(parsedAllocation)}) 超过资金账户可用余额 (${formatUsd(availableBalance)})。`,
+        `当前 HL ${network.toUpperCase()} 主钱包余额为 0，请先存入至少 5 USDC 激活您的 Hyperliquid 账户后再开启跟单。`,
+      );
+      return;
+    }
+    if (isLiveSession && parsedAllocation > availableBalance) {
+      setActionError(
+        `分配额度 (${formatUsd(parsedAllocation)}) 超过主钱包可用余额 (${formatUsd(availableBalance)})。`,
       );
       return;
     }
@@ -244,7 +229,7 @@ export function CopyConsolePanel({
               {formatUsd(totalAccountEquity)}
             </div>
             <div className="mt-1 font-mono text-[10px] text-[#8b98a8]">
-              主钱包 + 资金账户 + 跟单子账户
+              纯非托管主账户直连 · 同币反向自动防撞拦截
             </div>
           </div>
 

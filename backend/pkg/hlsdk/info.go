@@ -109,7 +109,8 @@ type InfoClient struct {
 
 // NewInfoClient 创建 InfoClient。
 func NewInfoClient(cfg InfoConfig) *InfoClient {
-	apiURL := strings.TrimRight(strings.TrimSpace(cfg.APIURL), "/")
+	apiURL := strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(cfg.APIURL), "/"), "/info")
+	apiURL = strings.TrimRight(apiURL, "/")
 	if apiURL == "" {
 		apiURL = TestnetAPIURL
 	}

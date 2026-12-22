@@ -38,11 +38,18 @@ import {
   logoutSession,
   pauseCopySubscription,
   refreshAuthSession,
+  requestAgentRenewal,
   setUnauthorizedHandler,
   stopCopySubscription,
   verifySiweSignature,
 } from "./lib/api.js";
-import { createIdempotencyKey, filterEligibleTraders, protoBandToLocal } from "./lib/format.js";
+import {
+  createIdempotencyKey,
+  filterEligibleTraders,
+  formatUsd,
+  protoBandToLocal,
+} from "./lib/format.js";
+import { submitApproveAgentViaWallet, submitWithdrawViaWallet } from "./lib/hlActions.js";
 import { fetchHlAccountStates, networkToProtoEnum, protoEnumToNetwork } from "./lib/hlInfo.js";
 import {
   DEMO_COPY_OPERATIONS,
@@ -51,6 +58,11 @@ import {
   DEMO_RAW_WHALE_POOL,
   DEMO_STREAM_NOTIFICATIONS,
 } from "./lib/mockData.js";
+import {
+  type DiscoveredWallet,
+  getActiveWalletProvider,
+  setActiveWalletProvider,
+} from "./lib/walletProviders.js";
 import { connectStreamSocket } from "./lib/ws.js";
 import type {
   ActiveCopySubscription,
@@ -76,6 +88,46 @@ const MAX_WHALE_SELECTION = 8;
 const PUBLIC_POLL_INTERVAL_MS = 30_000;
 const ARBITRUM_CHAIN_ID = 42161;
 const NETWORK_STORAGE_KEY = "echelonfi_network";
+const SESSION_STORAGE_KEY = "echelonfi_session";
+
+function readPersistedSession(): WalletSession | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<WalletSession>;
+    if (
+      parsed.mode !== "live" ||
+      !parsed.accessToken ||
+      !parsed.walletAddress ||
+      !parsed.expiresAtMs ||
+      parsed.expiresAtMs <= Date.now()
+    ) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed as WalletSession;
+  } catch {
+    return null;
+  }
+}
+
+function persistSession(sess: WalletSession | null): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    if (!sess || sess.mode !== "live") {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sess));
+  } catch {
+    // 忽略无存储权限环境
+  }
+}
 
 const EMPTY_PORTFOLIO: HlPortfolioState = {
   loading: false,
@@ -164,7 +216,9 @@ export function TerminalWorkspace({
   const [gatewayOnline, setGatewayOnline] = useState(false);
   const [dataMode, setDataMode] = useState<DataSourceMode>("offline");
   const [systemBanner, setSystemBanner] = useState<SystemBannerState | null>(null);
-  const [session, setSession] = useState<WalletSession | null>(initialSession);
+  const [session, setSession] = useState<WalletSession | null>(
+    () => initialSession ?? readPersistedSession(),
+  );
   const [profileAccounts, setProfileAccounts] = useState<readonly FundingAccountState[]>(() =>
     initialFundingAccount ? [initialFundingAccount] : [],
   );
@@ -172,6 +226,7 @@ export function TerminalWorkspace({
     agentAddress?: string;
     agentValidUntilMs?: number;
     agentStatus?: string;
+    agentRenewState?: string;
   }>({});
   const [portfolio, setPortfolio] = useState<HlPortfolioState>(EMPTY_PORTFOLIO);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
@@ -371,6 +426,7 @@ export function TerminalWorkspace({
               agentAddress: agent.agentAddress || undefined,
               agentValidUntilMs: agent.validUntilMs || undefined,
               agentStatus: agent.status,
+              agentRenewState: agent.renewState,
             });
           }
         }
@@ -422,11 +478,12 @@ export function TerminalWorkspace({
     };
   }, [loadPublicData, session?.mode]);
 
-  // 登录态切换网络时自动重新拉取当前网络链上余额、持仓与 Agent 状态
+  // 登录态切换网络时自动重新拉取当前网络链上余额、持仓与业务数据（含持久化会话刷新自动恢复）
   useEffect(() => {
     if (session?.mode !== "live") {
       return;
     }
+    persistSession(session);
     void refreshPortfolio(
       network,
       session.walletAddress,
@@ -434,6 +491,19 @@ export function TerminalWorkspace({
       primaryCopyAccount?.address,
     );
   }, [network, session, fundingAccount?.address, primaryCopyAccount?.address, refreshPortfolio]);
+
+  // 刷新页面从 localStorage 恢复真实登录态后，自动 0 次签名拉取后端档案与订阅数据
+  const hydratedSessionTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (session?.mode !== "live" || !gatewayOnline) {
+      return;
+    }
+    if (hydratedSessionTokenRef.current === session.accessToken) {
+      return;
+    }
+    hydratedSessionTokenRef.current = session.accessToken;
+    void loadAuthenticatedData(session, network);
+  }, [session, gatewayOnline, network, loadAuthenticatedData]);
 
   // 注册统一 401 处理器：优先尝试 RefreshSession，失败则提示并退登清理状态
   useEffect(() => {
@@ -455,6 +525,9 @@ export function TerminalWorkspace({
           );
         })
         .catch(() => {
+          persistSession(null);
+          hydratedSessionTokenRef.current = null;
+          setActiveWalletProvider(null);
           setSession(null);
           setProfileAccounts([]);
           setAgentMeta({});
@@ -509,11 +582,11 @@ export function TerminalWorkspace({
     });
   };
 
-  const handleConnectInjectedWallet = async () => {
+  const handleConnectInjectedWallet = async (wallet?: DiscoveredWallet) => {
     setWalletError(null);
-    const provider = window.ethereum;
+    const provider = wallet?.provider ?? getActiveWalletProvider();
     if (!provider) {
-      setWalletError("未检测到浏览器钱包插件（如 MetaMask），可先进入本地演示体验。");
+      setWalletError("未检测到浏览器钱包插件（如 OKX / MetaMask / Rabby），可先进入本地演示体验。");
       return;
     }
     if (!gatewayOnline) {
@@ -523,6 +596,7 @@ export function TerminalWorkspace({
 
     setWalletBusy(true);
     try {
+      setActiveWalletProvider(provider);
       const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
       const address = accounts[0];
       if (!address) {
@@ -539,9 +613,6 @@ export function TerminalWorkspace({
       } catch {
         chainId = ARBITRUM_CHAIN_ID;
       }
-      if (chainId !== ARBITRUM_CHAIN_ID) {
-        showToast(`当前钱包链 ID 为 ${chainId}（推荐切换至 Arbitrum ${ARBITRUM_CHAIN_ID}）`);
-      }
 
       const challenge = await issueSiweNonce(address, chainId);
       const signature = (await provider.request({
@@ -549,13 +620,15 @@ export function TerminalWorkspace({
         params: [challenge.message, address],
       })) as string;
       const newSession = await verifySiweSignature(challenge.message, signature, chainId);
+      persistSession(newSession);
+      hydratedSessionTokenRef.current = newSession.accessToken;
       setSession(newSession);
       setDataMode("live");
       setCopyOperations([]);
       setNotifications([]);
       await loadAuthenticatedData(newSession, network);
       setWalletModalOpen(false);
-      showToast(`SIWE 登录成功，已同步 HL ${network.toUpperCase()} 真实余额与业务数据`);
+      showToast(`SIWE 登录成功（仅 1 次签名），已同步 HL ${network.toUpperCase()} 真实余额与持仓`);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : "钱包登录失败，请重试");
     } finally {
@@ -603,78 +676,98 @@ export function TerminalWorkspace({
     showToast("已进入本地演示会话（模拟数据，不会产生真实下单）");
   };
 
-  const handleProvisionAccount = async () => {
-    if (!session) return;
+  const handleAuthorizeAgent = async () => {
+    if (!session || session.mode !== "live") return;
+    const provider = getActiveWalletProvider();
+    if (!provider) {
+      setWalletError("未检测到当前连接的钱包插件，请重新连接钱包后再签署授权。");
+      return;
+    }
     setWalletBusy(true);
     setWalletError(null);
     try {
       const execNet = networkToProtoEnum(network);
-      if (session.mode === "live" && gatewayOnline) {
-        const result = await ensureTradingAccounts(session.accessToken, execNet);
-        setProfileAccounts((prev) => {
-          const rest = prev.filter((acc) => protoEnumToNetwork(acc.executionNetwork) !== network);
-          return [
-            ...rest,
-            { ...result.fundingAccount, executionNetwork: execNet },
-            ...(result.primaryCopyAccount
-              ? [{ ...result.primaryCopyAccount, executionNetwork: execNet }]
-              : []),
-          ];
-        });
-        setAgentMeta({
-          agentAddress: result.fundingAccount.agentAddress,
-          agentValidUntilMs: result.fundingAccount.agentValidUntilMs,
-        });
-        await refreshPortfolio(
-          network,
-          session.walletAddress,
-          result.fundingAccount.address,
-          result.primaryCopyAccount?.address,
-        );
-      } else {
-        setProfileAccounts([
-          {
-            accountId: "demo-funding",
-            role: "funding",
-            address: session.walletAddress,
-            executionNetwork: execNet,
-            availableUsdc: fundingAccount?.availableUsdc ?? 0,
-            marginUsedUsdc: 0,
-            provisioned: true,
-          },
-        ]);
+      const ensured = await ensureTradingAccounts(session.accessToken, execNet);
+      const agentAddr = ensured.fundingAccount.agentAddress;
+      if (!agentAddr) {
+        throw new Error("后端未返回待授权 Agent 地址");
       }
-      showToast(`HL ${network.toUpperCase()} 托管子账户与授权已就绪`);
+      await submitApproveAgentViaWallet({
+        provider,
+        accountAddress: session.walletAddress,
+        network,
+        agentAddress: agentAddr,
+        agentName: `echelon-${network}`,
+      });
+      const health = await fetchAgentHealth(
+        session.accessToken,
+        ensured.fundingAccount.accountId,
+        execNet,
+      );
+      setProfileAccounts((prev) => {
+        const rest = prev.filter((acc) => protoEnumToNetwork(acc.executionNetwork) !== network);
+        return [...rest, { ...ensured.fundingAccount, executionNetwork: execNet }];
+      });
+      setAgentMeta({
+        agentAddress: health.agentAddress || agentAddr,
+        agentValidUntilMs: health.validUntilMs || ensured.fundingAccount.agentValidUntilMs,
+        agentStatus: health.status,
+        agentRenewState: health.renewState,
+      });
+      showToast(`无提币权交易授权已在 HL ${network.toUpperCase()} 链上生效`);
     } catch (err) {
-      setWalletError(err instanceof Error ? err.message : "开通账户失败");
+      setWalletError(err instanceof Error ? err.message : "签署 ApproveAgent 授权失败");
     } finally {
       setWalletBusy(false);
     }
   };
 
-  const handleSimulateDeposit = (amountUsd: number) => {
-    if (session?.mode !== "demo") {
-      return;
+  const handleRotateAgent = async () => {
+    if (!session || session.mode !== "live" || !fundingAccount?.accountId) return;
+    setWalletBusy(true);
+    setWalletError(null);
+    try {
+      const execNet = networkToProtoEnum(network);
+      await requestAgentRenewal(session.accessToken, fundingAccount.accountId, execNet);
+      const health = await fetchAgentHealth(session.accessToken, fundingAccount.accountId, execNet);
+      setAgentMeta({
+        agentAddress: health.agentAddress || undefined,
+        agentValidUntilMs: health.validUntilMs || undefined,
+        agentStatus: health.status,
+        agentRenewState: health.renewState,
+      });
+      showToast("已生成全新 180d 待签 Agent 密钥，请点击「签署 1 次 ApproveAgent 授权」激活");
+    } catch (err) {
+      setWalletError(err instanceof Error ? err.message : "轮换 Agent 失败");
+    } finally {
+      setWalletBusy(false);
     }
-    setProfileAccounts((prev) =>
-      prev.length > 0
-        ? prev.map((acc) =>
-            acc.role === "funding"
-              ? { ...acc, availableUsdc: acc.availableUsdc + amountUsd, provisioned: true }
-              : acc,
-          )
-        : [
-            {
-              accountId: "demo-funding",
-              role: "funding",
-              address: session.walletAddress,
-              availableUsdc: amountUsd,
-              marginUsedUsdc: 0,
-              provisioned: true,
-            },
-          ],
-    );
-    showToast(`演示资金已增加 $${amountUsd.toFixed(2)} USDC`);
+  };
+
+  const handleDirectWithdraw = async (destinationAddress: string, amountUsdc: string) => {
+    if (!session || session.mode !== "live") {
+      throw new Error("请先连接真实钱包后再执行自主提币");
+    }
+    const provider = getActiveWalletProvider();
+    if (!provider) {
+      throw new Error("未检测到当前连接的钱包插件，请先连接钱包");
+    }
+    setWalletBusy(true);
+    try {
+      await submitWithdrawViaWallet({
+        provider,
+        accountAddress: session.walletAddress,
+        network,
+        destinationAddress,
+        amountUsdc,
+      });
+      showToast(
+        `已直发 ${formatUsd(Number(amountUsdc))} USDC 提币请求至 Hyperliquid ${network.toUpperCase()} 官方桥`,
+      );
+      await refreshPortfolio(network, session.walletAddress);
+    } finally {
+      setWalletBusy(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -686,6 +779,9 @@ export function TerminalWorkspace({
           showToast(`注销通知网关失败：${err instanceof Error ? err.message : "已清除本地会话"}`);
         });
       }
+      persistSession(null);
+      hydratedSessionTokenRef.current = null;
+      setActiveWalletProvider(null);
       setSession(null);
       setProfileAccounts([]);
       setAgentMeta({});
@@ -711,9 +807,42 @@ export function TerminalWorkspace({
   ) => {
     let subscriptionId = createIdempotencyKey("sub-demo");
     if (session?.mode === "live" && gatewayOnline) {
+      const execNet = networkToProtoEnum(network);
+      // 纯非托管开跟流程：若链上尚未授权无提币权 Agent，按需唤起钱包签 1 次 ApproveAgent；已授权则 0 次签名直接开跟！
+      const alreadyAuthorized =
+        agentMeta.agentRenewState === "authorized" ||
+        (agentMeta.agentStatus === "active" && Boolean(agentMeta.agentAddress));
+      if (!alreadyAuthorized) {
+        const provider = getActiveWalletProvider();
+        if (!provider) {
+          throw new Error("请先连接钱包并签署 1 次无提币权 ApproveAgent 授权后再开启跟单。");
+        }
+        const ensured = await ensureTradingAccounts(session.accessToken, execNet);
+        if (!ensured.fundingAccount.agentAddress) {
+          throw new Error("未获取到待授权 Agent 地址，请稍后重试。");
+        }
+        await submitApproveAgentViaWallet({
+          provider,
+          accountAddress: session.walletAddress,
+          network,
+          agentAddress: ensured.fundingAccount.agentAddress,
+          agentName: `echelon-${network}`,
+        });
+        const health = await fetchAgentHealth(
+          session.accessToken,
+          ensured.fundingAccount.accountId,
+          execNet,
+        ).catch(() => null);
+        setAgentMeta({
+          agentAddress: health?.agentAddress || ensured.fundingAccount.agentAddress,
+          agentValidUntilMs: health?.validUntilMs || ensured.fundingAccount.agentValidUntilMs,
+          agentStatus: health?.status || "active",
+          agentRenewState: health?.renewState || "authorized",
+        });
+      }
       const resp = await createCopySubscription(session.accessToken, config, {
         signalNetwork: systemBanner?.defaultSignalNetwork ?? "NETWORK_MODE_MAINNET",
-        executionNetwork: networkToProtoEnum(network),
+        executionNetwork: execNet,
       });
       subscriptionId = resp.subscriptionId;
     }
@@ -1026,8 +1155,9 @@ export function TerminalWorkspace({
         onClose={() => setWalletModalOpen(false)}
         onConnectInjectedWallet={handleConnectInjectedWallet}
         onEnterDemoSession={handleEnterDemoSession}
-        onProvisionAccount={handleProvisionAccount}
-        onSimulateDeposit={handleSimulateDeposit}
+        onAuthorizeAgent={handleAuthorizeAgent}
+        onRotateAgent={handleRotateAgent}
+        onDirectWithdraw={handleDirectWithdraw}
         onLogout={handleLogout}
       />
 

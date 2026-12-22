@@ -284,47 +284,62 @@ func (s *Store) UpsertTraderCandidate(ctx context.Context, arg UpsertTraderCandi
 	return toRadarTraderCandidate(row), nil
 }
 
-// MarkTraderCandidateBackfilled 将候选交易者回补状态推进至 'backfilled' 并更新覆盖时间窗与成交笔数。
+// MarkTraderCandidateBackfilled 幂等 UPSERT 候选交易者回补状态至 'backfilled' 并更新覆盖时间窗与成交笔数。
 func (s *Store) MarkTraderCandidateBackfilled(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32) error {
 	const q = `
-UPDATE radar.trader_candidates
+INSERT INTO radar.trader_candidates (
+    network, address, discovery_source, first_seen_ms, last_seen_ms,
+    backfill_status, fills_earliest_ms, fills_latest_ms, fills_count_90d, updated_at
+)
+VALUES (
+    $1, LOWER($2), 'manual',
+    CASE WHEN $3::bigint > 0 THEN $3::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
+    CASE WHEN $4::bigint > 0 THEN $4::bigint ELSE (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint END,
+    'backfilled',
+    NULLIF($3::bigint, 0),
+    NULLIF($4::bigint, 0),
+    GREATEST($5::integer, 0),
+    NOW()
+)
+ON CONFLICT (network, address) DO UPDATE
 SET backfill_status = CASE
-        WHEN backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 'backfilled'
-        ELSE backfill_status
+        WHEN radar.trader_candidates.backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 'backfilled'
+        ELSE radar.trader_candidates.backfill_status
     END,
     fills_earliest_ms = CASE
-        WHEN $3::bigint <= 0 THEN fills_earliest_ms
-        WHEN fills_earliest_ms IS NULL THEN $3::bigint
-        ELSE LEAST(fills_earliest_ms, $3::bigint)
+        WHEN $3::bigint <= 0 THEN radar.trader_candidates.fills_earliest_ms
+        WHEN radar.trader_candidates.fills_earliest_ms IS NULL THEN $3::bigint
+        ELSE LEAST(radar.trader_candidates.fills_earliest_ms, $3::bigint)
     END,
     fills_latest_ms = CASE
-        WHEN $4::bigint <= 0 THEN fills_latest_ms
-        WHEN fills_latest_ms IS NULL THEN $4::bigint
-        ELSE GREATEST(fills_latest_ms, $4::bigint)
+        WHEN $4::bigint <= 0 THEN radar.trader_candidates.fills_latest_ms
+        WHEN radar.trader_candidates.fills_latest_ms IS NULL THEN $4::bigint
+        ELSE GREATEST(radar.trader_candidates.fills_latest_ms, $4::bigint)
     END,
-    fills_count_90d = GREATEST(fills_count_90d, $5::integer),
-    updated_at = NOW()
-WHERE network = $1 AND address = LOWER($2)`
+    fills_count_90d = GREATEST(radar.trader_candidates.fills_count_90d, $5::integer),
+    updated_at = NOW()`
 	if _, err := s.pool.Exec(ctx, q, network, address, earliestMs, latestMs, fillsCount); err != nil {
 		return fmt.Errorf("mark trader candidate backfilled: %w", err)
 	}
 	return nil
 }
 
-// ListAllSyncTargetTraders 合并返回 radar.whales（未淘汰）与 radar.trader_candidates（未排除）去重地址列表。
+// ListAllSyncTargetTraders 按优先级合并目标地址：未回补的新候选(0) > 现有锦鲤(1) > 已回补候选续更(2)。
 func (s *Store) ListAllSyncTargetTraders(ctx context.Context, network string, limit int32) ([]string, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	const q = `
 SELECT addr FROM (
-    SELECT address AS addr, 0 AS prio, COALESCE(score, 0) AS weight
-    FROM radar.whales
-    WHERE status <> 'eliminated'
-    UNION ALL
-    SELECT address AS addr, 1 AS prio, priority_score AS weight
+    SELECT address AS addr,
+           CASE WHEN backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 0 ELSE 2 END AS prio,
+           priority_score AS weight
     FROM radar.trader_candidates
     WHERE network = $1 AND backfill_status <> 'excluded_pre_filter'
+    UNION ALL
+    SELECT address AS addr, 1 AS prio, COALESCE(score, 0) AS weight
+    FROM radar.whales
+    WHERE status <> 'eliminated'
 ) t
 GROUP BY addr
 ORDER BY min(prio) ASC, max(weight) DESC, addr ASC

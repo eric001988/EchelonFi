@@ -139,13 +139,17 @@ func (w *Worker) ReloadConfig(ctx context.Context) (*RuntimeConfig, error) {
 		Ruleset:             rs,
 		LoadedAt:            w.deps.Now().UTC(),
 	}
+	prev := w.runtimeCfg.Load()
 	w.SetRuntimeConfig(next)
-	w.logger.Info("radar runtime config reloaded",
-		slog.String("config_digest", next.ConfigDigest),
-		slog.String("ruleset_hash", next.Ruleset.RulesetHash),
-		slog.Int("min_trades_7d", next.Ruleset.PreFilterConfig.MinTrades7d),
-		slog.Int("lookback_days", next.LookbackDays),
-	)
+	if prev == nil || prev.ConfigDigest != next.ConfigDigest {
+		w.logger.Info("radar runtime config reloaded",
+			slog.String("config_digest", next.ConfigDigest),
+			slog.String("ruleset_hash", next.Ruleset.RulesetHash),
+			slog.Int("min_trades_7d", next.Ruleset.PreFilterConfig.MinTrades7d),
+			slog.Int("lookback_days", next.LookbackDays),
+			slog.Int("rescore_interval_sec", int(next.RescoreInterval.Seconds())),
+		)
+	}
 	return next, nil
 }
 
@@ -385,10 +389,14 @@ func (w *Worker) runLoop(ctx context.Context) error {
 		)
 	}
 
+	curInterval := w.cfg.RescoreInterval
+	if rc := w.CurrentConfig(); rc != nil && rc.RescoreInterval >= 30*time.Second {
+		curInterval = rc.RescoreInterval
+	}
 	w.logger.Info("worker started",
 		slog.String("worker", "radar-worker"),
 		slog.String("version", buildinfo.Version),
-		slog.Duration("rescore_interval", w.cfg.RescoreInterval),
+		slog.Duration("rescore_interval", curInterval),
 		slog.Duration("config_reload_interval", w.cfg.ConfigReloadInterval),
 		slog.Int("hard_min_trades_7d", HardMinTrades7d),
 	)
@@ -408,7 +416,35 @@ func (w *Worker) runLoop(ctx context.Context) error {
 		}()
 	}
 
-	rescoreTicker := time.NewTicker(w.cfg.RescoreInterval)
+	runScheduledRescore := func() {
+		report, err := w.RescoreOnce(ctx, RescoreCommand{})
+		if err != nil && !errors.Is(err, model.ErrDraining) && ctx.Err() == nil {
+			w.logger.Warn("scheduled radar rescore completed with errors",
+				slog.Int("evaluated", report.Evaluated),
+				slog.Int("whitelisted", report.Whitelisted),
+				slog.Int("candidates", report.Candidates),
+				slog.Int("eliminated", report.Eliminated),
+				slog.Int("failed", report.Failed),
+				slog.String("error", err.Error()),
+			)
+			return
+		}
+		if err == nil && ctx.Err() == nil {
+			w.logger.Info("scheduled radar rescore completed",
+				slog.Int("evaluated", report.Evaluated),
+				slog.Int("whitelisted", report.Whitelisted),
+				slog.Int("candidates", report.Candidates),
+				slog.Int("eliminated", report.Eliminated),
+				slog.Int("failed", report.Failed),
+				slog.String("ruleset_hash", report.RulesetHash),
+			)
+		}
+	}
+
+	// 启动后立即执行一次首轮复算，避免空等首个 rescoreTicker。
+	runScheduledRescore()
+
+	rescoreTicker := time.NewTicker(curInterval)
 	defer rescoreTicker.Stop()
 	reloadTicker := time.NewTicker(w.cfg.ConfigReloadInterval)
 	defer reloadTicker.Stop()
@@ -425,20 +461,18 @@ func (w *Worker) runLoop(ctx context.Context) error {
 			)
 			return drainErr
 		case <-reloadTicker.C:
-			if _, err := w.ReloadConfig(ctx); err != nil && ctx.Err() == nil {
+			next, err := w.ReloadConfig(ctx)
+			if err != nil && ctx.Err() == nil {
 				w.logger.Warn("periodic radar config reload failed", slog.String("error", err.Error()))
+				continue
+			}
+			if next != nil && next.RescoreInterval >= 30*time.Second && next.RescoreInterval != curInterval {
+				curInterval = next.RescoreInterval
+				rescoreTicker.Reset(curInterval)
+				w.logger.Info("radar rescore interval updated dynamically", slog.Duration("rescore_interval", curInterval))
 			}
 		case <-rescoreTicker.C:
-			report, err := w.RescoreOnce(ctx, RescoreCommand{})
-			if err != nil && !errors.Is(err, model.ErrDraining) && ctx.Err() == nil {
-				w.logger.Warn("scheduled radar rescore completed with errors",
-					slog.Int("evaluated", report.Evaluated),
-					slog.Int("whitelisted", report.Whitelisted),
-					slog.Int("eliminated", report.Eliminated),
-					slog.Int("failed", report.Failed),
-					slog.String("error", err.Error()),
-				)
-			}
+			runScheduledRescore()
 		}
 	}
 }

@@ -55,7 +55,10 @@ type Deps struct {
 	LeaseStore     LeaseStore
 	RuntimeConfigs RuntimeConfigStore
 	CHWriter       CHWriter
+	ExtendedCH     ExtendedCHStore
+	TraderRegistry TraderRegistryStore
 	MarketSource   MarketSource
+	ExtendedSource ExtendedMarketSource
 	Metrics        *metrics.Registry
 	Clock          func() time.Time
 }
@@ -115,7 +118,10 @@ type Worker struct {
 	store          LeaseStore
 	runtimeConfigs RuntimeConfigStore
 	chWriter       CHWriter
+	extCH          ExtendedCHStore
+	traderReg      TraderRegistryStore
 	source         MarketSource
+	extSource      ExtendedMarketSource
 	logger         *slog.Logger
 	metrics        collectorMetrics
 	nowFn          func() time.Time
@@ -127,9 +133,21 @@ type Worker struct {
 	coinsMu          sync.RWMutex
 	coins            []string
 	backfillCursor   int
+	fundingCursor    int
+	traderCursor     int
 	rtMu             sync.Mutex
 	lastConfigCheck  time.Time
 	lastConfigDigest string
+
+	fundingRTMu      sync.Mutex
+	fundingCfg       FundingRuntimeConfig
+	fundingLastCheck time.Time
+	fundingDigest    string
+
+	tradersRTMu      sync.Mutex
+	tradersCfg       TradersRuntimeConfig
+	tradersLastCheck time.Time
+	tradersDigest    string
 }
 
 // New 创建 trade_collector Worker。
@@ -160,11 +178,16 @@ func New(cfg Config, deps Deps, logger *slog.Logger) (*Worker, error) {
 		store:          deps.LeaseStore,
 		runtimeConfigs: deps.RuntimeConfigs,
 		chWriter:       deps.CHWriter,
+		extCH:          deps.ExtendedCH,
+		traderReg:      deps.TraderRegistry,
 		source:         deps.MarketSource,
+		extSource:      deps.ExtendedSource,
 		logger:         logger,
 		metrics:        m,
 		nowFn:          nowFn,
 		handover:       NewHandoverManager(norm, deps.LeaseStore, nowFn),
+		fundingCfg:     defaultFundingRuntimeConfig(),
+		tradersCfg:     defaultTradersRuntimeConfig(),
 	}
 
 	sender := &tradeBatchSender{
@@ -305,18 +328,29 @@ func (w *Worker) Run(ctx context.Context) error {
 		slog.Int("candle_write_batch_rows", w.cfg.CandleWriteBatchRows),
 	)
 
-	// 解耦 K 线并发拉取与 3s 租约续期，确保全量 371+ 币同步绝不阻塞租约心跳。
-	candleCtx, cancelCandle := context.WithCancel(ctx)
-	var candleWG sync.WaitGroup
-	candleWG.Add(1)
+	// 解耦 K 线 / 资金费率 / 交易者同步与 3s 租约续期，确保任何网络拉取绝不阻塞租约心跳。
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	var syncWG sync.WaitGroup
+	syncWG.Add(1)
 	go func() {
-		defer candleWG.Done()
-		w.runCandleLoop(candleCtx)
+		defer syncWG.Done()
+		w.runCandleLoop(syncCtx)
 	}()
+	if w.extCH != nil && w.extSource != nil {
+		syncWG.Add(2)
+		go func() {
+			defer syncWG.Done()
+			w.runFundingLoop(syncCtx)
+		}()
+		go func() {
+			defer syncWG.Done()
+			w.runTraderLoop(syncCtx)
+		}()
+	}
 
 	stopAndDrain := func() error {
-		cancelCandle()
-		candleWG.Wait()
+		cancelSync()
+		syncWG.Wait()
 		drainCtx, cancel := context.WithTimeout(context.Background(), w.cfg.DrainTimeout)
 		defer cancel()
 		return w.handover.DrainHandover(drainCtx, cb)

@@ -638,6 +638,130 @@ func (c *Client) ReadAuditEventsRecent(ctx context.Context, q AuditEventsQuery) 
 	return result, nil
 }
 
+// DiscoveredTrader 描述从全网实时成交切片漏斗中发现的活跃交易者统计。
+type DiscoveredTrader struct {
+	Address          string
+	FirstSeenMs      int64
+	LastSeenMs       int64
+	FillCount        uint64
+	ActiveMinutes    uint64
+	DistinctCoins    uint64
+	TotalNotionalUSD decimal.Decimal
+	MaxSingleNtlUSD  decimal.Decimal
+}
+
+const queryDiscoverActiveTradersSQL = `
+SELECT
+    taker_address AS addr,
+    min(fill_time_ms) AS first_seen_ms,
+    max(fill_time_ms) AS last_seen_ms,
+    count() AS fill_cnt,
+    uniq(intDiv(fill_time_ms, 60000)) AS active_mins,
+    uniq(coin) AS distinct_coins,
+    sum(notional_usd) AS total_ntl,
+    max(notional_usd) AS max_ntl
+FROM echelonfi.market_trades_slice
+WHERE network = @network
+  AND fill_time_ms >= @from_ms
+  AND length(taker_address) = 42
+  AND taker_address != '0x0000000000000000000000000000000000000000'
+GROUP BY taker_address
+HAVING fill_cnt >= @min_fills
+ORDER BY total_ntl DESC, fill_cnt DESC
+LIMIT @limit`
+
+// DiscoverActiveTradersFromSlice 从 market_trades_slice 近窗口内发现活跃真实交易者（零 FINAL，按时间裁剪）。
+func (c *Client) DiscoverActiveTradersFromSlice(
+	ctx context.Context,
+	network string,
+	fromMs int64,
+	minFills, limit int,
+) (result []DiscoveredTrader, retErr error) {
+	if minFills < 1 {
+		minFills = 5
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := c.conn.Query(ctx, queryDiscoverActiveTradersSQL,
+		clickhouse.Named("network", defaultStr(network, "mainnet")),
+		clickhouse.Named("from_ms", fromMs),
+		clickhouse.Named("min_fills", uint64(minFills)), //nolint:gosec // >= 1
+		clickhouse.Named("limit", uint32(limit)),        //nolint:gosec // 限制范围合理
+	)
+	if err != nil {
+		return nil, fmt.Errorf("discover active traders from slice: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close discover active traders rows: %w", closeErr)
+		}
+	}()
+	result = make([]DiscoveredTrader, 0)
+	for rows.Next() {
+		var item DiscoveredTrader
+		if scanErr := rows.Scan(
+			&item.Address,
+			&item.FirstSeenMs,
+			&item.LastSeenMs,
+			&item.FillCount,
+			&item.ActiveMinutes,
+			&item.DistinctCoins,
+			&item.TotalNotionalUSD,
+			&item.MaxSingleNtlUSD,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan discovered trader: %w", scanErr)
+		}
+		item.Address = strings.ToLower(item.Address)
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate discovered traders: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryRecentTraderFillAddressesSQL = `
+SELECT trader_address
+FROM echelonfi.trader_fills
+WHERE network = @network
+GROUP BY trader_address
+ORDER BY max(fill_time_ms) DESC
+LIMIT @limit`
+
+// ListRecentTraderFillAddresses 读取 trader_fills 中最近活跃的交易者地址列表，用于持续续更存量数据。
+func (c *Client) ListRecentTraderFillAddresses(ctx context.Context, network string, limit int) (result []string, retErr error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := c.conn.Query(ctx, queryRecentTraderFillAddressesSQL,
+		clickhouse.Named("network", defaultStr(network, "mainnet")),
+		clickhouse.Named("limit", uint32(limit)), //nolint:gosec // 限制范围合理
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list recent trader fill addresses: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close recent trader addresses rows: %w", closeErr)
+		}
+	}()
+	result = make([]string, 0)
+	for rows.Next() {
+		var addr string
+		if scanErr := rows.Scan(&addr); scanErr != nil {
+			return nil, fmt.Errorf("scan recent trader address: %w", scanErr)
+		}
+		if lower := strings.ToLower(strings.TrimSpace(addr)); lower != "" {
+			result = append(result, lower)
+		}
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate recent trader addresses: %w", iterErr)
+	}
+	return result, nil
+}
+
 func normalizeLimit(limit, fallback uint32) uint32 {
 	if limit == 0 {
 		return fallback

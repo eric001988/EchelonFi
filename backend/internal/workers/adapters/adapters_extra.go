@@ -103,9 +103,46 @@ func (a *AuditCHAdapter) WriteUserOperationLogs(ctx context.Context, rows []audi
 type TradeCollectorPGAdapter struct{ Store *pg.Store }
 
 var (
-	_ trade_collector.LeaseStore         = (*TradeCollectorPGAdapter)(nil)
-	_ trade_collector.RuntimeConfigStore = (*TradeCollectorPGAdapter)(nil)
+	_ trade_collector.LeaseStore          = (*TradeCollectorPGAdapter)(nil)
+	_ trade_collector.RuntimeConfigStore  = (*TradeCollectorPGAdapter)(nil)
+	_ trade_collector.TraderRegistryStore = (*TradeCollectorPGAdapter)(nil)
 )
+
+// ListSyncTargetTraders 合并 PG 锦鲤与候选池目标地址。
+func (a *TradeCollectorPGAdapter) ListSyncTargetTraders(ctx context.Context, network string, limit int32) ([]string, error) {
+	return a.Store.ListAllSyncTargetTraders(ctx, network, limit)
+}
+
+// UpsertDiscoveredCandidate 幂等写入全网成交切片漏斗发现的活跃候选交易者。
+func (a *TradeCollectorPGAdapter) UpsertDiscoveredCandidate(ctx context.Context, network string, cand ch.DiscoveredTrader, source string) error {
+	priority := float64(cand.FillCount)
+	if ntl, ok := cand.TotalNotionalUSD.Float64(); ok && ntl > 0 {
+		priority = ntl
+	}
+	_, err := a.Store.UpsertTraderCandidate(ctx, pg.UpsertTraderCandidateParams{
+		Network:                network,
+		Address:                strings.ToLower(cand.Address),
+		DiscoverySource:        source,
+		FirstSeenMs:            cand.FirstSeenMs,
+		LastSeenMs:             cand.LastSeenMs,
+		StreamFillCount24h:     int32(min(cand.FillCount, 2_000_000_000)),     //nolint:gosec // 已做上限裁剪
+		StreamActiveMinutes24h: int32(min(cand.ActiveMinutes, 2_000_000_000)), //nolint:gosec // 已做上限裁剪
+		StreamDistinctCoins24h: int32(min(cand.DistinctCoins, 2_000_000_000)), //nolint:gosec // 已做上限裁剪
+		StreamNotionalUsd24h:   cand.TotalNotionalUSD,
+		StreamMaxSingleNtlUsd:  cand.MaxSingleNtlUSD,
+		PriorityScore:          priority,
+		BackfillStatus:         "discovered",
+	})
+	if err != nil {
+		return fmt.Errorf("upsert discovered candidate: %w", err)
+	}
+	return nil
+}
+
+// MarkCandidateBackfilled 推进候选交易者状态至 'backfilled'。
+func (a *TradeCollectorPGAdapter) MarkCandidateBackfilled(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32) error {
+	return a.Store.MarkTraderCandidateBackfilled(ctx, network, address, earliestMs, latestMs, fillsCount)
+}
 
 // GetActiveRuntimeConfigJSON 读取 ops.runtime_configs 当前激活热调配置 JSON。
 func (a *TradeCollectorPGAdapter) GetActiveRuntimeConfigJSON(ctx context.Context, namespace string) ([]byte, error) {
@@ -297,10 +334,41 @@ func toCollectorLease(r pg.CollectorShardLease) trade_collector.ShardLease {
 	}
 }
 
-// TradeCollectorCHAdapter 将 ch.Client 适配为 trade_collector.CHWriter。
+// TradeCollectorCHAdapter 将 ch.Client 适配为 trade_collector.CHWriter 与 ExtendedCHStore。
 type TradeCollectorCHAdapter struct{ Client *ch.Client }
 
-var _ trade_collector.CHWriter = (*TradeCollectorCHAdapter)(nil)
+var (
+	_ trade_collector.CHWriter        = (*TradeCollectorCHAdapter)(nil)
+	_ trade_collector.ExtendedCHStore = (*TradeCollectorCHAdapter)(nil)
+)
+
+func (a *TradeCollectorCHAdapter) WriteFundingRates(ctx context.Context, rows []ch.FundingRateRow) error {
+	return a.Client.WriteFundingRates(ctx, rows)
+}
+
+func (a *TradeCollectorCHAdapter) WriteTraderFills(ctx context.Context, rows []ch.TraderFillRow) error {
+	return a.Client.WriteTraderFills(ctx, rows)
+}
+
+func (a *TradeCollectorCHAdapter) WriteTraderFundingPayments(ctx context.Context, rows []ch.TraderFundingPaymentRow) error {
+	return a.Client.WriteTraderFundingPayments(ctx, rows)
+}
+
+func (a *TradeCollectorCHAdapter) WriteTraderLedgerUpdates(ctx context.Context, rows []ch.TraderLedgerUpdateRow) error {
+	return a.Client.WriteTraderLedgerUpdates(ctx, rows)
+}
+
+func (a *TradeCollectorCHAdapter) WriteTraderPositionSnapshots(ctx context.Context, rows []ch.TraderPositionSnapshotRow) error {
+	return a.Client.WriteTraderPositionSnapshots(ctx, rows)
+}
+
+func (a *TradeCollectorCHAdapter) DiscoverActiveTradersFromSlice(ctx context.Context, network string, fromMs int64, minFills, limit int) ([]ch.DiscoveredTrader, error) {
+	return a.Client.DiscoverActiveTradersFromSlice(ctx, network, fromMs, minFills, limit)
+}
+
+func (a *TradeCollectorCHAdapter) ListRecentTraderFillAddresses(ctx context.Context, network string, limit int) ([]string, error) {
+	return a.Client.ListRecentTraderFillAddresses(ctx, network, limit)
+}
 
 func (a *TradeCollectorCHAdapter) WriteMarketTradesSlice(ctx context.Context, rows []trade_collector.MarketTrade) error {
 	chRows := make([]ch.MarketTradeSliceRow, len(rows))

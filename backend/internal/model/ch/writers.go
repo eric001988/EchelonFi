@@ -125,6 +125,76 @@ type IntelMacroIndexRow struct {
 	Source                 string
 }
 
+// FundingRateRow 对应 echelonfi.funding_rates 的显式列写入结构（7 列）。
+type FundingRateRow struct {
+	Network       string
+	Coin          string
+	FundingTimeMs int64
+	FundingRate   decimal.Decimal
+	Premium       decimal.Decimal
+	IngestedAtMs  int64
+	Source        string
+}
+
+// TraderFundingPaymentRow 对应 echelonfi.trader_funding_payments 的显式列写入结构（10 列）。
+type TraderFundingPaymentRow struct {
+	Network       string
+	TraderAddress string
+	Coin          string
+	FundingTimeMs int64
+	USDCAmount    decimal.Decimal
+	Szi           decimal.Decimal
+	FundingRate   decimal.Decimal
+	NSamples      uint16
+	IngestedAtMs  int64
+	Source        string
+}
+
+// TraderLedgerUpdateRow 对应 echelonfi.trader_ledger_updates 的显式列写入结构（12 列）。
+type TraderLedgerUpdateRow struct {
+	Network       string
+	TraderAddress string
+	EventTimeMs   int64
+	Hash          string
+	DeltaType     string
+	Token         string
+	Amount        decimal.Decimal
+	USDCValue     decimal.Decimal
+	Fee           decimal.Decimal
+	RawDeltaJSON  string
+	IngestedAtMs  int64
+	Source        string
+}
+
+// TraderPositionSnapshotRow 对应 echelonfi.trader_position_snapshots 的显式列写入结构（25 列）。
+type TraderPositionSnapshotRow struct {
+	Network                    string
+	TraderAddress              string
+	SnapshotTimeMs             int64
+	IngestedAtMs               int64
+	AccountAbstraction         string
+	AccountValue               decimal.Decimal
+	SpotUSDCUSD                decimal.Decimal
+	SpotUSDCHoldUSD            decimal.Decimal
+	SpotUSDCAvailableUSD       decimal.Decimal
+	EffectiveAccountValue      decimal.Decimal
+	TotalNtlPos                decimal.Decimal
+	TotalRawUSD                decimal.Decimal
+	TotalMarginUsed            decimal.Decimal
+	CrossMaintenanceMarginUsed decimal.Decimal
+	Withdrawable               decimal.Decimal
+	TotalUnrealizedPnl         decimal.Decimal
+	UnrealizedPnlRatio         float64
+	PerpUnrealizedPnlRatio     float64
+	PerpNetDeltaRatio          *float64
+	SpotNonUSDCNtlUSD          decimal.Decimal
+	SpotPerpHedgeRatio         *float64
+	OpenPositionsCount         uint16
+	MaxPositionLeverage        uint16
+	PositionsJSON              string
+	Source                     string
+}
+
 // DecisionLogRow 对应 echelonfi.model_decisions 的显式列写入结构。
 type DecisionLogRow struct {
 	DecisionID            string
@@ -273,6 +343,101 @@ var (
 		"ingested_at_ms",
 		"effective_available_at_ms",
 		"is_backfilled",
+		"source",
+	}
+
+	fundingRatesColumns = []string{
+		"network",
+		"coin",
+		"funding_time_ms",
+		"funding_rate",
+		"premium",
+		"ingested_at_ms",
+		"source",
+	}
+
+	traderFillsColumns = []string{
+		"network",
+		"trader_address",
+		"tid",
+		"oid",
+		"coin",
+		"market_type",
+		"dex",
+		"side",
+		"dir",
+		"px",
+		"sz",
+		"notional_usd",
+		"start_position",
+		"closed_pnl",
+		"fee",
+		"fee_token",
+		"builder_fee",
+		"crossed",
+		"is_self_liquidation",
+		"liquidated_user",
+		"twap_id",
+		"hash",
+		"is_aggregated",
+		"fill_time_ms",
+		"ingested_at_ms",
+		"source",
+	}
+
+	traderFundingPaymentsColumns = []string{
+		"network",
+		"trader_address",
+		"coin",
+		"funding_time_ms",
+		"usdc_amount",
+		"szi",
+		"funding_rate",
+		"n_samples",
+		"ingested_at_ms",
+		"source",
+	}
+
+	traderLedgerUpdatesColumns = []string{
+		"network",
+		"trader_address",
+		"event_time_ms",
+		"hash",
+		"delta_type",
+		"token",
+		"amount",
+		"usdc_value",
+		"fee",
+		"raw_delta_json",
+		"ingested_at_ms",
+		"source",
+	}
+
+	traderPositionSnapshotsColumns = []string{
+		"network",
+		"trader_address",
+		"snapshot_time_ms",
+		"ingested_at_ms",
+		"account_abstraction",
+		"account_value",
+		"spot_usdc_usd",
+		"spot_usdc_hold_usd",
+		"spot_usdc_available_usd",
+		"effective_account_value",
+		"total_ntl_pos",
+		"total_raw_usd",
+		"total_margin_used",
+		"cross_maintenance_margin_used",
+		"withdrawable",
+		"total_unrealized_pnl",
+		"unrealized_pnl_ratio",
+		"perp_unrealized_pnl_ratio",
+		"perp_net_delta_ratio",
+		"spot_non_usdc_ntl_usd",
+		"spot_perp_hedge_ratio",
+		"open_positions_count",
+		"max_position_leverage",
+		"positions_json",
 		"source",
 	}
 
@@ -477,6 +642,141 @@ func (c *Client) WriteIntelMacroIndices(ctx context.Context, rows []IntelMacroIn
 			r.Source,
 		); err != nil {
 			return fmt.Errorf("append intel macro index row: %w", err)
+		}
+		return nil
+	})
+}
+
+// WriteFundingRates 按显式列名批量写入 echelonfi.funding_rates。
+func (c *Client) WriteFundingRates(ctx context.Context, rows []FundingRateRow) error {
+	return c.sendExplicitBatch(ctx, "echelonfi.funding_rates", fundingRatesColumns, rows, func(batch driver.Batch, r FundingRateRow) error {
+		if err := batch.Append(
+			defaultStr(r.Network, "mainnet"),
+			r.Coin,
+			r.FundingTimeMs,
+			r.FundingRate,
+			r.Premium,
+			r.IngestedAtMs,
+			defaultStr(r.Source, "hl_funding_history"),
+		); err != nil {
+			return fmt.Errorf("append funding rate row: %w", err)
+		}
+		return nil
+	})
+}
+
+// WriteTraderFills 按显式列名批量写入 echelonfi.trader_fills。
+func (c *Client) WriteTraderFills(ctx context.Context, rows []TraderFillRow) error {
+	return c.sendExplicitBatch(ctx, "echelonfi.trader_fills", traderFillsColumns, rows, func(batch driver.Batch, r TraderFillRow) error {
+		if err := batch.Append(
+			defaultStr(r.Network, "mainnet"),
+			strings.ToLower(r.TraderAddress),
+			r.Tid,
+			r.Oid,
+			r.Coin,
+			defaultStr(r.MarketType, "perp"),
+			r.Dex,
+			r.Side,
+			r.Dir,
+			r.Px,
+			r.Sz,
+			r.NotionalUSD,
+			r.StartPosition,
+			r.ClosedPnl,
+			r.Fee,
+			defaultStr(r.FeeToken, "USDC"),
+			r.BuilderFee,
+			r.Crossed,
+			r.IsSelfLiquidation,
+			strings.ToLower(r.LiquidatedUser),
+			r.TwapID,
+			r.Hash,
+			r.IsAggregated,
+			r.FillTimeMs,
+			r.IngestedAtMs,
+			defaultStr(r.Source, "hl_user_fills_by_time"),
+		); err != nil {
+			return fmt.Errorf("append trader fill row: %w", err)
+		}
+		return nil
+	})
+}
+
+// WriteTraderFundingPayments 按显式列名批量写入 echelonfi.trader_funding_payments。
+func (c *Client) WriteTraderFundingPayments(ctx context.Context, rows []TraderFundingPaymentRow) error {
+	return c.sendExplicitBatch(ctx, "echelonfi.trader_funding_payments", traderFundingPaymentsColumns, rows, func(batch driver.Batch, r TraderFundingPaymentRow) error {
+		if err := batch.Append(
+			defaultStr(r.Network, "mainnet"),
+			strings.ToLower(r.TraderAddress),
+			r.Coin,
+			r.FundingTimeMs,
+			r.USDCAmount,
+			r.Szi,
+			r.FundingRate,
+			r.NSamples,
+			r.IngestedAtMs,
+			defaultStr(r.Source, "hl_user_funding"),
+		); err != nil {
+			return fmt.Errorf("append trader funding payment row: %w", err)
+		}
+		return nil
+	})
+}
+
+// WriteTraderLedgerUpdates 按显式列名批量写入 echelonfi.trader_ledger_updates。
+func (c *Client) WriteTraderLedgerUpdates(ctx context.Context, rows []TraderLedgerUpdateRow) error {
+	return c.sendExplicitBatch(ctx, "echelonfi.trader_ledger_updates", traderLedgerUpdatesColumns, rows, func(batch driver.Batch, r TraderLedgerUpdateRow) error {
+		if err := batch.Append(
+			defaultStr(r.Network, "mainnet"),
+			strings.ToLower(r.TraderAddress),
+			r.EventTimeMs,
+			r.Hash,
+			defaultStr(r.DeltaType, "unknown"),
+			defaultStr(r.Token, "USDC"),
+			r.Amount,
+			r.USDCValue,
+			r.Fee,
+			defaultStr(r.RawDeltaJSON, "{}"),
+			r.IngestedAtMs,
+			defaultStr(r.Source, "hl_non_funding_ledger"),
+		); err != nil {
+			return fmt.Errorf("append trader ledger update row: %w", err)
+		}
+		return nil
+	})
+}
+
+// WriteTraderPositionSnapshots 按显式列名批量写入 echelonfi.trader_position_snapshots。
+func (c *Client) WriteTraderPositionSnapshots(ctx context.Context, rows []TraderPositionSnapshotRow) error {
+	return c.sendExplicitBatch(ctx, "echelonfi.trader_position_snapshots", traderPositionSnapshotsColumns, rows, func(batch driver.Batch, r TraderPositionSnapshotRow) error {
+		if err := batch.Append(
+			defaultStr(r.Network, "mainnet"),
+			strings.ToLower(r.TraderAddress),
+			r.SnapshotTimeMs,
+			r.IngestedAtMs,
+			defaultStr(r.AccountAbstraction, "unknown"),
+			r.AccountValue,
+			r.SpotUSDCUSD,
+			r.SpotUSDCHoldUSD,
+			r.SpotUSDCAvailableUSD,
+			r.EffectiveAccountValue,
+			r.TotalNtlPos,
+			r.TotalRawUSD,
+			r.TotalMarginUsed,
+			r.CrossMaintenanceMarginUsed,
+			r.Withdrawable,
+			r.TotalUnrealizedPnl,
+			r.UnrealizedPnlRatio,
+			r.PerpUnrealizedPnlRatio,
+			r.PerpNetDeltaRatio,
+			r.SpotNonUSDCNtlUSD,
+			r.SpotPerpHedgeRatio,
+			r.OpenPositionsCount,
+			r.MaxPositionLeverage,
+			defaultStr(r.PositionsJSON, "[]"),
+			defaultStr(r.Source, "hl_clearinghouse_state"),
+		); err != nil {
+			return fmt.Errorf("append trader position snapshot row: %w", err)
 		}
 		return nil
 	})

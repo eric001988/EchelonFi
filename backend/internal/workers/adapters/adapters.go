@@ -156,7 +156,7 @@ func (a *RadarPGAdapter) ListTraderCandidates(ctx context.Context, network strin
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := a.Store.ListTraderCandidatesByQueue(ctx, network, "completed", int32(limit)) //nolint:gosec // 上方限制合理
+	rows, err := a.Store.ListTraderCandidatesByQueue(ctx, network, "backfilled", int32(limit)) //nolint:gosec // 上方限制合理
 	if err != nil {
 		return nil, fmt.Errorf("list trader candidates: %w", err)
 	}

@@ -2,6 +2,7 @@ package trade_collector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"echelonfi/internal/model/ch"
 	"echelonfi/pkg/hlsdk"
 	"echelonfi/pkg/marketcandles"
 	"echelonfi/pkg/netpool"
@@ -340,6 +342,147 @@ func (s *HLMarketSource) buildPriceAnchor(ctx context.Context, info *hlsdk.InfoC
 		}
 	}
 	return marketcandles.PriceAnchor{}
+}
+
+// FundingHistoryPaginated 复用热更新代理池客户端拉取合约资金费率历史。
+func (s *HLMarketSource) FundingHistoryPaginated(ctx context.Context, coin string, startMs, endMs int64, maxPages int) ([]hlsdk.FundingHistoryRecord, error) {
+	info, _ := s.snapshotClients()
+	return info.FundingHistoryPaginated(ctx, coin, startMs, endMs, maxPages)
+}
+
+// UserFillsPaginated 复用热更新代理池客户端分页拉取交易者聚合历史成交。
+func (s *HLMarketSource) UserFillsPaginated(ctx context.Context, user string, startMs, endMs int64, maxFills int) ([]hlsdk.UserFill, error) {
+	info, _ := s.snapshotClients()
+	return info.UserFillsPaginated(ctx, hlsdk.PaginatedUserFillsParams{
+		User:            user,
+		StartTime:       startMs,
+		EndTime:         endMs,
+		AggregateByTime: true,
+		MaxFills:        maxFills,
+	})
+}
+
+// UserFundingPaginated 复用热更新代理池客户端分页拉取交易者资金费收支。
+func (s *HLMarketSource) UserFundingPaginated(ctx context.Context, user string, startMs, endMs int64, maxPages int) ([]hlsdk.UserFundingRecord, error) {
+	info, _ := s.snapshotClients()
+	return info.UserFundingPaginated(ctx, user, startMs, endMs, maxPages)
+}
+
+// UserNonFundingLedgerUpdatesPaginated 复用热更新代理池客户端分页拉取交易者非资金费账本事件。
+func (s *HLMarketSource) UserNonFundingLedgerUpdatesPaginated(ctx context.Context, user string, startMs, endMs int64, maxPages int) ([]hlsdk.UserLedgerUpdate, error) {
+	info, _ := s.snapshotClients()
+	return info.UserNonFundingLedgerUpdatesPaginated(ctx, user, startMs, endMs, maxPages)
+}
+
+// FetchPositionSnapshot 聚合 Hyperliquid 永续持仓、现货余额与账户抽象模式，构建 25 列快照行。
+func (s *HLMarketSource) FetchPositionSnapshot(ctx context.Context, network, trader string, nowMs int64) (ch.TraderPositionSnapshotRow, error) {
+	info, _ := s.snapshotClients()
+	chState, err := info.ClearinghouseState(ctx, trader, "")
+	if err != nil {
+		return ch.TraderPositionSnapshotRow{}, fmt.Errorf("clearinghouseState %s: %w", trader, err)
+	}
+	spotUSDC, spotHold, spotNonUSDC := decimal.Zero, decimal.Zero, decimal.Zero
+	if spot, sErr := info.SpotClearinghouseState(ctx, trader); sErr == nil {
+		for _, bal := range spot.Balances {
+			tot, _ := decimal.NewFromString(strings.TrimSpace(bal.Total))
+			hold, _ := decimal.NewFromString(strings.TrimSpace(bal.Hold))
+			if strings.EqualFold(bal.Coin, "USDC") {
+				spotUSDC = spotUSDC.Add(tot)
+				spotHold = spotHold.Add(hold)
+			} else if ntl, nErr := decimal.NewFromString(strings.TrimSpace(bal.EntryNtl)); nErr == nil && ntl.IsPositive() {
+				spotNonUSDC = spotNonUSDC.Add(ntl)
+			}
+		}
+	}
+	abstraction := "unknown"
+	if abs, aErr := info.UserAbstraction(ctx, trader); aErr == nil && strings.TrimSpace(abs) != "" {
+		abstraction = strings.TrimSpace(abs)
+	}
+
+	acctVal, _ := decimal.NewFromString(strings.TrimSpace(chState.MarginSummary.AccountValue))
+	totalNtl, _ := decimal.NewFromString(strings.TrimSpace(chState.MarginSummary.TotalNtlPos))
+	totalRaw, _ := decimal.NewFromString(strings.TrimSpace(chState.MarginSummary.TotalRawUSD))
+	totalMargin, _ := decimal.NewFromString(strings.TrimSpace(chState.MarginSummary.TotalMarginUsed))
+	crossMaint, _ := decimal.NewFromString(strings.TrimSpace(chState.CrossMaintenanceMarginUsed))
+	withdrawable, _ := decimal.NewFromString(strings.TrimSpace(chState.Withdrawable))
+
+	spotAvail := spotUSDC.Sub(spotHold)
+	if spotAvail.IsNegative() {
+		spotAvail = decimal.Zero
+	}
+	effVal := acctVal.Add(spotUSDC)
+
+	totalUPnl := decimal.Zero
+	netDeltaNtl := decimal.Zero
+	var maxLev uint16
+	for _, wrap := range chState.AssetPositions {
+		pos := wrap.Position
+		if u, uErr := decimal.NewFromString(strings.TrimSpace(pos.UnrealizedPnl)); uErr == nil {
+			totalUPnl = totalUPnl.Add(u)
+		}
+		if szi, sErr := decimal.NewFromString(strings.TrimSpace(pos.Szi)); sErr == nil {
+			if pv, pErr := decimal.NewFromString(strings.TrimSpace(pos.PositionValue)); pErr == nil {
+				if szi.IsNegative() {
+					netDeltaNtl = netDeltaNtl.Sub(pv.Abs())
+				} else if szi.IsPositive() {
+					netDeltaNtl = netDeltaNtl.Add(pv.Abs())
+				}
+			}
+		}
+		if pos.Leverage.Value > 0 && uint16(pos.Leverage.Value) > maxLev { //nolint:gosec // 杠杆远小于 uint16 上限
+			maxLev = uint16(pos.Leverage.Value)
+		}
+	}
+
+	var uPnlRatio, perpUPnlRatio float64
+	if effVal.IsPositive() {
+		uPnlRatio, _ = totalUPnl.Div(effVal).Float64()
+	}
+	if acctVal.IsPositive() {
+		perpUPnlRatio, _ = totalUPnl.Div(acctVal).Float64()
+	}
+	var netDeltaRatioPtr, hedgeRatioPtr *float64
+	if totalNtl.IsPositive() {
+		nd, _ := netDeltaNtl.Div(totalNtl).Float64()
+		netDeltaRatioPtr = &nd
+		if spotNonUSDC.IsPositive() {
+			hr, _ := spotNonUSDC.Div(totalNtl).Float64()
+			hedgeRatioPtr = &hr
+		}
+	}
+
+	posBytes, _ := json.Marshal(chState.AssetPositions)
+	snapTS := chState.Time
+	if snapTS <= 0 {
+		snapTS = nowMs
+	}
+	return ch.TraderPositionSnapshotRow{
+		Network:                    network,
+		TraderAddress:              strings.ToLower(trader),
+		SnapshotTimeMs:             snapTS,
+		IngestedAtMs:               nowMs,
+		AccountAbstraction:         abstraction,
+		AccountValue:               acctVal,
+		SpotUSDCUSD:                spotUSDC,
+		SpotUSDCHoldUSD:            spotHold,
+		SpotUSDCAvailableUSD:       spotAvail,
+		EffectiveAccountValue:      effVal,
+		TotalNtlPos:                totalNtl,
+		TotalRawUSD:                totalRaw,
+		TotalMarginUsed:            totalMargin,
+		CrossMaintenanceMarginUsed: crossMaint,
+		Withdrawable:               withdrawable,
+		TotalUnrealizedPnl:         totalUPnl,
+		UnrealizedPnlRatio:         uPnlRatio,
+		PerpUnrealizedPnlRatio:     perpUPnlRatio,
+		PerpNetDeltaRatio:          netDeltaRatioPtr,
+		SpotNonUSDCNtlUSD:          spotNonUSDC,
+		SpotPerpHedgeRatio:         hedgeRatioPtr,
+		OpenPositionsCount:         uint16(min(len(chState.AssetPositions), 65535)), //nolint:gosec // 已做上限裁剪
+		MaxPositionLeverage:        maxLev,
+		PositionsJSON:              string(posBytes),
+		Source:                     "hl_clearinghouse_state",
+	}, nil
 }
 
 // SubscribeTrades 启动 WS 连接并订阅指定币种 trades 频道。

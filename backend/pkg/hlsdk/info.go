@@ -698,6 +698,301 @@ func (c *InfoClient) CandleSnapshotPaginated(ctx context.Context, params Paginat
 	return result, nil
 }
 
+// FundingHistoryParams 描述全网合约资金费率历史查询参数。
+type FundingHistoryParams struct {
+	Coin      string
+	StartTime int64
+	EndTime   int64
+}
+
+// FundingHistoryRecord 描述单条合约资金费率历史记录。
+type FundingHistoryRecord struct {
+	Coin        string `json:"coin"`
+	FundingRate string `json:"fundingRate"`
+	Premium     string `json:"premium"`
+	Time        int64  `json:"time"`
+}
+
+// UserFundingDelta 描述交易者单条资金费收支明细。
+type UserFundingDelta struct {
+	Type        string `json:"type"`
+	Coin        string `json:"coin"`
+	USDC        string `json:"usdc"`
+	Szi         string `json:"szi"`
+	FundingRate string `json:"fundingRate"`
+	NSamples    int    `json:"nSamples"`
+}
+
+// UserFundingRecord 描述交易者资金费收支记录。
+type UserFundingRecord struct {
+	Time  int64            `json:"time"`
+	Hash  string           `json:"hash"`
+	Delta UserFundingDelta `json:"delta"`
+}
+
+// UserLedgerUpdate 描述交易者非资金费账本事件（出入金/划转/强平）。
+type UserLedgerUpdate struct {
+	Time  int64           `json:"time"`
+	Hash  string          `json:"hash"`
+	Delta json.RawMessage `json:"delta"`
+}
+
+// ParsedDelta 提取多类型账本事件的通用核心字段（缺失时返回安全零值字符串）。
+func (u UserLedgerUpdate) ParsedDelta() (deltaType, token, amount, usdcValue, fee string) {
+	var m map[string]any
+	if err := json.Unmarshal(u.Delta, &m); err != nil {
+		return "unknown", "USDC", "0", "0", "0"
+	}
+	strField := func(keys ...string) string {
+		for _, k := range keys {
+			if raw, ok := m[k]; ok && raw != nil {
+				switch v := raw.(type) {
+				case string:
+					if strings.TrimSpace(v) != "" {
+						return strings.TrimSpace(v)
+					}
+				case float64:
+					return fmt.Sprintf("%g", v)
+				}
+			}
+		}
+		return ""
+	}
+	deltaType = strField("type")
+	if deltaType == "" {
+		deltaType = "unknown"
+	}
+	token = strField("token")
+	if token == "" {
+		token = "USDC"
+	}
+	amount = strField("amount", "usdc", "usdcValue")
+	if amount == "" {
+		amount = "0"
+	}
+	usdcValue = strField("usdcValue", "usdc", "amount")
+	if usdcValue == "" {
+		usdcValue = "0"
+	}
+	fee = strField("fee")
+	if fee == "" {
+		fee = "0"
+	}
+	return deltaType, token, amount, usdcValue, fee
+}
+
+// FundingHistory 查询指定币种在时间窗内的资金费率历史（单页最多 500 条）。
+func (c *InfoClient) FundingHistory(ctx context.Context, params FundingHistoryParams) ([]FundingHistoryRecord, error) {
+	payload := map[string]any{
+		"type":      "fundingHistory",
+		"coin":      params.Coin,
+		"startTime": params.StartTime,
+	}
+	if params.EndTime > 0 {
+		payload["endTime"] = params.EndTime
+	}
+	var out []FundingHistoryRecord
+	if err := c.postInfo(ctx, payload, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FundingHistoryPaginated 分页拉取并按时间去重升序返回全网资金费率历史。
+func (c *InfoClient) FundingHistoryPaginated(ctx context.Context, coin string, startMs, endMs int64, maxPages int) ([]FundingHistoryRecord, error) {
+	if maxPages <= 0 {
+		maxPages = 10
+	}
+	const pageLimit = 500
+	byTS := make(map[int64]FundingHistoryRecord)
+	cursor := startMs
+	for range maxPages {
+		if endMs > 0 && cursor >= endMs {
+			break
+		}
+		batch, err := c.FundingHistory(ctx, FundingHistoryParams{Coin: coin, StartTime: cursor, EndTime: endMs})
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		var maxTS int64
+		for _, rec := range batch {
+			if endMs > 0 && rec.Time > endMs {
+				continue
+			}
+			byTS[rec.Time] = rec
+			if rec.Time > maxTS {
+				maxTS = rec.Time
+			}
+		}
+		if len(batch) < pageLimit || maxTS <= cursor {
+			break
+		}
+		cursor = maxTS + 1
+	}
+	out := make([]FundingHistoryRecord, 0, len(byTS))
+	for _, r := range byTS {
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b FundingHistoryRecord) int {
+		switch {
+		case a.Time < b.Time:
+			return -1
+		case a.Time > b.Time:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return out, nil
+}
+
+// UserFunding 查询指定交易者在时间窗内的个人资金费收支明细。
+func (c *InfoClient) UserFunding(ctx context.Context, user string, startMs, endMs int64) ([]UserFundingRecord, error) {
+	payload := map[string]any{
+		"type":      "userFunding",
+		"user":      strings.ToLower(strings.TrimSpace(user)),
+		"startTime": startMs,
+	}
+	if endMs > 0 {
+		payload["endTime"] = endMs
+	}
+	var out []UserFundingRecord
+	if err := c.postInfo(ctx, payload, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UserFundingPaginated 分页拉取并去重升序返回交易者资金费收支记录。
+func (c *InfoClient) UserFundingPaginated(ctx context.Context, user string, startMs, endMs int64, maxPages int) ([]UserFundingRecord, error) {
+	if maxPages <= 0 {
+		maxPages = 10
+	}
+	const pageLimit = 500
+	type dedupKey struct {
+		timeMs int64
+		coin   string
+	}
+	byKey := make(map[dedupKey]UserFundingRecord)
+	cursor := startMs
+	for range maxPages {
+		if endMs > 0 && cursor >= endMs {
+			break
+		}
+		batch, err := c.UserFunding(ctx, user, cursor, endMs)
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		var maxTS int64
+		for _, rec := range batch {
+			if endMs > 0 && rec.Time > endMs {
+				continue
+			}
+			byKey[dedupKey{timeMs: rec.Time, coin: rec.Delta.Coin}] = rec
+			if rec.Time > maxTS {
+				maxTS = rec.Time
+			}
+		}
+		if len(batch) < pageLimit || maxTS <= cursor {
+			break
+		}
+		cursor = maxTS + 1
+	}
+	out := make([]UserFundingRecord, 0, len(byKey))
+	for _, r := range byKey {
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b UserFundingRecord) int {
+		if a.Time != b.Time {
+			if a.Time < b.Time {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Delta.Coin, b.Delta.Coin)
+	})
+	return out, nil
+}
+
+// UserNonFundingLedgerUpdates 查询交易者非资金费账本事件（出入金/划转/强平）。
+func (c *InfoClient) UserNonFundingLedgerUpdates(ctx context.Context, user string, startMs, endMs int64) ([]UserLedgerUpdate, error) {
+	payload := map[string]any{
+		"type":      "userNonFundingLedgerUpdates",
+		"user":      strings.ToLower(strings.TrimSpace(user)),
+		"startTime": startMs,
+	}
+	if endMs > 0 {
+		payload["endTime"] = endMs
+	}
+	var out []UserLedgerUpdate
+	if err := c.postInfo(ctx, payload, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UserNonFundingLedgerUpdatesPaginated 分页拉取并去重升序返回非资金费账本事件。
+func (c *InfoClient) UserNonFundingLedgerUpdatesPaginated(ctx context.Context, user string, startMs, endMs int64, maxPages int) ([]UserLedgerUpdate, error) {
+	if maxPages <= 0 {
+		maxPages = 10
+	}
+	const pageLimit = 500
+	type dedupKey struct {
+		timeMs int64
+		hash   string
+		dType  string
+	}
+	byKey := make(map[dedupKey]UserLedgerUpdate)
+	cursor := startMs
+	for range maxPages {
+		if endMs > 0 && cursor >= endMs {
+			break
+		}
+		batch, err := c.UserNonFundingLedgerUpdates(ctx, user, cursor, endMs)
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		var maxTS int64
+		for _, rec := range batch {
+			if endMs > 0 && rec.Time > endMs {
+				continue
+			}
+			dt, _, _, _, _ := rec.ParsedDelta()
+			byKey[dedupKey{timeMs: rec.Time, hash: rec.Hash, dType: dt}] = rec
+			if rec.Time > maxTS {
+				maxTS = rec.Time
+			}
+		}
+		if len(batch) < pageLimit || maxTS <= cursor {
+			break
+		}
+		cursor = maxTS + 1
+	}
+	out := make([]UserLedgerUpdate, 0, len(byKey))
+	for _, r := range byKey {
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b UserLedgerUpdate) int {
+		if a.Time != b.Time {
+			if a.Time < b.Time {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Hash, b.Hash)
+	})
+	return out, nil
+}
+
 // ExtraAgents 查询用户已授权的 API Agent 钱包列表。
 func (c *InfoClient) ExtraAgents(ctx context.Context, user string) ([]ExtraAgent, error) {
 	var out []ExtraAgent

@@ -284,6 +284,72 @@ func (s *Store) UpsertTraderCandidate(ctx context.Context, arg UpsertTraderCandi
 	return toRadarTraderCandidate(row), nil
 }
 
+// MarkTraderCandidateBackfilled 将候选交易者回补状态推进至 'backfilled' 并更新覆盖时间窗与成交笔数。
+func (s *Store) MarkTraderCandidateBackfilled(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32) error {
+	const q = `
+UPDATE radar.trader_candidates
+SET backfill_status = CASE
+        WHEN backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 'backfilled'
+        ELSE backfill_status
+    END,
+    fills_earliest_ms = CASE
+        WHEN $3::bigint <= 0 THEN fills_earliest_ms
+        WHEN fills_earliest_ms IS NULL THEN $3::bigint
+        ELSE LEAST(fills_earliest_ms, $3::bigint)
+    END,
+    fills_latest_ms = CASE
+        WHEN $4::bigint <= 0 THEN fills_latest_ms
+        WHEN fills_latest_ms IS NULL THEN $4::bigint
+        ELSE GREATEST(fills_latest_ms, $4::bigint)
+    END,
+    fills_count_90d = GREATEST(fills_count_90d, $5::integer),
+    updated_at = NOW()
+WHERE network = $1 AND address = LOWER($2)`
+	if _, err := s.pool.Exec(ctx, q, network, address, earliestMs, latestMs, fillsCount); err != nil {
+		return fmt.Errorf("mark trader candidate backfilled: %w", err)
+	}
+	return nil
+}
+
+// ListAllSyncTargetTraders 合并返回 radar.whales（未淘汰）与 radar.trader_candidates（未排除）去重地址列表。
+func (s *Store) ListAllSyncTargetTraders(ctx context.Context, network string, limit int32) ([]string, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	const q = `
+SELECT addr FROM (
+    SELECT address AS addr, 0 AS prio, COALESCE(score, 0) AS weight
+    FROM radar.whales
+    WHERE status <> 'eliminated'
+    UNION ALL
+    SELECT address AS addr, 1 AS prio, priority_score AS weight
+    FROM radar.trader_candidates
+    WHERE network = $1 AND backfill_status <> 'excluded_pre_filter'
+) t
+GROUP BY addr
+ORDER BY min(prio) ASC, max(weight) DESC, addr ASC
+LIMIT $2`
+	rows, err := s.pool.Query(ctx, q, network, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list sync target traders: %w", err)
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var addr string
+		if scanErr := rows.Scan(&addr); scanErr != nil {
+			return nil, fmt.Errorf("scan sync target trader: %w", scanErr)
+		}
+		if addr != "" {
+			out = append(out, addr)
+		}
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate sync target traders: %w", iterErr)
+	}
+	return out, nil
+}
+
 // ListTraderCandidatesByQueue 按回补状态队列列出优先级最高的候选交易者（自动感知 txCtx）。
 func (s *Store) ListTraderCandidatesByQueue(ctx context.Context, network, backfillStatus string, limit int32) ([]RadarTraderCandidate, error) {
 	rows, err := s.Queries(ctx).ListTraderCandidatesByQueue(ctx, sqlcdb.ListTraderCandidatesByQueueParams{

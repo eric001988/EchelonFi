@@ -19,6 +19,7 @@ import (
 type HLMarketSource struct {
 	apiURL   string
 	wsURL    string
+	optMu    sync.RWMutex
 	info     *hlsdk.InfoClient
 	fallback *marketcandles.FallbackClient
 	logger   *slog.Logger
@@ -76,9 +77,45 @@ func NewHLMarketSourceWithOptions(
 	return src
 }
 
+// UpdateRuntimeOptions 在运行期原子热切换外部 K 线回退渠道、价差阈值与出口代理池。
+func (s *HLMarketSource) UpdateRuntimeOptions(fbCfg marketcandles.Config, proxyCfg netpool.Config) {
+	hlHTTP, err := netpool.NewHTTPClient(hlsdk.DefaultHTTPTimeout, proxyCfg)
+	if err != nil {
+		s.logger.Warn("hot reload hlsdk proxy pool failed, keeping direct", slog.String("error", err.Error()))
+		hlHTTP = nil
+	}
+	nextInfo := hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: s.apiURL, HTTPClient: hlHTTP})
+
+	var nextFB *marketcandles.FallbackClient
+	if len(fbCfg.EnabledChannels) > 0 {
+		fbHTTP, fbHTTPErr := netpool.NewHTTPClient(fbCfg.HTTPTimeout, proxyCfg)
+		if fbHTTPErr != nil {
+			s.logger.Warn("hot reload fallback proxy pool failed, keeping direct", slog.String("error", fbHTTPErr.Error()))
+			fbHTTP = nil
+		}
+		if fb, fbErr := marketcandles.NewFallbackClient(fbCfg, fbHTTP); fbErr == nil {
+			nextFB = fb
+		} else {
+			s.logger.Warn("hot reload fallback candle client failed", slog.String("error", fbErr.Error()))
+		}
+	}
+
+	s.optMu.Lock()
+	s.info = nextInfo
+	s.fallback = nextFB
+	s.optMu.Unlock()
+}
+
+func (s *HLMarketSource) snapshotClients() (*hlsdk.InfoClient, *marketcandles.FallbackClient) {
+	s.optMu.RLock()
+	defer s.optMu.RUnlock()
+	return s.info, s.fallback
+}
+
 // ResolveAllPerpAssets 拉取原生与全部 HIP-3 perpDexs 全量活跃永续合约元数据。
 func (s *HLMarketSource) ResolveAllPerpAssets(ctx context.Context, network string) ([]UniverseCoin, error) {
-	assets, err := s.info.ResolveAllPerpAssets(ctx)
+	info, _ := s.snapshotClients()
+	assets, err := info.ResolveAllPerpAssets(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("hlsdk resolve all perp assets: %w", err)
 	}
@@ -113,10 +150,11 @@ func (s *HLMarketSource) ResolveAllPerpAssets(ctx context.Context, network strin
 
 // CandleSnapshot 拉取指定币种与周期的 K 线快照；当主源缺口/失败且为原生永续币时自动走多渠道回退。
 func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, interval string, startMs, endMs int64) ([]MarketCandle, error) {
+	info, fallback := s.snapshotClients()
 	durMs, _ := IntervalDurationMs(interval)
 	nowMs := time.Now().UnixMilli()
 
-	raw, hlErr := s.info.CandleSnapshot(ctx, hlsdk.CandleSnapshotParams{
+	raw, hlErr := info.CandleSnapshot(ctx, hlsdk.CandleSnapshotParams{
 		Coin:      coin,
 		Interval:  interval,
 		StartTime: startMs,
@@ -167,7 +205,7 @@ func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, inte
 		}
 	}
 
-	canFallback := s.fallback != nil && s.fallback.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
+	canFallback := fallback != nil && fallback.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
 	if !canFallback {
 		if hlErr != nil {
 			return nil, fmt.Errorf("hlsdk candle snapshot %s %s: %w", coin, interval, hlErr)
@@ -188,8 +226,8 @@ func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, inte
 		return hlCandles, nil
 	}
 
-	anchor := s.buildPriceAnchor(ctx, coin, interval, hlCandles, nowMs)
-	extRows, fbErr := s.fallback.FetchCandles(ctx, coin, interval, missingStart, missingEnd, anchor)
+	anchor := s.buildPriceAnchor(ctx, info, coin, interval, hlCandles, nowMs)
+	extRows, fbErr := fallback.FetchCandles(ctx, coin, interval, missingStart, missingEnd, anchor)
 	if fbErr != nil && len(extRows) == 0 {
 		if hlErr != nil {
 			return nil, fmt.Errorf("hlsdk candle snapshot %s %s: %w (fallback: %v)", coin, interval, hlErr, fbErr)
@@ -262,7 +300,7 @@ func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, inte
 	return out, nil
 }
 
-func (s *HLMarketSource) buildPriceAnchor(ctx context.Context, coin, interval string, hlCandles []MarketCandle, nowMs int64) marketcandles.PriceAnchor {
+func (s *HLMarketSource) buildPriceAnchor(ctx context.Context, info *hlsdk.InfoClient, coin, interval string, hlCandles []MarketCandle, nowMs int64) marketcandles.PriceAnchor {
 	if len(hlCandles) > 0 {
 		earliest := hlCandles[0]
 		for _, c := range hlCandles[1:] {
@@ -279,7 +317,7 @@ func (s *HLMarketSource) buildPriceAnchor(ctx context.Context, coin, interval st
 		}
 	}
 	// HL 当前窗为空时，拉取最近 3h 的 1h K 线作为参考价锚点校验外部渠道价格一致性。
-	raw, err := s.info.CandleSnapshot(ctx, hlsdk.CandleSnapshotParams{
+	raw, err := info.CandleSnapshot(ctx, hlsdk.CandleSnapshotParams{
 		Coin:      coin,
 		Interval:  "1h",
 		StartTime: nowMs - 3*60*60*1000,

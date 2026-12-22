@@ -61,11 +61,13 @@ func main() {
 		}
 	}()
 
+	tradePG := &adapters.TradeCollectorPGAdapter{Store: pgStore}
 	deps := trade_collector.Deps{
-		LeaseStore:   &adapters.TradeCollectorPGAdapter{Store: pgStore},
-		CHWriter:     &adapters.TradeCollectorCHAdapter{Client: chClient},
-		MarketSource: trade_collector.NewHLMarketSourceWithOptions(workerCfg.APIURL, workerCfg.WSURL, workerCfg.FallbackCandles, workerCfg.ProxyPool, logger),
-		Metrics:      reg,
+		LeaseStore:     tradePG,
+		RuntimeConfigs: tradePG,
+		CHWriter:       &adapters.TradeCollectorCHAdapter{Client: chClient},
+		MarketSource:   trade_collector.NewHLMarketSourceWithOptions(workerCfg.APIURL, workerCfg.WSURL, workerCfg.FallbackCandles, workerCfg.ProxyPool, logger),
+		Metrics:        reg,
 	}
 
 	mux := http.NewServeMux()

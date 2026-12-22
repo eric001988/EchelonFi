@@ -74,3 +74,13 @@ func TestHLHistoryBackfiller_FallbackMergesAndPrefersHL(t *testing.T) {
 		t.Fatalf("expected HL priority on overlap row[3], got %+v", rows[3])
 	}
 }
+
+func TestHLHistoryBackfiller_HotReloadDisablesFallback(t *testing.T) {
+	bf := NewHLHistoryBackfiller(nil, nil, slog.New(slog.DiscardHandler))
+	bf.SetRuntimeConfigLoader(func(_ context.Context, _ string) ([]byte, error) {
+		return []byte(`{"fallback_candle_sources":[]}`), nil
+	})
+	if got := bf.currentFallback(context.Background()); got != nil {
+		t.Fatalf("expected fallback disabled after hot reload, got %+v", got)
+	}
+}

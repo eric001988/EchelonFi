@@ -403,6 +403,16 @@ func BuildRuntimeFromEnv(ctx context.Context, logger *slog.Logger) (*Runtime, er
 	}
 
 	backfiller := NewHLHistoryBackfiller(nil, nil, logger)
+	backfiller.SetRuntimeConfigLoader(func(loadCtx context.Context, namespace string) ([]byte, error) {
+		row, err := pgStore.GetActiveRuntimeConfig(loadCtx, namespace)
+		if err != nil {
+			if pg.IsNotFound(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return row.ValueJSON, nil
+	})
 
 	deps := Dependencies{
 		Jobs:        pgStore,

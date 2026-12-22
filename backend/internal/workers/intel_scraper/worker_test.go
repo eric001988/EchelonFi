@@ -540,3 +540,25 @@ func TestDueSourceKeysAndPartialFlushRetry(t *testing.T) {
 		t.Fatalf("expected media written exactly once, got %d", len(writer.media))
 	}
 }
+
+type fakeIntelLoaderWithRTC struct {
+	fakeConfigLoader
+	rtcJSON []byte
+}
+
+func (f *fakeIntelLoaderWithRTC) GetActiveRuntimeConfigJSON(_ context.Context, _ string) ([]byte, error) {
+	return f.rtcJSON, nil
+}
+
+func TestIntelWorker_HotReloadConcurrencyFromDB(t *testing.T) {
+	loader := &fakeIntelLoaderWithRTC{
+		rtcJSON: []byte(`{"concurrency":9,"http_proxy_pool":[]}`),
+	}
+	w := New(Config{Network: "mainnet", Concurrency: 4}, Deps{ConfigLoader: loader}, slog.New(slog.DiscardHandler))
+	if _, err := w.ReloadConfig(context.Background()); err != nil {
+		t.Fatalf("ReloadConfig failed: %v", err)
+	}
+	if got := w.concurrency.Load(); got != 9 {
+		t.Fatalf("expected hot reloaded concurrency=9, got %d", got)
+	}
+}

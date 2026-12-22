@@ -2,6 +2,8 @@ package intel_scraper
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,12 +22,28 @@ import (
 	"github.com/google/uuid"
 )
 
+// IntelRuntimeConfigNamespace 为 ops.runtime_configs 中情报采集热调参数命名空间。
+const IntelRuntimeConfigNamespace = "collector.intel.runtime"
+
+type intelRuntimeOverrides struct {
+	Concurrency          *int     `json:"concurrency,omitempty"`
+	HTTPProxyPool        []string `json:"http_proxy_pool,omitempty"`
+	HTTPProxyCooldownSec *int     `json:"http_proxy_cooldown_sec,omitempty"`
+}
+
+type runtimeConfigGetter interface {
+	GetActiveRuntimeConfigJSON(ctx context.Context, namespace string) ([]byte, error)
+}
+
 // Worker 管理情报抓取并发池、atomic.Pointer 热更新配置快照、有界批写缓冲与优雅排水。
 type Worker struct {
-	cfg    Config
-	deps   Deps
-	logger *slog.Logger
-	client *http.Client
+	cfg           Config
+	deps          Deps
+	logger        *slog.Logger
+	customClient  bool
+	clientPtr     atomic.Pointer[http.Client]
+	concurrency   atomic.Int32
+	lastRTCDigest atomic.Value
 
 	runtimeCfg atomic.Pointer[RuntimeConfig]
 
@@ -61,6 +79,7 @@ func New(cfg Config, deps Deps, logger *slog.Logger) *Worker {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
+	customClient := deps.HTTPClient != nil
 	client := deps.HTTPClient
 	if client == nil {
 		if poolCfg, poolErr := netpool.LoadFromEnv("INTEL_SCRAPER_HTTP_PROXY_POOL"); poolErr == nil && poolCfg.Enabled() {
@@ -72,32 +91,24 @@ func New(cfg Config, deps Deps, logger *slog.Logger) *Worker {
 			}
 		}
 		if client == nil {
-			transport := &http.Transport{
-				DialContext:           NewSafeDialContext(cfg.HTTPTimeout, cfg.AllowPrivateHosts),
-				MaxIdleConns:          32,
-				MaxIdleConnsPerHost:   4,
-				IdleConnTimeout:       60 * time.Second,
-				ResponseHeaderTimeout: cfg.HTTPTimeout,
-			}
-			client = &http.Client{
-				Timeout:   cfg.HTTPTimeout,
-				Transport: transport,
-			}
+			client = newDirectSafeClient(cfg)
 		}
 	}
 
 	w := &Worker{
-		cfg:        cfg,
-		deps:       deps,
-		logger:     logger,
-		client:     client,
-		dedupSeen:  make(map[string]struct{}, 256),
-		dedupOrder: make([]string, 0, 256),
-		mediaBuf:   make([]MediaItem, 0, cfg.BatchSize),
-		eventBuf:   make([]AssetCategoryEvent, 0, cfg.BatchSize),
-		macroBuf:   make([]MacroIndexItem, 0, 16),
-		lastPolled: make(map[string]time.Time),
+		cfg:          cfg,
+		deps:         deps,
+		logger:       logger,
+		customClient: customClient,
+		dedupSeen:    make(map[string]struct{}, 256),
+		dedupOrder:   make([]string, 0, 256),
+		mediaBuf:     make([]MediaItem, 0, cfg.BatchSize),
+		eventBuf:     make([]AssetCategoryEvent, 0, cfg.BatchSize),
+		macroBuf:     make([]MacroIndexItem, 0, 16),
+		lastPolled:   make(map[string]time.Time),
 	}
+	w.clientPtr.Store(client)
+	w.concurrency.Store(int32(max(cfg.Concurrency, 1))) //nolint:gosec // 并发数范围 1..32
 	if deps.Metrics != nil {
 		w.mRuns = deps.Metrics.Counter("intel_scrape_runs_total", "情报抓取轮次总数")
 		w.mWritten = deps.Metrics.Counter("intel_items_written_total", "情报写入 CH 总条数")
@@ -155,14 +166,80 @@ func (w *Worker) ReloadConfig(ctx context.Context) (*RuntimeConfig, error) {
 
 	next := CompileRuntimeConfig(w.cfg.Network, sources, categories, aliases, w.deps.Now())
 	w.SetRuntimeConfig(next)
+	w.reloadIntelRuntimeOverrides(ctx)
 	w.logger.Info("intel runtime config reloaded",
 		slog.String("config_digest", next.ConfigDigest),
 		slog.String("classifier_hash", next.ClassifierHash),
 		slog.Int("sources", len(next.Sources)),
 		slog.Int("categories", len(next.Categories)),
 		slog.Int("aliases", len(next.Aliases)),
+		slog.Int("concurrency", int(w.concurrency.Load())),
 	)
 	return next, nil
+}
+
+func newDirectSafeClient(cfg Config) *http.Client {
+	transport := &http.Transport{
+		DialContext:           NewSafeDialContext(cfg.HTTPTimeout, cfg.AllowPrivateHosts),
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       60 * time.Second,
+		ResponseHeaderTimeout: cfg.HTTPTimeout,
+	}
+	return &http.Client{Timeout: cfg.HTTPTimeout, Transport: transport}
+}
+
+func (w *Worker) reloadIntelRuntimeOverrides(ctx context.Context) {
+	getter, ok := w.deps.ConfigLoader.(runtimeConfigGetter)
+	if !ok {
+		return
+	}
+	raw, err := getter.GetActiveRuntimeConfigJSON(ctx, IntelRuntimeConfigNamespace)
+	if err != nil {
+		w.logger.Warn("load intel runtime overrides failed", slog.String("error", err.Error()))
+		return
+	}
+	if len(raw) == 0 {
+		return
+	}
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:8])
+	if prev, _ := w.lastRTCDigest.Load().(string); prev == digest {
+		return
+	}
+	var ov intelRuntimeOverrides
+	if err = json.Unmarshal(raw, &ov); err != nil {
+		w.logger.Warn("decode intel runtime overrides failed", slog.String("error", err.Error()))
+		return
+	}
+	if ov.Concurrency != nil && *ov.Concurrency >= 1 && *ov.Concurrency <= 32 {
+		w.concurrency.Store(int32(*ov.Concurrency)) //nolint:gosec // 已校验范围 1..32
+	}
+	proxySummary := "unchanged"
+	if !w.customClient && ov.HTTPProxyPool != nil {
+		if len(ov.HTTPProxyPool) == 0 {
+			w.clientPtr.Store(newDirectSafeClient(w.cfg))
+			proxySummary = "direct"
+		} else {
+			cd := netpool.DefaultCooldown
+			if ov.HTTPProxyCooldownSec != nil && *ov.HTTPProxyCooldownSec > 0 {
+				cd = time.Duration(*ov.HTTPProxyCooldownSec) * time.Second
+			}
+			poolCfg := netpool.Config{Endpoints: ov.HTTPProxyPool, Cooldown: cd}
+			if pooled, cliErr := netpool.NewHTTPClient(w.cfg.HTTPTimeout, poolCfg); cliErr == nil {
+				w.clientPtr.Store(pooled)
+				proxySummary = poolCfg.Summary()
+			} else {
+				w.logger.Warn("hot reload intel proxy pool failed", slog.String("error", cliErr.Error()))
+			}
+		}
+	}
+	w.lastRTCDigest.Store(digest)
+	w.logger.Info("intel runtime overrides hot reloaded",
+		slog.String("override_digest", digest),
+		slog.Int("concurrency", int(w.concurrency.Load())),
+		slog.String("proxy_pool", proxySummary),
+	)
 }
 
 // ScrapeOnce 执行一轮受控并发抓取，返回统计汇总。
@@ -192,7 +269,8 @@ func (w *Worker) ScrapeOnce(ctx context.Context, cmd ScrapeCommand) (ScrapeRepor
 	}
 	close(jobs)
 
-	workerCount := min(w.cfg.Concurrency, len(targets))
+	workerCount := min(max(int(w.concurrency.Load()), 1), len(targets))
+	httpClient := w.clientPtr.Load()
 	var poolWG sync.WaitGroup
 	for range workerCount {
 		poolWG.Add(1)
@@ -203,7 +281,7 @@ func (w *Worker) ScrapeOnce(ctx context.Context, cmd ScrapeCommand) (ScrapeRepor
 					results <- sourceResult{source: src, err: ctx.Err()}
 					continue
 				}
-				entries, fetchErr := FetchSource(ctx, w.client, src, w.cfg)
+				entries, fetchErr := FetchSource(ctx, httpClient, src, w.cfg)
 				results <- sourceResult{source: src, entries: entries, err: fetchErr}
 			}
 		}()

@@ -410,3 +410,36 @@ func TestWorker_ChunkedFlushSkipSyncedAndHistoricalBackfill(t *testing.T) {
 		}
 	}
 }
+
+type fakeRuntimeConfigStore struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (f *fakeRuntimeConfigStore) GetActiveRuntimeConfigJSON(_ context.Context, _ string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.data, nil
+}
+
+func TestWorker_ReloadRuntimeConfigFromDB(t *testing.T) {
+	rcStore := &fakeRuntimeConfigStore{
+		data: []byte(`{"candle_concurrency":12,"candle_write_batch_rows":150,"history_backfill_days":45,"history_backfill_coins_per_cycle":5,"fallback_candle_sources":["okx_swap"],"fallback_max_diff_pct":0.02}`),
+	}
+	w, err := New(DefaultConfig(), Deps{
+		LeaseStore:     newFakeLeaseStore(),
+		RuntimeConfigs: rcStore,
+		CHWriter:       &fakeCHWriter{},
+		MarketSource:   &fakeMarketSource{},
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New worker: %v", err)
+	}
+	w.reloadRuntimeConfig(context.Background())
+	if w.cfg.CandleConcurrency != 12 || w.cfg.CandleWriteBatchRows != 150 || w.cfg.HistoryBackfillDays != 45 || w.cfg.HistoryBackfillCoinsPerCycle != 5 {
+		t.Fatalf("unexpected hot reloaded config: %+v", w.cfg)
+	}
+	if len(w.cfg.FallbackCandles.EnabledChannels) != 1 || w.cfg.FallbackCandles.EnabledChannels[0] != "okx_swap" {
+		t.Fatalf("expected fallback channels hot reloaded to [okx_swap], got %v", w.cfg.FallbackCandles.EnabledChannels)
+	}
+}

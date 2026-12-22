@@ -99,10 +99,25 @@ func (a *AuditCHAdapter) WriteUserOperationLogs(ctx context.Context, rows []audi
 	return nil
 }
 
-// TradeCollectorPGAdapter 将 pg.Store 适配为 trade_collector.LeaseStore。
+// TradeCollectorPGAdapter 将 pg.Store 适配为 trade_collector.LeaseStore 与 RuntimeConfigStore。
 type TradeCollectorPGAdapter struct{ Store *pg.Store }
 
-var _ trade_collector.LeaseStore = (*TradeCollectorPGAdapter)(nil)
+var (
+	_ trade_collector.LeaseStore         = (*TradeCollectorPGAdapter)(nil)
+	_ trade_collector.RuntimeConfigStore = (*TradeCollectorPGAdapter)(nil)
+)
+
+// GetActiveRuntimeConfigJSON 读取 ops.runtime_configs 当前激活热调配置 JSON。
+func (a *TradeCollectorPGAdapter) GetActiveRuntimeConfigJSON(ctx context.Context, namespace string) ([]byte, error) {
+	row, err := a.Store.GetActiveRuntimeConfig(ctx, namespace)
+	if err != nil {
+		if pg.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get active runtime config %s: %w", namespace, err)
+	}
+	return row.ValueJSON, nil
+}
 
 func (a *TradeCollectorPGAdapter) ClaimShardLease(ctx context.Context, shardID, serviceName string, shardIndex, shardCount int32, network, owner string, ttlSec int32) (trade_collector.ShardLease, error) {
 	row, err := a.Store.ClaimShardLease(ctx, pg.ClaimShardLeaseParams{
@@ -454,6 +469,18 @@ func (a *WhaleIngestPGAdapter) MarkWatermarkFailed(ctx context.Context, key whal
 
 // IntelPGAdapter 将 pg.Store 适配为 intel_scraper.ConfigLoader 与 OutboxWriter。
 type IntelPGAdapter struct{ Store *pg.Store }
+
+// GetActiveRuntimeConfigJSON 读取 ops.runtime_configs 当前激活热调配置 JSON。
+func (a *IntelPGAdapter) GetActiveRuntimeConfigJSON(ctx context.Context, namespace string) ([]byte, error) {
+	row, err := a.Store.GetActiveRuntimeConfig(ctx, namespace)
+	if err != nil {
+		if pg.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get active runtime config %s: %w", namespace, err)
+	}
+	return row.ValueJSON, nil
+}
 
 var (
 	_ intel_scraper.ConfigLoader = (*IntelPGAdapter)(nil)

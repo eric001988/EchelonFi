@@ -2,6 +2,9 @@ package backtest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,16 +20,32 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// HLHistoryBackfiller 默认接 pkg/hlsdk 只读 REST，当本地 CH 缺锦鲤历史成交或 K 线时在线补拉；
-// 原生永续 K 线出现缺口时自动共用 pkg/marketcandles 回退多渠道补充。
-type HLHistoryBackfiller struct {
-	mainnet  *hlsdk.InfoClient
-	testnet  *hlsdk.InfoClient
-	fallback *marketcandles.FallbackClient
-	logger   *slog.Logger
+const (
+	candleRuntimeNamespace = "collector.candles.runtime"
+	runtimeConfigTTL       = 30 * time.Second
+)
 
-	mu      sync.Mutex
-	fetched map[string]struct{}
+type candleRuntimeOverrides struct {
+	FallbackCandleSources []string `json:"fallback_candle_sources,omitempty"`
+	FallbackMaxDiffPct    *float64 `json:"fallback_max_diff_pct,omitempty"`
+	HTTPProxyPool         []string `json:"http_proxy_pool,omitempty"`
+	HTTPProxyCooldownSec  *int     `json:"http_proxy_cooldown_sec,omitempty"`
+}
+
+// HLHistoryBackfiller 默认接 pkg/hlsdk 只读 REST，当本地 CH 缺锦鲤历史成交或 K 线时在线补拉；
+// 原生永续 K 线出现缺口时自动共用 pkg/marketcandles 回退多渠道补充，并支持从 ops.runtime_configs 热加载。
+type HLHistoryBackfiller struct {
+	mainnet *hlsdk.InfoClient
+	testnet *hlsdk.InfoClient
+	logger  *slog.Logger
+
+	mu               sync.Mutex
+	fallback         *marketcandles.FallbackClient
+	baseFBCfg        marketcandles.Config
+	rtLoader         func(ctx context.Context, namespace string) ([]byte, error)
+	lastConfigCheck  time.Time
+	lastConfigDigest string
+	fetched          map[string]struct{}
 }
 
 // NewHLHistoryBackfiller 构造基于 Hyperliquid 只读 REST 的历史补拉器。
@@ -56,12 +75,97 @@ func NewHLHistoryBackfiller(mainnet, testnet *hlsdk.InfoClient, logger *slog.Log
 		}
 	}
 	return &HLHistoryBackfiller{
-		mainnet:  mainnet,
-		testnet:  testnet,
-		fallback: fb,
-		logger:   logger,
-		fetched:  make(map[string]struct{}),
+		mainnet:   mainnet,
+		testnet:   testnet,
+		fallback:  fb,
+		baseFBCfg: fbCfg,
+		logger:    logger,
+		fetched:   make(map[string]struct{}),
 	}
+}
+
+// SetRuntimeConfigLoader 绑定读取 ops.runtime_configs 热调配置的回调。
+func (b *HLHistoryBackfiller) SetRuntimeConfigLoader(fn func(ctx context.Context, namespace string) ([]byte, error)) {
+	b.mu.Lock()
+	b.rtLoader = fn
+	b.lastConfigCheck = time.Time{}
+	b.mu.Unlock()
+}
+
+func (b *HLHistoryBackfiller) currentFallback(ctx context.Context) *marketcandles.FallbackClient {
+	b.mu.Lock()
+	loader := b.rtLoader
+	fb := b.fallback
+	shouldCheck := loader != nil && (b.lastConfigCheck.IsZero() || time.Since(b.lastConfigCheck) >= runtimeConfigTTL)
+	if shouldCheck {
+		b.lastConfigCheck = time.Now()
+	}
+	b.mu.Unlock()
+	if !shouldCheck {
+		return fb
+	}
+
+	raw, err := loader(ctx, candleRuntimeNamespace)
+	if err != nil || len(raw) == 0 {
+		return fb
+	}
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:8])
+
+	b.mu.Lock()
+	if digest == b.lastConfigDigest {
+		fb = b.fallback
+		b.mu.Unlock()
+		return fb
+	}
+	base := b.baseFBCfg
+	b.mu.Unlock()
+
+	var ov candleRuntimeOverrides
+	if unmarshalErr := json.Unmarshal(raw, &ov); unmarshalErr != nil {
+		b.logger.Warn("decode backtest candle runtime config failed", slog.String("error", unmarshalErr.Error()))
+		return fb
+	}
+	if ov.FallbackCandleSources != nil {
+		base.EnabledChannels = ov.FallbackCandleSources
+	}
+	if ov.FallbackMaxDiffPct != nil && *ov.FallbackMaxDiffPct > 0 && *ov.FallbackMaxDiffPct <= 0.5 {
+		base.MaxPriceDiffPct = *ov.FallbackMaxDiffPct
+	}
+	normFB, normErr := base.Normalized()
+	if normErr != nil {
+		b.logger.Warn("invalid backtest candle runtime config", slog.String("error", normErr.Error()))
+		return fb
+	}
+	var nextFB *marketcandles.FallbackClient
+	if len(normFB.EnabledChannels) > 0 {
+		var fbHTTP *http.Client
+		if ov.HTTPProxyPool != nil && len(ov.HTTPProxyPool) > 0 {
+			cd := netpool.DefaultCooldown
+			if ov.HTTPProxyCooldownSec != nil && *ov.HTTPProxyCooldownSec > 0 {
+				cd = time.Duration(*ov.HTTPProxyCooldownSec) * time.Second
+			}
+			if cli, cliErr := netpool.NewHTTPClient(normFB.HTTPTimeout, netpool.Config{Endpoints: ov.HTTPProxyPool, Cooldown: cd}); cliErr == nil {
+				fbHTTP = cli
+			}
+		}
+		if created, fbErr := marketcandles.NewFallbackClient(normFB, fbHTTP); fbErr == nil {
+			nextFB = created
+		} else {
+			b.logger.Warn("rebuild backtest fallback client failed", slog.String("error", fbErr.Error()))
+			return fb
+		}
+	}
+
+	b.mu.Lock()
+	b.fallback = nextFB
+	b.lastConfigDigest = digest
+	b.mu.Unlock()
+	b.logger.Info("backtest fallback candle config hot reloaded",
+		slog.String("config_digest", digest),
+		slog.String("channels", strings.Join(normFB.EnabledChannels, ",")),
+	)
+	return nextFB
 }
 
 func (b *HLHistoryBackfiller) clientFor(network string) (*hlsdk.InfoClient, error) {
@@ -274,7 +378,8 @@ func (b *HLHistoryBackfiller) BackfillCandles(
 		}
 	}
 
-	canFallback := netName == "mainnet" && b.fallback != nil && b.fallback.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
+	fb := b.currentFallback(ctx)
+	canFallback := netName == "mainnet" && fb != nil && fb.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
 	var extRows []marketcandles.Candle
 	if canFallback {
 		needFallback := false
@@ -288,7 +393,7 @@ func (b *HLHistoryBackfiller) BackfillCandles(
 		if needFallback && fromMs < missingEnd {
 			anchor := b.buildCandleAnchor(ctx, cli, coin, interval, hlRows, nowMs)
 			var fbErr error
-			extRows, fbErr = b.fallback.FetchCandles(ctx, coin, interval, fromMs, missingEnd, anchor)
+			extRows, fbErr = fb.FetchCandles(ctx, coin, interval, fromMs, missingEnd, anchor)
 			if fbErr != nil && len(extRows) == 0 {
 				b.logger.Warn("backtest fallback candles failed",
 					slog.String("coin", coin),

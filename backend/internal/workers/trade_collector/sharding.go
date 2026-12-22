@@ -68,6 +68,11 @@ type LeaseStore interface {
 	UpsertUniverseCoin(ctx context.Context, coin UniverseCoin) error
 }
 
+// RuntimeConfigStore 为可选热调配置读取契约（映射 ops.runtime_configs）。
+type RuntimeConfigStore interface {
+	GetActiveRuntimeConfigJSON(ctx context.Context, namespace string) ([]byte, error)
+}
+
 // CHWriter 定义 ClickHouse 显式列名批写契约（由 internal/model/ch 门面实现）。
 type CHWriter interface {
 	WriteMarketTradesSlice(ctx context.Context, rows []MarketTrade) error

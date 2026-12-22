@@ -2,6 +2,9 @@ package trade_collector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +15,31 @@ import (
 
 	"echelonfi/internal/model/ch"
 	"echelonfi/internal/platform/metrics"
+	"echelonfi/pkg/marketcandles"
+	"echelonfi/pkg/netpool"
 )
+
+// CandleRuntimeConfigNamespace 为 ops.runtime_configs 中 K 线采集热调参数命名空间。
+const (
+	CandleRuntimeConfigNamespace = "collector.candles.runtime"
+	runtimeConfigReloadInterval  = 30 * time.Second
+)
+
+// CandleRuntimeOverrides 映射 ops.runtime_configs 中 collector.candles.runtime 的可热调字段。
+type CandleRuntimeOverrides struct {
+	CandleConcurrency            *int     `json:"candle_concurrency,omitempty"`
+	CandleWriteBatchRows         *int     `json:"candle_write_batch_rows,omitempty"`
+	HistoryBackfillDays          *int     `json:"history_backfill_days,omitempty"`
+	HistoryBackfillCoinsPerCycle *int     `json:"history_backfill_coins_per_cycle,omitempty"`
+	FallbackCandleSources        []string `json:"fallback_candle_sources,omitempty"`
+	FallbackMaxDiffPct           *float64 `json:"fallback_max_diff_pct,omitempty"`
+	HTTPProxyPool                []string `json:"http_proxy_pool,omitempty"`
+	HTTPProxyCooldownSec         *int     `json:"http_proxy_cooldown_sec,omitempty"`
+}
+
+type runtimeOptionsUpdater interface {
+	UpdateRuntimeOptions(fbCfg marketcandles.Config, proxyCfg netpool.Config)
+}
 
 var (
 	// ErrMissingLeaseStore 表示未注入分片租约与水位存储。
@@ -25,11 +52,12 @@ var (
 
 // Deps 定义 trade_collector 可装配依赖（彻底无 mq / TRADE_STREAM 依赖）。
 type Deps struct {
-	LeaseStore   LeaseStore
-	CHWriter     CHWriter
-	MarketSource MarketSource
-	Metrics      *metrics.Registry
-	Clock        func() time.Time
+	LeaseStore     LeaseStore
+	RuntimeConfigs RuntimeConfigStore
+	CHWriter       CHWriter
+	MarketSource   MarketSource
+	Metrics        *metrics.Registry
+	Clock          func() time.Time
 }
 
 type collectorMetrics struct {
@@ -83,21 +111,25 @@ func (s *tradeBatchSender) SendBatch(ctx context.Context, rows []MarketTrade) er
 
 // Worker 实现基于 shard_leases 五步交接与 RingBufferBatchWriter 直刷 ClickHouse 的采集器。
 type Worker struct {
-	cfg      Config
-	store    LeaseStore
-	chWriter CHWriter
-	source   MarketSource
-	logger   *slog.Logger
-	metrics  collectorMetrics
-	nowFn    func() time.Time
-	handover *HandoverManager
-	batchW   *ch.RingBufferBatchWriter[MarketTrade]
+	cfg            Config
+	store          LeaseStore
+	runtimeConfigs RuntimeConfigStore
+	chWriter       CHWriter
+	source         MarketSource
+	logger         *slog.Logger
+	metrics        collectorMetrics
+	nowFn          func() time.Time
+	handover       *HandoverManager
+	batchW         *ch.RingBufferBatchWriter[MarketTrade]
 
-	maxFlushedTS   atomic.Int64
-	flushedCount   atomic.Int64
-	coinsMu        sync.RWMutex
-	coins          []string
-	backfillCursor int
+	maxFlushedTS     atomic.Int64
+	flushedCount     atomic.Int64
+	coinsMu          sync.RWMutex
+	coins            []string
+	backfillCursor   int
+	rtMu             sync.Mutex
+	lastConfigCheck  time.Time
+	lastConfigDigest string
 }
 
 // New 创建 trade_collector Worker。
@@ -124,14 +156,15 @@ func New(cfg Config, deps Deps, logger *slog.Logger) (*Worker, error) {
 	}
 	m := newCollectorMetrics(deps.Metrics)
 	w := &Worker{
-		cfg:      norm,
-		store:    deps.LeaseStore,
-		chWriter: deps.CHWriter,
-		source:   deps.MarketSource,
-		logger:   logger,
-		metrics:  m,
-		nowFn:    nowFn,
-		handover: NewHandoverManager(norm, deps.LeaseStore, nowFn),
+		cfg:            norm,
+		store:          deps.LeaseStore,
+		runtimeConfigs: deps.RuntimeConfigs,
+		chWriter:       deps.CHWriter,
+		source:         deps.MarketSource,
+		logger:         logger,
+		metrics:        m,
+		nowFn:          nowFn,
+		handover:       NewHandoverManager(norm, deps.LeaseStore, nowFn),
 	}
 
 	sender := &tradeBatchSender{
@@ -324,7 +357,93 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+func (w *Worker) reloadRuntimeConfig(ctx context.Context) {
+	if w.runtimeConfigs == nil {
+		return
+	}
+	now := w.nowFn()
+	w.rtMu.Lock()
+	if !w.lastConfigCheck.IsZero() && now.Sub(w.lastConfigCheck) < runtimeConfigReloadInterval {
+		w.rtMu.Unlock()
+		return
+	}
+	w.lastConfigCheck = now
+	w.rtMu.Unlock()
+
+	raw, err := w.runtimeConfigs.GetActiveRuntimeConfigJSON(ctx, CandleRuntimeConfigNamespace)
+	if err != nil {
+		w.logger.Warn("load candle runtime config failed, keeping current values", slog.String("error", err.Error()))
+		return
+	}
+	if len(raw) == 0 {
+		return
+	}
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:8])
+	w.rtMu.Lock()
+	if digest == w.lastConfigDigest {
+		w.rtMu.Unlock()
+		return
+	}
+	w.rtMu.Unlock()
+
+	var ov CandleRuntimeOverrides
+	if unmarshalErr := json.Unmarshal(raw, &ov); unmarshalErr != nil {
+		w.logger.Warn("decode candle runtime config failed, keeping current values", slog.String("error", unmarshalErr.Error()))
+		return
+	}
+
+	w.rtMu.Lock()
+	if ov.CandleConcurrency != nil && *ov.CandleConcurrency >= 1 && *ov.CandleConcurrency <= 32 {
+		w.cfg.CandleConcurrency = *ov.CandleConcurrency
+	}
+	if ov.CandleWriteBatchRows != nil && *ov.CandleWriteBatchRows > 0 {
+		w.cfg.CandleWriteBatchRows = *ov.CandleWriteBatchRows
+	}
+	if ov.HistoryBackfillDays != nil && *ov.HistoryBackfillDays >= 0 {
+		w.cfg.HistoryBackfillDays = *ov.HistoryBackfillDays
+	}
+	if ov.HistoryBackfillCoinsPerCycle != nil && *ov.HistoryBackfillCoinsPerCycle >= 0 {
+		w.cfg.HistoryBackfillCoinsPerCycle = *ov.HistoryBackfillCoinsPerCycle
+	}
+	nextFB := w.cfg.FallbackCandles
+	if ov.FallbackCandleSources != nil {
+		nextFB.EnabledChannels = ov.FallbackCandleSources
+	}
+	if ov.FallbackMaxDiffPct != nil && *ov.FallbackMaxDiffPct > 0 && *ov.FallbackMaxDiffPct <= 0.5 {
+		nextFB.MaxPriceDiffPct = *ov.FallbackMaxDiffPct
+	}
+	if normFB, normErr := nextFB.Normalized(); normErr == nil {
+		w.cfg.FallbackCandles = normFB
+	}
+	nextProxy := w.cfg.ProxyPool
+	if ov.HTTPProxyPool != nil {
+		nextProxy.Endpoints = ov.HTTPProxyPool
+	}
+	if ov.HTTPProxyCooldownSec != nil && *ov.HTTPProxyCooldownSec > 0 {
+		nextProxy.Cooldown = time.Duration(*ov.HTTPProxyCooldownSec) * time.Second
+	}
+	w.cfg.ProxyPool = nextProxy
+	w.lastConfigDigest = digest
+	curCfg := w.cfg
+	w.rtMu.Unlock()
+
+	if updater, ok := w.source.(runtimeOptionsUpdater); ok {
+		updater.UpdateRuntimeOptions(curCfg.FallbackCandles, curCfg.ProxyPool)
+	}
+	w.logger.Info("trade_collector runtime config hot reloaded",
+		slog.String("config_digest", digest),
+		slog.Int("candle_concurrency", curCfg.CandleConcurrency),
+		slog.Int("candle_write_batch_rows", curCfg.CandleWriteBatchRows),
+		slog.Int("history_backfill_days", curCfg.HistoryBackfillDays),
+		slog.Int("history_backfill_coins_per_cycle", curCfg.HistoryBackfillCoinsPerCycle),
+		slog.String("fallback_channels", strings.Join(curCfg.FallbackCandles.EnabledChannels, ",")),
+		slog.String("proxy_pool", curCfg.ProxyPool.Summary()),
+	)
+}
+
 func (w *Worker) runCandleLoop(ctx context.Context) {
+	w.reloadRuntimeConfig(ctx)
 	if syncErr := w.SyncClosedCandlesOnce(ctx); syncErr != nil && ctx.Err() == nil {
 		w.logger.Error("trade_collector initial candle sync failed", slog.String("error", syncErr.Error()))
 	}
@@ -335,6 +454,7 @@ func (w *Worker) runCandleLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			w.reloadRuntimeConfig(ctx)
 			if syncErr := w.SyncClosedCandlesOnce(ctx); syncErr != nil && ctx.Err() == nil {
 				w.logger.Error("trade_collector sync closed candles failed", slog.String("error", syncErr.Error()))
 			}

@@ -94,6 +94,7 @@ func Duration(key string, fallback time.Duration) (time.Duration, error) {
 // LoadServiceConfig 加载服务通用运行配置。
 // 环境变量前缀为服务名转大写且将 '-' 替换为 '_'，例如 copy-engine -> COPY_ENGINE_ADDR。
 func LoadServiceConfig(serviceName string, defaultPort int, defaultDrain time.Duration) (ServiceConfig, error) {
+	LoadDotEnvOnce()
 	prefix := strings.ToUpper(strings.ReplaceAll(serviceName, "-", "_"))
 	defaultAddr := fmt.Sprintf("127.0.0.1:%d", defaultPort)
 	addr := String(prefix+"_ADDR", String("LISTEN_ADDR", defaultAddr))

@@ -16,6 +16,9 @@ export const ADMIN_RADAR_ROUTES = {
   createFilterRuleset: "/echelon.admin.RadarAdminService/CreateFilterRuleset",
   activateFilterRuleset: "/echelon.admin.RadarAdminService/ActivateFilterRuleset",
   triggerRadarRescore: "/echelon.admin.RadarAdminService/TriggerRadarRescore",
+  getRadarFunnel: "/echelon.admin.RadarAdminService/GetRadarFunnel",
+  listRadarCandidates: "/echelon.admin.RadarAdminService/ListRadarCandidates",
+  listRadarPoolEvents: "/echelon.admin.RadarAdminService/ListRadarPoolEvents",
 } as const;
 
 export const ADMIN_DECISION_ROUTES = {
@@ -54,6 +57,9 @@ export const ADMIN_OPS_ROUTES = {
   ackAlertEvent: "/echelon.admin.OpsAdminService/AckAlertEvent",
   forceRotateAgent: "/echelon.admin.OpsAdminService/ForceRotateAgent",
   getSystemStatus: "/echelon.admin.OpsAdminService/GetSystemStatus",
+  getBusinessOverview: "/echelon.admin.OpsAdminService/GetBusinessOverview",
+  updateBuilderFeeConfig: "/echelon.admin.OpsAdminService/UpdateBuilderFeeConfig",
+  getRuntimeActivity: "/echelon.admin.OpsAdminService/GetRuntimeActivity",
   watchJobLogs: "/echelon.admin.OpsAdminService/WatchJobLogs",
 } as const;
 
@@ -75,6 +81,9 @@ export const ADMIN_SERVICES = {
       createFilterRuleset: { path: ADMIN_RADAR_ROUTES.createFilterRuleset, kind: "unary" },
       activateFilterRuleset: { path: ADMIN_RADAR_ROUTES.activateFilterRuleset, kind: "unary" },
       triggerRadarRescore: { path: ADMIN_RADAR_ROUTES.triggerRadarRescore, kind: "unary" },
+      getRadarFunnel: { path: ADMIN_RADAR_ROUTES.getRadarFunnel, kind: "unary" },
+      listRadarCandidates: { path: ADMIN_RADAR_ROUTES.listRadarCandidates, kind: "unary" },
+      listRadarPoolEvents: { path: ADMIN_RADAR_ROUTES.listRadarPoolEvents, kind: "unary" },
     },
   },
   decision: {

@@ -15,6 +15,7 @@ import (
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
+	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/metrics"
 	"echelonfi/services/outbox-relay/internal/adapter"
 	"echelonfi/services/outbox-relay/internal/outbox_relay"
@@ -39,6 +40,11 @@ func main() {
 	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
+	valkey.StartHeartbeatLoop(hbCtx, service, "relay_loop", 15*time.Second, func() valkey.TaskHeartbeat {
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "Outbox 抢占投递 JetStream"}
+	})
 
 	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
 	pgStore, err := pg.Open(initCtx, pg.LoadConfigFromEnv())

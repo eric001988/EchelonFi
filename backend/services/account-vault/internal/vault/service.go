@@ -4,7 +4,6 @@ package vault
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -31,6 +30,7 @@ import (
 const (
 	defaultSiweNonceTTL = 5 * time.Minute
 	defaultAccessTTL    = 15 * time.Minute
+	defaultRefreshTTL   = 7 * 24 * time.Hour
 	maxAccessTTL        = 24 * time.Hour
 	defaultAgentTTL     = 180 * 24 * time.Hour
 )
@@ -45,13 +45,22 @@ func Run(ctx context.Context, logger *slog.Logger) error {
 	return nil
 }
 
+// AdminRoleRepository 为声明式管理员钱包同步的可选扩展接口。
+type AdminRoleRepository interface {
+	UpdateUserRole(ctx context.Context, userID, role string) (User, error)
+	SyncAdminWallets(ctx context.Context, lowerAddresses []string) error
+}
+
 // ServiceConfig 描述 Vault ConnectRPC 服务配置。
 type ServiceConfig struct {
-	SiweNonceTTL time.Duration
-	AccessTTL    time.Duration
-	AgentTTL     time.Duration
-	NowFn        func() time.Time
-	Logger       *slog.Logger
+	SiweNonceTTL    time.Duration
+	AccessTTL       time.Duration
+	RefreshTTL      time.Duration
+	AgentTTL        time.Duration
+	AdminWalletsSet bool
+	AdminWallets    map[string]struct{}
+	NowFn           func() time.Time
+	Logger          *slog.Logger
 }
 
 // Service 实现 VaultInternalService 全部 10 个内部 ConnectRPC 方法。
@@ -132,6 +141,9 @@ func NewService(core *vaultcore.VaultCore, repo VaultRepository, renewer *Renewe
 	if cfg.AccessTTL <= 0 {
 		cfg.AccessTTL = defaultAccessTTL
 	}
+	if cfg.RefreshTTL <= 0 {
+		cfg.RefreshTTL = defaultRefreshTTL
+	}
 	if cfg.AgentTTL <= 0 {
 		cfg.AgentTTL = defaultAgentTTL
 	}
@@ -197,8 +209,47 @@ func (s *Service) validate(msg proto.Message) error {
 	return nil
 }
 
-// IssueSessionToken 签发 RS256 Access JWT（私钥永不出金库）。
-func (s *Service) IssueSessionToken(_ context.Context, req *connect.Request[internalpb.IssueSessionTokenRequest]) (*connect.Response[internalpb.IssueSessionTokenResponse], error) {
+// SyncAdminWallets 将声明式 ADMIN_WALLETS 白名单同步到 vault.users（名单内为 admin，移出则自动降为 user）。
+func (s *Service) SyncAdminWallets(ctx context.Context) error {
+	if !s.cfg.AdminWalletsSet || s.repo == nil {
+		return nil
+	}
+	roleRepo, ok := s.repo.(AdminRoleRepository)
+	if !ok {
+		return nil
+	}
+	addrs := make([]string, 0, len(s.cfg.AdminWallets))
+	for a := range s.cfg.AdminWallets {
+		addrs = append(addrs, a)
+	}
+	return roleRepo.SyncAdminWallets(ctx, addrs)
+}
+
+func (s *Service) resolveAndSyncRole(ctx context.Context, user User) (string, error) {
+	role := strings.TrimSpace(user.Role)
+	if role == "" {
+		role = "user"
+	}
+	if !s.cfg.AdminWalletsSet {
+		return role, nil
+	}
+	target := "user"
+	if _, ok := s.cfg.AdminWallets[strings.ToLower(strings.TrimSpace(user.LoginAddress))]; ok {
+		target = "admin"
+	}
+	if role == target {
+		return role, nil
+	}
+	if roleRepo, ok := s.repo.(AdminRoleRepository); ok {
+		if _, err := roleRepo.UpdateUserRole(ctx, user.ID, target); err != nil {
+			return "", err
+		}
+	}
+	return target, nil
+}
+
+// IssueSessionToken 签发 RS256 Access JWT（私钥永不出金库）；如连接真实仓库则重查最新角色与状态。
+func (s *Service) IssueSessionToken(ctx context.Context, req *connect.Request[internalpb.IssueSessionTokenRequest]) (*connect.Response[internalpb.IssueSessionTokenResponse], error) {
 	if err := s.validate(req.Msg); err != nil {
 		return nil, err
 	}
@@ -206,10 +257,25 @@ func (s *Service) IssueSessionToken(_ context.Context, req *connect.Request[inte
 	if ttl <= 0 || ttl > maxAccessTTL {
 		return nil, rpcError(connect.CodeInvalidArgument, fmt.Errorf("ttl_seconds must be between 1 and %d", int64(maxAccessTTL/time.Second)))
 	}
+	walletAddr := req.Msg.GetWalletAddress()
+	roles := req.Msg.GetRoles()
+	if s.repo != nil {
+		if user, err := s.repo.GetUserByID(ctx, req.Msg.GetSubjectId()); err == nil {
+			if strings.EqualFold(user.Status, "banned") || strings.EqualFold(user.Status, "disabled") {
+				return nil, rpcError(connect.CodePermissionDenied, errors.New("user account is disabled"))
+			}
+			walletAddr = user.LoginAddress
+			if synced, sErr := s.resolveAndSyncRole(ctx, user); sErr == nil {
+				roles = []string{synced}
+			}
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, rpcError(connect.CodeInternal, errors.New("failed to verify user status"))
+		}
+	}
 	token, kid, expiresAt, err := s.core.JWTSigner().SignAccessToken(vaultcore.AccessClaims{
 		SubjectID:     req.Msg.GetSubjectId(),
-		WalletAddress: req.Msg.GetWalletAddress(),
-		Roles:         req.Msg.GetRoles(),
+		WalletAddress: walletAddr,
+		Roles:         roles,
 	}, ttl, s.now().UTC())
 	if err != nil {
 		return nil, rpcError(connect.CodeInternal, errors.New("failed to sign session token"))
@@ -218,6 +284,7 @@ func (s *Service) IssueSessionToken(_ context.Context, req *connect.Request[inte
 		AccessToken: token,
 		ExpiresAtMs: expiresAt.UnixMilli(),
 		KeyId:       kid,
+		Roles:       roles,
 	}), nil
 }
 
@@ -320,26 +387,25 @@ func (s *Service) VerifySiweAndIssueToken(ctx context.Context, req *connect.Requ
 	if err != nil {
 		return nil, rpcError(connect.CodeInternal, errors.New("failed to resolve vault user"))
 	}
-	role := strings.TrimSpace(user.Role)
-	if role == "" {
-		role = "user"
+	role, err := s.resolveAndSyncRole(ctx, user)
+	if err != nil {
+		return nil, rpcError(connect.CodeInternal, errors.New("failed to sync user role"))
 	}
 
-	refreshRaw := make([]byte, 32)
-	if _, err = rand.Read(refreshRaw); err != nil {
-		return nil, rpcError(connect.CodeInternal, errors.New("failed to generate refresh token"))
-	}
-	refreshToken := base64.RawURLEncoding.EncodeToString(refreshRaw)
-	clear(refreshRaw)
-
-	accessToken, kid, expiresAt, err := s.core.JWTSigner().SignAccessToken(vaultcore.AccessClaims{
+	sid := uuid.NewString()
+	claims := vaultcore.AccessClaims{
 		SubjectID:     user.ID,
 		WalletAddress: user.LoginAddress,
 		Roles:         []string{role},
-		SessionID:     uuid.NewString(),
-	}, s.cfg.AccessTTL, now)
+		SessionID:     sid,
+	}
+	accessToken, kid, expiresAt, err := s.core.JWTSigner().SignAccessToken(claims, s.cfg.AccessTTL, now)
 	if err != nil {
 		return nil, rpcError(connect.CodeInternal, errors.New("failed to sign access token"))
+	}
+	refreshToken, _, _, err := s.core.JWTSigner().SignRefreshToken(claims, s.cfg.RefreshTTL, now)
+	if err != nil {
+		return nil, rpcError(connect.CodeInternal, errors.New("failed to sign refresh token"))
 	}
 
 	return connect.NewResponse(&internalpb.VerifySiweAndIssueTokenResponse{

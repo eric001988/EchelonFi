@@ -69,6 +69,7 @@ type jwtClaims struct {
 	WalletAddress string   `json:"wallet_address,omitempty"`
 	Roles         []string `json:"roles,omitempty"`
 	SessionID     string   `json:"sid,omitempty"`
+	TokenType     string   `json:"token_type,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -213,6 +214,15 @@ func (s *JWTSigner) ActiveKeyID() string {
 
 // SignAccessToken 使用 active kid 签发 RS256 Access JWT。
 func (s *JWTSigner) SignAccessToken(claims AccessClaims, ttl time.Duration, now time.Time) (string, string, time.Time, error) {
+	return s.signTypedToken(claims, "access", ttl, now)
+}
+
+// SignRefreshToken 使用 active kid 签发 RS256 Refresh JWT（token_type="refresh"）。
+func (s *JWTSigner) SignRefreshToken(claims AccessClaims, ttl time.Duration, now time.Time) (string, string, time.Time, error) {
+	return s.signTypedToken(claims, "refresh", ttl, now)
+}
+
+func (s *JWTSigner) signTypedToken(claims AccessClaims, tokenType string, ttl time.Duration, now time.Time) (string, string, time.Time, error) {
 	if strings.TrimSpace(claims.SubjectID) == "" {
 		return "", "", time.Time{}, errors.New("subject_id is required")
 	}
@@ -245,6 +255,7 @@ func (s *JWTSigner) SignAccessToken(claims AccessClaims, ttl time.Duration, now 
 		WalletAddress: strings.ToLower(strings.TrimSpace(claims.WalletAddress)),
 		Roles:         rolesCopy,
 		SessionID:     strings.TrimSpace(claims.SessionID),
+		TokenType:     tokenType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.issuer,
 			Subject:   strings.TrimSpace(claims.SubjectID),

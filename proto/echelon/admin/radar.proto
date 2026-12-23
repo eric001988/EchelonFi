@@ -77,6 +77,118 @@ message TriggerRadarRescoreResponse {
   echelon.common.AsyncTaskReceipt receipt = 1;
 }
 
+// 源头数量拆解条目。
+message RadarSourceCountItem {
+  string source = 1;
+  uint64 count = 2;
+}
+
+// 淘汰原因 Top N 条目。
+message RadarRejectReasonItem {
+  string reason = 1;
+  string stage = 2;
+  uint64 count = 3;
+}
+
+// 查询锦鲤雷达实时漏斗请求。
+message GetRadarFunnelRequest {
+  echelon.common.NetworkMode signal_network = 1 [(buf.validate.field).enum.defined_only = true];
+}
+
+// 查询锦鲤雷达实时漏斗响应。
+message GetRadarFunnelResponse {
+  uint64 total_candidates = 1;
+  uint64 discovered = 2;
+  uint64 l2_pruned = 3;
+  uint64 l2_passed = 4;
+  uint64 backfilled = 5;
+  uint64 pending_eval = 6;
+  uint64 l3_rejected = 7;
+  uint64 l4_1h_rejected = 8;
+  uint64 l4_15m_rejected = 9;
+  uint64 whitelisted_total = 10;
+  uint64 forward_koi = 11;
+  uint64 reverse_beacon = 12;
+  uint64 forward_retained = 13;
+  uint64 reverse_retained = 14;
+  uint64 demoted_total = 15;
+  uint64 eliminated_total = 16;
+  repeated RadarSourceCountItem sources = 17;
+  repeated RadarRejectReasonItem top_reject_reasons = 18;
+  int64 rescore_progress_done = 19;
+  int64 rescore_progress_total = 20;
+  string rescore_state = 21;
+  double rescore_rate_per_min = 22;
+  int64 observed_at_ms = 23;
+}
+
+// 雷达候选交易者视图。
+message RadarCandidateAdminItem {
+  string network = 1;
+  string address = 2;
+  string discovery_source = 3;
+  string backfill_status = 4;
+  string anti_cheat_status = 5;
+  string primary_reason = 6;
+  uint32 fills_count_90d = 7;
+  bool fills_truncated = 8;
+  double priority_score = 9;
+  double copyability_score = 10;
+  string style_tag = 11;
+  string whale_status = 12;
+  string follow_direction = 13;
+  string whale_tier = 14;
+  string metrics_snapshot_json = 15;
+  int64 last_evaluated_at_ms = 16;
+  int64 updated_at_ms = 17;
+}
+
+// 分页查询雷达候选列表请求。
+message ListRadarCandidatesRequest {
+  echelon.common.NetworkMode signal_network = 1 [(buf.validate.field).enum.defined_only = true];
+  string backfill_status_filter = 2 [(buf.validate.field).string.max_len = 64];
+  string anti_cheat_status_filter = 3 [(buf.validate.field).string.max_len = 64];
+  string source_filter = 4 [(buf.validate.field).string.max_len = 64];
+  string address_query = 5 [(buf.validate.field).string.max_len = 64];
+  echelon.common.PaginationRequest pagination = 6;
+}
+
+// 分页查询雷达候选列表响应。
+message ListRadarCandidatesResponse {
+  repeated RadarCandidateAdminItem candidates = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 锦鲤池状态转移流水条目。
+message RadarPoolEventItem {
+  string event_id = 1;
+  string network = 2;
+  string address = 3;
+  string event_type = 4;
+  string from_status = 5;
+  string to_status = 6;
+  string from_direction = 7;
+  string to_direction = 8;
+  string tier = 9;
+  string primary_reason = 10;
+  string key_metrics_json = 11;
+  int64 created_at_ms = 12;
+}
+
+// 分页查询锦鲤池状态转移流水请求。
+message ListRadarPoolEventsRequest {
+  echelon.common.NetworkMode signal_network = 1 [(buf.validate.field).enum.defined_only = true];
+  string event_type_filter = 2 [(buf.validate.field).string.max_len = 64];
+  string address_query = 3 [(buf.validate.field).string.max_len = 64];
+  echelon.common.PaginationRequest pagination = 4;
+}
+
+// 分页查询锦鲤池状态转移流水响应。
+message ListRadarPoolEventsResponse {
+  repeated RadarPoolEventItem events = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
 // 管理后台雷达规则与重算服务（仅限管理员 RBAC 角色）。
 service RadarAdminService {
   // 分页查询筛选规则集历史与当前激活规则。
@@ -87,4 +199,10 @@ service RadarAdminService {
   rpc ActivateFilterRuleset(ActivateFilterRulesetRequest) returns (ActivateFilterRulesetResponse);
   // 投递异步雷达重算任务。
   rpc TriggerRadarRescore(TriggerRadarRescoreRequest) returns (TriggerRadarRescoreResponse);
+  // 查询 L0 至 L5 实时雷达漏斗计数、源头拆解与淘汰原因分布。
+  rpc GetRadarFunnel(GetRadarFunnelRequest) returns (GetRadarFunnelResponse);
+  // 分页查询雷达候选交易者列表与淘汰原因。
+  rpc ListRadarCandidates(ListRadarCandidatesRequest) returns (ListRadarCandidatesResponse);
+  // 分页查询锦鲤/明灯池内状态转移流水。
+  rpc ListRadarPoolEvents(ListRadarPoolEventsRequest) returns (ListRadarPoolEventsResponse);
 }

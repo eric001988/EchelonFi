@@ -822,6 +822,25 @@ func (q *Queries) SupersedeActiveAgentKey(ctx context.Context, arg SupersedeActi
 	return err
 }
 
+const syncAdminWallets = `-- name: SyncAdminWallets :exec
+UPDATE vault.users
+SET role = CASE
+        WHEN LOWER(login_address) = ANY($1::text[]) THEN 'admin'
+        ELSE 'user'
+    END,
+    updated_at = NOW()
+WHERE role IN ('admin', 'user')
+  AND role IS DISTINCT FROM CASE
+        WHEN LOWER(login_address) = ANY($1::text[]) THEN 'admin'
+        ELSE 'user'
+    END
+`
+
+func (q *Queries) SyncAdminWallets(ctx context.Context, dollar_1 []string) error {
+	_, err := q.db.Exec(ctx, syncAdminWallets, dollar_1)
+	return err
+}
+
 const updateRenewPhase = `-- name: UpdateRenewPhase :one
 UPDATE vault.agent_renew_leases
 SET phase = $4,
@@ -909,6 +928,34 @@ func (q *Queries) UpdateTransferResult(ctx context.Context, arg UpdateTransferRe
 		&i.Status,
 		&i.TxHash,
 		&i.ErrorMessage,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateUserRole = `-- name: UpdateUserRole :one
+UPDATE vault.users
+SET role = $2,
+    updated_at = NOW()
+WHERE id = $1
+RETURNING id, login_address, privy_user_id, role, status, created_at, updated_at
+`
+
+type UpdateUserRoleParams struct {
+	ID   pgtype.UUID `json:"id"`
+	Role string      `json:"role"`
+}
+
+func (q *Queries) UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (VaultUser, error) {
+	row := q.db.QueryRow(ctx, updateUserRole, arg.ID, arg.Role)
+	var i VaultUser
+	err := row.Scan(
+		&i.ID,
+		&i.LoginAddress,
+		&i.PrivyUserID,
+		&i.Role,
+		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

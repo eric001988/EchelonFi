@@ -1498,3 +1498,126 @@ func TestExecutor_ExecuteOpen_SkipsOppositeCoinConflict(t *testing.T) {
 		t.Fatalf("expected no order placed on conflict, got %d", len(signer.placed))
 	}
 }
+
+type fakeBuilderFeeProvider struct {
+	fee    *hlsdk.BuilderFee
+	err    error
+	called int
+}
+
+func (f *fakeBuilderFeeProvider) ResolveOpenBuilderFee(_ context.Context, _ Network, _ string) (*hlsdk.BuilderFee, error) {
+	f.called++
+	return f.fee, f.err
+}
+
+type fakeExecutionRecorder struct {
+	records []ExecutionRecord
+}
+
+func (f *fakeExecutionRecorder) RecordExecution(_ context.Context, rec ExecutionRecord) error {
+	f.records = append(f.records, rec)
+	return nil
+}
+
+func TestBuilderFeeAttachmentAndExecutionRecording(t *testing.T) {
+	now := time.Unix(1_760_000_000, 0).UTC()
+	sub := baseSub()
+	capBps, _ := copymath.NewValidatedSlippageBps(50)
+	mid := decimal.NewFromInt(3000)
+	asset := hlsdk.ResolvedPerpAsset{Coin: "ETH", AssetIndex: 1, SzDecimals: 3}
+
+	// 1. 开仓命中授权：挂载 BuilderFee 且成交后写入 engine.executions（含计算出的 builder_fee_usdc）。
+	orders := newMemOrderStore()
+	epochs := newMemEpochStore(func() time.Time { return now })
+	signer := &fakeSigner{
+		snapshot: HLAccountSnapshot{AccountValue: decimal.NewFromInt(1000), Withdrawable: decimal.NewFromInt(1000)},
+		placeFn: func(_ PlaceOrderRequest) (HLPlaceResponse, error) {
+			oid := int64(99001)
+			px := decimal.NewFromInt(3000)
+			return HLPlaceResponse{Accepted: true, Filled: true, HLOid: &oid, FilledSz: decimal.RequireFromString("0.1"), AvgFillPx: &px}, nil
+		},
+	}
+	bf := &fakeBuilderFeeProvider{fee: &hlsdk.BuilderFee{Address: "0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f", Fee: 50}}
+	rec := &fakeExecutionRecorder{}
+	exec := NewExecutor(ExecutorConfig{OwnerID: "bf-1"}, ExecutorDeps{
+		Fences: epochs, Orders: orders, Signer: signer,
+		Prices: fakePrices{mid: mid, asset: asset}, BuilderFee: bf, Executions: rec,
+		Now: func() time.Time { return now },
+	})
+	row, _ := epochs.EnsurePositionEpochRow(context.Background(), sub.ExecutionNetwork, sub.CopyAccountAddress, "ETH")
+	lease, _, _ := epochs.AcquireOpenFenceIfFresh(context.Background(), sub.ExecutionNetwork, sub.CopyAccountAddress, "ETH", "bf-1", row.OpenEpoch, DefaultLeaseTTL)
+	sig := OpenSignal{SignalID: "sig-bf-1", SignalNetwork: sub.SignalNetwork, WhaleAddress: sub.WhaleAddress, Coin: "ETH", Kind: OpenKindOpen, WhaleSide: SideBuy, WhalePx: mid, WhaleSz: decimal.RequireFromString("0.1")}
+	out, err := exec.ExecuteOpen(context.Background(), sig, sub, nil, capBps, SlippageSourceModelBandCapped, decimal.NewFromInt(1), "dec-bf", row.OpenEpoch, lease)
+	if err != nil || out.Status != OrderStatusFilled {
+		t.Fatalf("ExecuteOpen with builder failed: out=%+v err=%v", out, err)
+	}
+	if len(signer.placed) < 1 || signer.placed[0].Builder == nil || signer.placed[0].Builder.Fee != 50 {
+		t.Fatalf("expected open order builder fee=50 attached, got %+v", signer.placed)
+	}
+	if len(signer.placed) == 2 && (!signer.placed[1].ReduceOnly || signer.placed[1].Builder != nil) {
+		t.Fatalf("expected stop-loss order ReduceOnly=true with nil builder, got %+v", signer.placed[1])
+	}
+	if len(rec.records) != 1 || rec.records[0].HLTid != 99001 {
+		t.Fatalf("expected 1 execution recorded with hl_tid=99001, got %+v", rec.records)
+	}
+	// 3000 * 0.1 * 50 / 100000 = 0.15 USDC
+	if !rec.records[0].BuilderFeeUSDC.Equal(decimal.RequireFromString("0.15")) {
+		t.Fatalf("expected builder_fee_usdc=0.15, got %s", rec.records[0].BuilderFeeUSDC)
+	}
+
+	// 2. BuilderFee 报错/未授权时：安全降级裸单，不阻塞开仓。
+	bfErr := &fakeBuilderFeeProvider{err: errors.New("rpc timeout")}
+	signer2 := &fakeSigner{
+		snapshot: HLAccountSnapshot{AccountValue: decimal.NewFromInt(1000), Withdrawable: decimal.NewFromInt(1000)},
+		placeFn: func(_ PlaceOrderRequest) (HLPlaceResponse, error) {
+			px := decimal.NewFromInt(3000)
+			return HLPlaceResponse{Accepted: true, Filled: true, FilledSz: decimal.RequireFromString("0.1"), AvgFillPx: &px}, nil
+		},
+	}
+	exec2 := NewExecutor(ExecutorConfig{OwnerID: "bf-2"}, ExecutorDeps{
+		Fences: newMemEpochStore(func() time.Time { return now }), Orders: newMemOrderStore(), Signer: signer2,
+		Prices: fakePrices{mid: mid, asset: asset}, BuilderFee: bfErr,
+		Now: func() time.Time { return now },
+	})
+	lease2 := LeaseHandle{ExecutionNetwork: sub.ExecutionNetwork, AccountAddr: sub.CopyAccountAddress, Coin: "ETH", FenceToken: 1, OwnerID: "bf-2", ExpiresAt: now.Add(5 * time.Second)}
+	sig2 := sig
+	sig2.SignalID = "sig-bf-2"
+	if out2, err2 := exec2.ExecuteOpen(context.Background(), sig2, sub, nil, capBps, SlippageSourceModelBandCapped, decimal.NewFromInt(1), "dec-bf-2", 0, lease2); err2 != nil || out2.Status != OrderStatusFilled {
+		t.Fatalf("expected bare-order fallback on builder error, got out=%+v err=%v", out2, err2)
+	}
+	if len(signer2.placed) < 1 || signer2.placed[0].Builder != nil {
+		t.Fatalf("expected nil builder on fallback open order, got %+v", signer2.placed)
+	}
+
+	// 3. 风控平仓绝不调 BuilderFeeProvider。
+	bfClose := &fakeBuilderFeeProvider{err: errors.New("should never be called")}
+	signer3 := &fakeSigner{
+		snapshot: HLAccountSnapshot{
+			AccountValue: decimal.NewFromInt(1000),
+			Withdrawable: decimal.NewFromInt(1000),
+			PositionsByCoin: map[string]HLPositionSnapshot{
+				"ETH": {Coin: "ETH", Szi: decimal.RequireFromString("0.1"), EntryPx: mid},
+			},
+		},
+		placeFn: func(_ PlaceOrderRequest) (HLPlaceResponse, error) {
+			px := decimal.NewFromInt(3000)
+			return HLPlaceResponse{Accepted: true, Filled: true, FilledSz: decimal.RequireFromString("0.1"), AvgFillPx: &px}, nil
+		},
+	}
+	rec3 := &fakeExecutionRecorder{}
+	exec3 := NewExecutor(ExecutorConfig{OwnerID: "bf-3"}, ExecutorDeps{
+		Orders: newMemOrderStore(), Signer: signer3,
+		Prices: fakePrices{mid: mid, asset: asset}, BuilderFee: bfClose, Executions: rec3,
+		Now: func() time.Time { return now },
+	})
+	closeSig := RiskReducingSignal{SignalID: "sig-close-bf", SignalNetwork: sub.SignalNetwork, WhaleAddress: sub.WhaleAddress, Coin: "ETH", Kind: RiskReducingClose, WhaleSide: SideSell, WhalePx: mid, WhaleSz: decimal.RequireFromString("0.1")}
+	if _, cErr := exec3.ExecuteRiskReducing(context.Background(), closeSig, sub, lease2); cErr != nil {
+		t.Fatalf("ExecuteRiskReducing failed: %v", cErr)
+	}
+	if bfClose.called != 0 {
+		t.Fatalf("risk reducing order must never query BuilderFeeProvider, called=%d", bfClose.called)
+	}
+	if len(rec3.records) != 1 || !rec3.records[0].BuilderFeeUSDC.IsZero() {
+		t.Fatalf("expected close execution recorded with zero builder fee, got %+v", rec3.records)
+	}
+}

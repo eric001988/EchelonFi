@@ -53,6 +53,14 @@ type SyncWatermark struct {
 	Status                string
 	ConsecutiveFailures   int32
 	RecordsSyncedTotal    int64
+	IsTruncated           bool
+	ReachedGenesis        bool
+	NextRetryAt           time.Time
+}
+
+// SyncWatermarkFlagsStore 为支持截断/创世标志透传的可选水位扩展接口。
+type SyncWatermarkFlagsStore interface {
+	AdvanceSyncWatermarkWithFlags(ctx context.Context, taskType, network, scopeKey string, lastSyncedMs, earliestMs, recordsAdded int64, isTruncated, reachedGenesis bool) error
 }
 
 // LeaseStore 抽象 PG collector schema 租约、水位与宇宙表读写契约。

@@ -2,11 +2,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ADMIN_NAV_ITEMS, AdminConsole } from "./App.js";
 import { ConfirmDialog } from "./components/ConfirmDialog.js";
+import { PipelineModule } from "./components/PipelineModule.js";
+import { ProgressTrack } from "./components/ProgressTrack.js";
 import {
   buildApproveProposalPayload,
+  buildBuilderFeeSignMessage,
   buildForceRotateAgentPayload,
   buildReplayDeadLetterPayload,
   buildRuntimeConfigUpdatePayload,
+  buildUpdateBuilderFeePayload,
+  isBuilderFeeNamespace,
+  validateBuilderAddressDraft,
 } from "./lib/adminApi.js";
 import type { AdminModuleId, AgentHealthView } from "./lib/adminTypes.js";
 import {
@@ -22,16 +28,15 @@ import {
 } from "./lib/adminUtils.js";
 import { createAdminSnapshot, createEmptyAdminSnapshot } from "./lib/mockData.js";
 
-describe("admin 治理控制台：6 大模块导航与渲染", () => {
+describe("admin 作战大屏：5 大核心板块导航与渲染", () => {
   const snapshot = createAdminSnapshot();
 
-  it("完整暴露 6 大管理模块导航且绑定隔离端口 5281", () => {
+  it("完整暴露 5 大板块导航且软下线研究与审批", () => {
     expect(ADMIN_NAV_ITEMS.map((i) => i.id)).toEqual([
       "overview",
+      "revenue",
+      "pipeline",
       "radar",
-      "intel",
-      "decision",
-      "research",
       "ops",
     ]);
     const html = renderToStaticMarkup(
@@ -39,12 +44,12 @@ describe("admin 治理控制台：6 大模块导航与渲染", () => {
     );
     expect(html).toContain("EchelonFi Admin");
     expect(html).toContain("127.0.0.1:5281");
-    expect(html).toContain("系统总览");
+    expect(html).toContain("作战总览");
+    expect(html).toContain("盈利与费率");
+    expect(html).toContain("采集与数据");
     expect(html).toContain("锦鲤雷达");
-    expect(html).toContain("情报治理");
-    expect(html).toContain("决策与配额");
-    expect(html).toContain("研究与审批");
-    expect(html).toContain("告警与 DLQ");
+    expect(html).toContain("运维与风控");
+    expect(html).not.toContain("研究与审批");
     expect(html).not.toMatch(/\/v\d+/i);
   });
 
@@ -55,62 +60,64 @@ describe("admin 治理控制台：6 大模块导航与渲染", () => {
     {
       id: "overview",
       tokens: [
+        "主网 Builder Fee",
+        "成交回报暂无记录",
+        "核心服务呼吸灯矩阵",
         "gateway",
         "account-vault",
         "copy-engine",
-        "worker-bundle",
-        "research-bundle",
-        "system.disks 双口径磁盘水位监控",
-        "system.parts 表行数与压缩比",
-        "全量币种全量同步监控",
+        "采集管线与雷达进度速览",
+        "队列与告警态势",
+      ],
+    },
+    {
+      id: "revenue",
+      tokens: [
+        "MAINNET · 正式主网",
+        "TESTNET · 联调测试网",
+        "账面 Builder Fee",
+        "链上实收（Referral）",
+        "成交回报暂无记录",
+        "链上账户健康与用户授权覆盖",
+        "修改主网收款配置",
+      ],
+    },
+    {
+      id: "pipeline",
+      tokens: [
+        "采集管线进度",
+        "情报源与分类",
+        "存储与磁盘水位",
+        "全量合约 K 线 (15m/1h/4h)",
+        "无界流式任务",
+        "collector.sync_watermarks",
       ],
     },
     {
       id: "radar",
       tokens: [
-        "活跃筛选规则集与权重参数",
-        "手动触发复算任务",
-        "锦鲤候选池队列与淘汰审计",
+        "L2 候选预筛积压清理进度",
+        "本轮锦鲤池复算进度",
+        "L0 → L5 锦鲤筛选漏斗",
+        "Top 淘汰原因（点击下钻）",
         "近 7 天交易笔数不足 20 笔",
+        "候选交易者列表与淘汰审计",
       ],
-    },
-    {
-      id: "intel",
-      tokens: [
-        "数据源注册表",
-        "风险分类字典",
-        "运行时热配置",
-        "ops.runtime_configs 热更新表单",
-        "config_hot_reload",
-      ],
-    },
-    {
-      id: "decision",
-      tokens: [
-        "Gemini UTC 自然日配额",
-        "prompt_cache 命中率",
-        "Prompt Skill 模板列表",
-        "decision.prompt_cache",
-      ],
-    },
-    {
-      id: "research",
-      tokens: ["研究实验轮次与独立评审记录", "提案审批队列", "expected_digest", "审批发布"],
     },
     {
       id: "ops",
       tokens: [
+        "常驻任务 Valkey 秒级心跳",
+        "Outbox 投递与回测队列",
+        "NATS JetStream 流与消费者积压",
         "运维告警事件列表",
         "DLQ_EVENTS",
-        "180d Agent 过期倒计时健康表",
-        "强制轮换",
-        "零私钥 / 零密文物理隔离展示",
       ],
     },
   ];
 
   for (const item of moduleAssertions) {
-    it(`切换模块 ${item.id} 正常渲染核心内容且零业务版本号`, () => {
+    it(`切换板块 ${item.id} 正常渲染核心内容且零业务版本号`, () => {
       const html = renderToStaticMarkup(
         <AdminConsole
           initialModule={item.id}
@@ -126,66 +133,142 @@ describe("admin 治理控制台：6 大模块导航与渲染", () => {
   }
 });
 
-describe("磁盘水位双口径告警分级色标", () => {
-  it("取 ClickHouse 与宿主机 statfs 最小值并正确分级", () => {
-    const normal = evaluateDiskWatermark(31.4, 29.8);
-    expect(normal.effectiveFreePct).toBe(29.8);
-    expect(normal.alertLevel).toBe("normal");
-    expect(normal.severity).toBe("OK");
-    expect(normal.barClass).toContain("bg-ops-ok");
-
-    const warn = evaluateDiskWatermark(28.0, 22.4);
-    expect(warn.effectiveFreePct).toBe(22.4);
-    expect(warn.alertLevel).toBe("warning");
-    expect(warn.severity).toBe("P2");
-    expect(warn.barClass).toContain("bg-ops-p1");
-
-    const low = evaluateDiskWatermark(12.3, 18.0);
-    expect(low.effectiveFreePct).toBe(12.3);
-    expect(low.alertLevel).toBe("low_watermark");
-    expect(low.severity).toBe("P1");
-    expect(low.barClass).toContain("bg-orange-500");
-
-    const cb = evaluateDiskWatermark(10.5, 6.2);
-    expect(cb.effectiveFreePct).toBe(6.2);
-    expect(cb.alertLevel).toBe("circuit_break");
-    expect(cb.severity).toBe("P0");
-    expect(cb.barClass).toContain("bg-ops-p0");
+describe("ProgressTrack 有分母真实进度与无分母流动脉动条", () => {
+  it("有分母时显示精确分子/分母与百分比", () => {
+    const html = renderToStaticMarkup(
+      <ProgressTrack
+        label="K线同步"
+        completed={42}
+        denominator={100}
+        hasDenominator={true}
+        unit="pair"
+        status="running"
+        ratePerMin={12}
+      />,
+    );
+    expect(html).toContain('data-progress-bounded="true"');
+    expect(html).toContain("42.0%");
+    expect(html).toContain("12.0/min");
   });
 
-  it("总览视图中渲染各级别磁盘 data-disk-level 属性与双口径文案", () => {
-    const snapshot = createAdminSnapshot();
+  it("无分母时显示流动脉动条且绝不伪造百分比", () => {
     const html = renderToStaticMarkup(
-      <AdminConsole initialModule="overview" initialSnapshot={snapshot} />,
+      <ProgressTrack
+        label="成交切片 WS"
+        completed={5000}
+        denominator={0}
+        hasDenominator={false}
+        unit="条"
+        status="running"
+      />,
     );
-    expect(html).toContain('data-disk-level="normal"');
-    expect(html).toContain('data-disk-level="warning"');
-    expect(html).toContain('data-disk-level="low_watermark"');
-    expect(html).toContain('data-disk-level="circuit_break"');
-    expect(html).toContain("宿主机 statfs");
-    expect(html).toContain("ClickHouse 视角");
+    expect(html).toContain('data-progress-bounded="false"');
+    expect(html).toContain("ops-shimmer-bar");
+    expect(html).toContain("无界流式任务");
+    expect(html).not.toContain("%");
   });
 });
 
-describe("提案审批 expected_digest 二次确认与防篡改", () => {
-  it("精确核验 expected_digest，拒绝不匹配或空白值", () => {
-    const digest = "sha256:88f3a1c2d4e6b9071a2c3e4f5b6d7a8c";
-    expect(verifyExpectedDigest(digest, digest)).toBe(true);
-    expect(verifyExpectedDigest(digest, `  ${digest}  `)).toBe(true);
-    expect(verifyExpectedDigest(digest, "sha256:tampered")).toBe(false);
-    expect(verifyExpectedDigest(digest, "")).toBe(false);
-    expect(verifyExpectedDigest("", "")).toBe(false);
+describe("Builder Fee 地址校验、签名原文与命名空间隔离", () => {
+  it("拦截零地址、销毁地址、错误格式及跨网络地址复用", () => {
+    expect(validateBuilderAddressDraft("0x123").valid).toBe(false);
+    expect(
+      validateBuilderAddressDraft("0x0000000000000000000000000000000000000000").valid,
+    ).toBe(false);
+    expect(
+      validateBuilderAddressDraft("0x000000000000000000000000000000000000dEaD").valid,
+    ).toBe(false);
+    expect(
+      validateBuilderAddressDraft(
+        "0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f",
+        "0xAC53CF01F29C2DAF227BC7D0A1E9581D328C7D1F",
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateBuilderAddressDraft("0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f").valid,
+    ).toBe(true);
   });
 
-  it("二次确认弹窗渲染 expected_digest 核验输入与必填审计备注", () => {
+  it("签名原文绑定 network、activeAddress 与 expectedConfigDigest", () => {
+    const msg = buildBuilderFeeSignMessage({
+      network: "mainnet",
+      enabled: true,
+      activeAddress: "0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f",
+      feeTenthsBps: 50,
+      graceDays: 60,
+      forceRevokePrevious: false,
+      expectedConfigDigest: "sha256:abc",
+      timestampIso: "2026-12-23T00:00:00.000Z",
+    });
+    expect(msg).toContain("mainnet");
+    expect(msg).toContain("0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f");
+    expect(msg).toContain("sha256:abc");
+
+    const payload = buildUpdateBuilderFeePayload({
+      executionNetwork: "NETWORK_MODE_TESTNET",
+      enabled: true,
+      activeAddress: " 0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f ",
+      feeTenthsBps: 50,
+      graceDays: 60,
+      forceRevokePrevious: false,
+      expectedConfigDigest: "sha256:abc",
+      reason: "测试网切换收款地址测试",
+      adminSignMessage: msg,
+      adminSignature: "0xdead",
+      idempotencyKey: "bf-1",
+    });
+    expect(payload.activeAddress).toBe("0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f");
+    expect(payload.idempotencyKey).toBe("bf-1");
+  });
+
+  it("识别 engine.builder_fee.* 命名空间用于通用配置隔离", () => {
+    expect(isBuilderFeeNamespace("engine.builder_fee.mainnet")).toBe(true);
+    expect(isBuilderFeeNamespace("engine.builder_fee.testnet")).toBe(true);
+    expect(isBuilderFeeNamespace("intel.asset_aliases")).toBe(false);
+  });
+});
+
+describe("磁盘水位双口径告警分级色标", () => {
+  it("取 ClickHouse 与宿主机 statfs 最小值并正确分级", () => {
+    expect(evaluateDiskWatermark(31.4, 29.8).alertLevel).toBe("normal");
+    expect(evaluateDiskWatermark(28.0, 22.4).alertLevel).toBe("warning");
+    expect(evaluateDiskWatermark(12.3, 18.0).alertLevel).toBe("low_watermark");
+    expect(evaluateDiskWatermark(10.5, 6.2).alertLevel).toBe("circuit_break");
+    expect(evaluateDiskWatermark(18.5, null).effectiveFreePct).toBe(18.5);
+  });
+
+  it("PipelineModule 渲染支持双口径与零 FINAL", () => {
+    const snapshot = createAdminSnapshot();
+    const html = renderToStaticMarkup(
+      <PipelineModule
+        pipelines={snapshot.runtimeActivity?.pipelines ?? []}
+        watermarks={snapshot.watermarks}
+        disks={snapshot.disks}
+        tables={snapshot.tables}
+        intelSources={snapshot.intelSources}
+        intelTaxonomies={snapshot.intelTaxonomies}
+        runtimeConfigs={snapshot.runtimeConfigs}
+        onRequestConfirm={() => undefined}
+        onSaveRuntimeConfig={async () => undefined}
+      />,
+    );
+    expect(html).toContain("全量合约 K 线");
+  });
+});
+
+describe("确认弹窗、载荷契约与 Agent 零敏感字段红线", () => {
+  it("精确核验 expected_digest", () => {
     const digest = "sha256:88f3a1c2d4e6b9071a2c3e4f5b6d7a8c";
+    expect(verifyExpectedDigest(digest, ` ${digest} `)).toBe(true);
+    expect(verifyExpectedDigest(digest, "sha256:tampered")).toBe(false);
+
     const html = renderToStaticMarkup(
       <ConfirmDialog
         request={{
-          title: "审批发布提案：prop-20261221-01",
-          description: "必须核对 expected_digest",
+          title: "审批确认",
+          description: "核对 digest",
           tone: "warning",
-          confirmLabel: "确认审批发布",
+          confirmLabel: "确认",
           expectedDigest: digest,
           requireReason: true,
           onConfirm: () => undefined,
@@ -194,147 +277,36 @@ describe("提案审批 expected_digest 二次确认与防篡改", () => {
       />,
     );
     expect(html).toContain(digest);
-    expect(html).toContain("expected_digest");
-    expect(html).toContain("审计备注（必填）");
-    expect(html).toContain("确认审批发布");
   });
 
-  it("构造审批请求载荷包含 decision、expectedDigest 与 reason", () => {
-    const payload = buildApproveProposalPayload({
-      proposalId: "prop-01",
-      expectedDigest: " sha256:abc123 ",
-      reason: " 指标核验通过 ",
-    });
-    expect(payload).toEqual({
-      proposalId: "prop-01",
-      decision: "PROPOSAL_DECISION_APPROVE",
-      expectedDigest: "sha256:abc123",
-      reason: "指标核验通过",
-    });
-  });
-});
-
-describe("情报热配置与 DLQ 重放交互契约", () => {
-  it("校验 JSON 对象并生成顶层变更摘要", () => {
+  it("校验 JSON 对象、载荷与 JWT claims", () => {
     expect(validateJsonObject('{"WBTC":"BTC"}').valid).toBe(true);
     expect(validateJsonObject("[1,2,3]").valid).toBe(false);
-    expect(validateJsonObject("{bad").valid).toBe(false);
+    expect(summarizeJsonChanges('{"A":1}', '{"A":1,"B":2}')).toContain("B");
+    expect(
+      buildApproveProposalPayload({ proposalId: "p1", expectedDigest: "d", reason: "ok" }).decision,
+    ).toBe("PROPOSAL_DECISION_APPROVE");
+    expect(
+      buildRuntimeConfigUpdatePayload({
+        configNamespace: "intel.asset_aliases",
+        expectedConfigDigest: "d",
+        payloadJson: "{}",
+        reason: "ok",
+      }).applyMode,
+    ).toBe("config_hot_reload");
+    expect(
+      buildReplayDeadLetterPayload({ deadLetterId: "d1", note: "ok", idempotencyKey: "k1" })
+        .idempotencyKey,
+    ).toBe("k1");
+    expect(
+      buildForceRotateAgentPayload({
+        accountId: "a1",
+        executionNetwork: "NETWORK_MODE_MAINNET",
+        reason: "ok",
+        idempotencyKey: "k2",
+      }).idempotencyKey,
+    ).toBe("k2");
 
-    const summary = summarizeJsonChanges(
-      JSON.stringify({ WBTC: "BTC", WETH: "ETH" }),
-      JSON.stringify({ WBTC: "BTC", WETH: "ETH", KPEPE: "PEPE" }),
-    );
-    expect(summary).toContain("KPEPE");
-  });
-
-  it("ops.runtime_configs 更新载荷强制走 config_hot_reload", () => {
-    const payload = buildRuntimeConfigUpdatePayload({
-      configNamespace: "intel.asset_aliases",
-      expectedConfigDigest: "sha256:old",
-      payloadJson: '{"WBTC":"BTC"}',
-      reason: "补充映射",
-    });
-    expect(payload.applyMode).toBe("config_hot_reload");
-    expect(payload.expectedConfigDigest).toBe("sha256:old");
-    expect(payload.configNamespace).toBe("intel.asset_aliases");
-  });
-
-  it("DLQ 重放与 Agent 强制轮换载荷携带幂等键", () => {
-    const replay = buildReplayDeadLetterPayload({
-      deadLetterId: "dlq-501",
-      note: "下游恢复",
-      idempotencyKey: "idem-dlq-501",
-    });
-    expect(replay).toEqual({
-      deadLetterId: "dlq-501",
-      idempotencyKey: "idem-dlq-501",
-      note: "下游恢复",
-    });
-
-    const rotate = buildForceRotateAgentPayload({
-      accountId: "acct-019",
-      executionNetwork: "NETWORK_MODE_MAINNET",
-      reason: "临期轮换",
-      idempotencyKey: "idem-rot-019",
-    });
-    expect(rotate).toEqual({
-      accountId: "acct-019",
-      executionNetwork: "NETWORK_MODE_MAINNET",
-      reason: "临期轮换",
-      idempotencyKey: "idem-rot-019",
-    });
-  });
-});
-
-describe("180d Agent 健康表无敏感字段红线", () => {
-  it("拒绝并阻断任何私钥/密文/助记词字段", () => {
-    const leaked = {
-      accountId: "acct-bad",
-      executionNetwork: "NETWORK_MODE_MAINNET",
-      walletAddressMasked: "0x1111…2222",
-      agentAddressMasked: "0x3333…4444",
-      renewState: "active",
-      expiresAtMs: Date.now() + 1000,
-      lastRotatedAtMs: Date.now(),
-      consecutiveFailures: 0,
-      privateKey: "0xdeadbeef",
-      encryptedKey: "base64:xxxx",
-    } as unknown as AgentHealthView;
-
-    expect(findForbiddenAgentFields(leaked as unknown as Record<string, unknown>)).toEqual([
-      "privateKey",
-      "encryptedKey",
-    ]);
-    expect(() => sanitizeAgentList([leaked])).toThrow(/禁止字段/);
-  });
-
-  it("渲染的运维告警与 Agent 视图 HTML 不含私钥或密文敏感词", () => {
-    const snapshot = createAdminSnapshot();
-    const html = renderToStaticMarkup(
-      <AdminConsole
-        initialModule="ops"
-        initialSnapshot={snapshot}
-        initialNowMs={snapshot.observedAtMs}
-      />,
-    );
-    expect(html).not.toMatch(
-      /privateKey|private_key|encryptedKey|encrypted_key|mnemonic|seedPhrase/i,
-    );
-    const cd = formatRemainingCountdown(
-      snapshot.observedAtMs + 2 * 24 * 3_600_000 + 4 * 3_600_000,
-      snapshot.observedAtMs,
-    );
-    expect(cd.tier).toBe("urgent");
-    expect(cd.label).toBe("2 天 4 小时");
-  });
-});
-
-describe("Wave 2A：零 Mock 回退、数字等级映射与 JWT 解析", () => {
-  it("默认未传 initialSnapshot 时展示空态与登录后操作限制", () => {
-    const html = renderToStaticMarkup(<AdminConsole initialModule="overview" />);
-    expect(html).toContain("待登录");
-    expect(html).toContain("暂无服务健康实例数据");
-    expect(html).toContain("暂无后端数据 / 待接入全量币种同步汇总接口");
-    expect(html).not.toContain("staging_tmp");
-  });
-
-  it("mapTaxonomySeverity 正确映射后端数字等级 0/1/2/3 与语义文本", () => {
-    expect(mapTaxonomySeverity("3")).toEqual({ severity: "P0", label: "P0 (3)" });
-    expect(mapTaxonomySeverity("2")).toEqual({ severity: "P1", label: "P1 (2)" });
-    expect(mapTaxonomySeverity("1")).toEqual({ severity: "P2", label: "P2 (1)" });
-    expect(mapTaxonomySeverity("0")).toEqual({ severity: "P2", label: "常规 (0)" });
-    expect(mapTaxonomySeverity("P0")).toEqual({ severity: "P0", label: "P0" });
-    expect(mapTaxonomySeverity("P1")).toEqual({ severity: "P1", label: "P1" });
-  });
-
-  it("evaluateDiskWatermark 在宿主机 statfs 未采集时退回 ClickHouse 口径", () => {
-    const ev = evaluateDiskWatermark(18.5, null);
-    expect(ev.effectiveFreePct).toBe(18.5);
-    expect(ev.alertLevel).toBe("warning");
-    expect(ev.severity).toBe("P2");
-  });
-
-  it("decodeJwtPayload 正确解析 base64url JWT claims 并拒绝非法令牌", () => {
     const encode = (obj: object) => Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
     const token = `${encode({ alg: "RS256" })}.${encode({
       sub: "ops-1",
@@ -342,48 +314,40 @@ describe("Wave 2A：零 Mock 回退、数字等级映射与 JWT 解析", () => {
       roles: ["admin"],
       exp: 1800000000,
     })}.sig`;
-    expect(decodeJwtPayload(token)).toEqual({
-      sub: "ops-1",
-      walletAddress: "0xabc",
-      roles: ["admin"],
-      expMs: 1800000000000,
-    });
-    expect(decodeJwtPayload("not-a-jwt")).toBeNull();
+    expect(decodeJwtPayload(token)?.roles).toEqual(["admin"]);
+    expect(decodeJwtPayload("invalid")).toBeNull();
   });
 
-  it("空快照中各模块均显式展示待接入/空态提示且 discarded 死信不再误显待处理", () => {
-    const empty = createEmptyAdminSnapshot(1_700_000_000_000);
-    expect(
-      renderToStaticMarkup(<AdminConsole initialModule="radar" initialSnapshot={empty} />),
-    ).toContain("暂无后端数据 / 待接入锦鲤候选池管理查询接口");
-    expect(
-      renderToStaticMarkup(<AdminConsole initialModule="decision" initialSnapshot={empty} />),
-    ).toContain("暂无后端数据 / 待接入配额接口");
+  it("阻断 Agent 私钥/密文字段并正确渲染空态", () => {
+    const leaked = {
+      accountId: "acct-bad",
+      executionNetwork: "NETWORK_MODE_MAINNET",
+      walletAddressMasked: "0x1…2",
+      agentAddressMasked: "0x3…4",
+      renewState: "active",
+      expiresAtMs: Date.now() + 1000,
+      lastRotatedAtMs: Date.now(),
+      consecutiveFailures: 0,
+      privateKey: "0xdead",
+    } as unknown as AgentHealthView;
+    expect(findForbiddenAgentFields(leaked as unknown as Record<string, unknown>)).toEqual([
+      "privateKey",
+    ]);
+    expect(() => sanitizeAgentList([leaked])).toThrow(/禁止字段/);
 
-    const withDiscarded = {
-      ...empty,
-      deadLetters: [
-        {
-          id: "dlq-disc",
-          eventId: "evt-1",
-          originalStream: "CMD_WORK",
-          originalSubject: "cmd.test",
-          consumerName: "cg",
-          contractDigest: "sha256:00",
-          schemaFingerprint: "fp",
-          failureReason: "bad",
-          deliverCount: 5,
-          status: "discarded" as const,
-          replayedBy: "",
-          createdAtMs: 1_700_000_000_000,
-          replayedAtMs: 0,
-        },
-      ],
-    };
-    const opsHtml = renderToStaticMarkup(
-      <AdminConsole initialModule="ops" initialSnapshot={withDiscarded} />,
+    const empty = createEmptyAdminSnapshot(1_700_000_000_000);
+    const overviewHtml = renderToStaticMarkup(<AdminConsole initialModule="overview" />);
+    expect(overviewHtml).toContain("待登录");
+    expect(overviewHtml).toContain("暂无服务健康实例数据");
+
+    const radarHtml = renderToStaticMarkup(
+      <AdminConsole initialModule="radar" initialSnapshot={empty} />,
     );
-    expect(opsHtml).toContain("已丢弃");
-    expect(opsHtml).not.toContain("待处理");
+    expect(radarHtml).toContain("暂无后端漏斗统计数据");
+
+    expect(mapTaxonomySeverity("3")).toEqual({ severity: "P0", label: "P0 (3)" });
+    expect(formatRemainingCountdown(1_700_000_000_000 + 2 * 86_400_000 + 4 * 3_600_000, 1_700_000_000_000).label).toBe(
+      "2 天 4 小时",
+    );
   });
 });

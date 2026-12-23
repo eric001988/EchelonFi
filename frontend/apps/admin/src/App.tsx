@@ -1,30 +1,50 @@
 import { Button, StatusBadge } from "@echelonfi/ui";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Activity,
   BellRing,
-  Cpu,
-  FlaskConical,
-  Globe,
+  Coins,
   KeyRound,
+  Pause,
+  Play,
   Radar,
   RefreshCw,
   ShieldCheck,
+  TrendingUp,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { AuthModal } from "./components/AuthModal.js";
 import { ConfirmDialog } from "./components/ConfirmDialog.js";
-import { DecisionModule } from "./components/DecisionModule.js";
-import { IntelModule } from "./components/IntelModule.js";
 import { OpsAlertsModule } from "./components/OpsAlertsModule.js";
 import { OverviewModule } from "./components/OverviewModule.js";
-import { RadarModule } from "./components/RadarModule.js";
-import { ResearchModule } from "./components/ResearchModule.js";
+import { PipelineModule } from "./components/PipelineModule.js";
+import {
+  RadarModule,
+  type RadarCandidateFilterState,
+  type RadarEventFilterState,
+} from "./components/RadarModule.js";
+import { RevenueModule } from "./components/RevenueModule.js";
 import {
   adminMutations,
   checkGatewayHealth,
-  fetchAdminSnapshot,
+  fetchBusinessOverview,
+  fetchOpsGovernance,
+  fetchPipelineMeta,
+  fetchRadarCandidates,
+  fetchRadarFunnel,
+  fetchRadarPoolEvents,
+  fetchRadarRulesetsOnly,
+  fetchRuntimeActivity,
+  fetchSystemStatusOnly,
+  isForbiddenError,
+  isUnauthorizedError,
   logoutAdminSession,
+  type UpdateBuilderFeeConfigParams,
 } from "./lib/adminApi.js";
 import type {
   AdminModuleId,
@@ -37,7 +57,16 @@ import type {
 import { shortenHash } from "./lib/adminUtils.js";
 import { createEmptyAdminSnapshot } from "./lib/mockData.js";
 
-const queryClient = new QueryClient();
+const HasQueryClientContext = createContext(false);
+
+const defaultQueryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
 
 export interface AdminNavItem {
   readonly id: AdminModuleId;
@@ -49,54 +78,46 @@ export interface AdminNavItem {
 export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
   {
     id: "overview",
-    label: "系统总览与存储水位",
-    shortLabel: "系统总览",
-    description: "服务健康、system.parts 压缩比、双口径磁盘水位与 全量币种同步",
+    label: "作战总览",
+    shortLabel: "作战总览",
+    description: "盈利快照、13 服务呼吸灯、采集与雷达进度速览及队列告警态势",
+  },
+  {
+    id: "revenue",
+    label: "盈利与费率治理",
+    shortLabel: "盈利与费率",
+    description: "主网 / 测试网严格隔离对账、授权覆盖率与 Builder Fee 5 步高危改址向导",
+  },
+  {
+    id: "pipeline",
+    label: "采集与数据管线",
+    shortLabel: "采集与数据",
+    description: "常驻采集任务实时进度条、情报源字典与 ClickHouse 存储/磁盘水位",
   },
   {
     id: "radar",
     label: "锦鲤雷达治理",
     shortLabel: "锦鲤雷达",
-    description: "活跃规则集权重、候选池队列淘汰审计与手动复算",
-  },
-  {
-    id: "intel",
-    label: "情报采集治理",
-    shortLabel: "情报治理",
-    description: "数据源注册表、风险分类字典与资产别名热配置",
-  },
-  {
-    id: "decision",
-    label: "决策 Prompt Skill 与配额",
-    shortLabel: "决策与配额",
-    description: "活跃 Skill 切换、prompt_cache 命中率与 Gemini UTC 配额",
-  },
-  {
-    id: "research",
-    label: "AI 研究中心与提案审批",
-    shortLabel: "研究与审批",
-    description: "实验轮次评审、提案列表与 expected_digest 审批回滚",
+    description: "L0→L5 实时筛选漏斗、淘汰原因下钻、候选分页与池内状态转移流水",
   },
   {
     id: "ops",
-    label: "运维告警、DLQ 与 Agent 监控",
-    shortLabel: "告警与 DLQ",
-    description: "告警闭环、死信重放与 180d Agent 过期倒计时健康表",
+    label: "运维与风控中心",
+    shortLabel: "运维与风控",
+    description: "Valkey 秒级心跳、NATS/Outbox/回测队列、告警 DLQ、Agent 监控与决策配额",
   },
 ];
 
 function navIcon(id: AdminModuleId) {
   switch (id) {
     case "overview":
+      return <TrendingUp className="h-4 w-4 shrink-0" />;
+    case "revenue":
+      return <Coins className="h-4 w-4 shrink-0" />;
+    case "pipeline":
       return <Activity className="h-4 w-4 shrink-0" />;
     case "radar":
       return <Radar className="h-4 w-4 shrink-0" />;
-    case "intel":
-      return <Globe className="h-4 w-4 shrink-0" />;
-    case "decision":
-      return <Cpu className="h-4 w-4 shrink-0" />;
-    case "research":
-      return <FlaskConical className="h-4 w-4 shrink-0" />;
     case "ops":
       return <BellRing className="h-4 w-4 shrink-0" />;
   }
@@ -113,27 +134,41 @@ export interface AdminConsoleProps {
   readonly initialNowMs?: number;
 }
 
-export function AdminConsole({
+function AdminConsoleInner({
   initialModule = "overview",
   initialSnapshot,
   initialNowMs,
 }: AdminConsoleProps) {
+  const queryClient = useQueryClient();
   const [activeModule, setActiveModule] = useState<AdminModuleId>(initialModule);
-  const [snapshot, setSnapshot] = useState<AdminSnapshot>(
-    () => initialSnapshot ?? createEmptyAdminSnapshot(),
-  );
-  const [dataSource, setDataSource] = useState<"live" | "empty" | "error">("empty");
-  const [gatewayOnline, setGatewayOnline] = useState<boolean>(false);
-  const [gatewayLabel, setGatewayLabel] = useState<string>("检测中");
-  const [bannerNote, setBannerNote] = useState<string | null>(
-    "当前未登录管理员会话，请点击右上角登录后同步网关实时数据。",
-  );
   const [session, setSession] = useState<AdminSession | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmDialogRequest | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
-  const canMutate = initialSnapshot ? true : Boolean(session);
+  const [forbidden, setForbidden] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [countdown, setCountdown] = useState(10);
+
+  const [candFilter, setCandFilter] = useState<RadarCandidateFilterState>({
+    backfillStatus: "",
+    antiCheatStatus: "",
+    source: "",
+    addressQuery: "",
+    cursor: "",
+  });
+  const [evtFilter, setEvtFilter] = useState<RadarEventFilterState>({
+    eventType: "",
+    addressQuery: "",
+    cursor: "",
+  });
+
+  const liveMode = !initialSnapshot;
+  const isAdminSession = Boolean(session?.roles.includes("admin"));
+  const token = session?.accessToken ?? "";
+  const queryEnabled = liveMode && isAdminSession && !forbidden && Boolean(token);
+  const canMutate = initialSnapshot ? true : isAdminSession;
+  const fastInterval = autoRefresh ? 10_000 : false;
+  const slowInterval = autoRefresh ? 30_000 : false;
 
   const showToast = useCallback((tone: ToastState["tone"], text: string) => {
     setToast({ tone, text });
@@ -145,66 +180,274 @@ export function AdminConsole({
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const refreshAll = useCallback(
-    async (activeSession: AdminSession | null = session) => {
-      setRefreshing(true);
-      try {
-        const [health, loaded] = await Promise.all([
-          checkGatewayHealth(),
-          fetchAdminSnapshot(activeSession?.accessToken),
-        ]);
-        setGatewayOnline(health.online);
-        setGatewayLabel(health.statusText);
-        if (loaded.unauthorized && activeSession) {
-          setSession(null);
-          setSnapshot(createEmptyAdminSnapshot());
-          setDataSource("empty");
-          setBannerNote(loaded.warning ?? "管理员会话已失效，请重新登录。");
-          setAuthOpen(true);
-          showToast("err", "管理员会话已过期，请重新登录");
-          return;
-        }
-        setSnapshot(loaded.snapshot);
-        setDataSource(loaded.source);
-        setBannerNote(loaded.warning ?? null);
-      } finally {
-        setRefreshing(false);
+  useEffect(() => {
+    if (!queryEnabled || !autoRefresh) return;
+    setCountdown(10);
+    const timer = window.setInterval(() => {
+      setCountdown((prev) => (prev <= 1 ? 10 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [queryEnabled, autoRefresh]);
+
+  const handleQueryError = useCallback(
+    (err: unknown) => {
+      if (!err) return;
+      if (isUnauthorizedError(err)) {
+        setSession(null);
+        setForbidden(false);
+        setAuthOpen(true);
+        showToast("err", "管理员会话已失效（401），请重新登录");
+      } else if (isForbiddenError(err)) {
+        setForbidden(true);
+        showToast("warn", "当前钱包无管理员权限（403）");
       }
     },
-    [session, showToast],
+    [showToast],
   );
 
+  const healthQuery = useQuery({
+    queryKey: ["admin", "gateway-health"],
+    queryFn: () => checkGatewayHealth(),
+    enabled: liveMode,
+    refetchInterval: fastInterval,
+  });
+
+  const sysStatusQuery = useQuery({
+    queryKey: ["admin", "system-status", token],
+    queryFn: () => fetchSystemStatusOnly(token),
+    enabled: queryEnabled && (activeModule === "overview" || activeModule === "ops"),
+    refetchInterval: fastInterval,
+  });
+
+  const runtimeQuery = useQuery({
+    queryKey: ["admin", "runtime-activity", token],
+    queryFn: () => fetchRuntimeActivity(token),
+    enabled:
+      queryEnabled &&
+      (activeModule === "overview" || activeModule === "pipeline" || activeModule === "ops"),
+    refetchInterval: fastInterval,
+  });
+
+  const businessQuery = useQuery({
+    queryKey: ["admin", "business-overview", token],
+    queryFn: () => fetchBusinessOverview(token),
+    enabled: queryEnabled && (activeModule === "overview" || activeModule === "revenue"),
+    refetchInterval: slowInterval,
+  });
+
+  const pipelineMetaQuery = useQuery({
+    queryKey: ["admin", "pipeline-meta", token],
+    queryFn: () => fetchPipelineMeta(token),
+    enabled: queryEnabled && activeModule === "pipeline",
+    refetchInterval: slowInterval,
+  });
+
+  const radarFunnelQuery = useQuery({
+    queryKey: ["admin", "radar-funnel", token],
+    queryFn: () => fetchRadarFunnel(token),
+    enabled: queryEnabled && (activeModule === "overview" || activeModule === "radar"),
+    refetchInterval: fastInterval,
+  });
+
+  const radarCandidatesQuery = useQuery({
+    queryKey: ["admin", "radar-candidates", token, candFilter],
+    queryFn: () =>
+      fetchRadarCandidates(
+        {
+          backfillStatusFilter: candFilter.backfillStatus,
+          antiCheatStatusFilter: candFilter.antiCheatStatus,
+          sourceFilter: candFilter.source,
+          addressQuery: candFilter.addressQuery,
+          cursor: candFilter.cursor,
+          limit: 30,
+        },
+        token,
+      ),
+    enabled: queryEnabled && activeModule === "radar",
+    refetchInterval: slowInterval,
+  });
+
+  const radarEventsQuery = useQuery({
+    queryKey: ["admin", "radar-events", token, evtFilter],
+    queryFn: () =>
+      fetchRadarPoolEvents(
+        {
+          eventTypeFilter: evtFilter.eventType,
+          addressQuery: evtFilter.addressQuery,
+          cursor: evtFilter.cursor,
+          limit: 30,
+        },
+        token,
+      ),
+    enabled: queryEnabled && activeModule === "radar",
+    refetchInterval: slowInterval,
+  });
+
+  const radarRulesetsQuery = useQuery({
+    queryKey: ["admin", "radar-rulesets", token],
+    queryFn: () => fetchRadarRulesetsOnly(token),
+    enabled: queryEnabled && activeModule === "radar",
+    refetchInterval: slowInterval,
+  });
+
+  const opsGovQuery = useQuery({
+    queryKey: ["admin", "ops-gov", token],
+    queryFn: () => fetchOpsGovernance(token),
+    enabled: queryEnabled && (activeModule === "overview" || activeModule === "ops"),
+    refetchInterval: slowInterval,
+  });
+
   useEffect(() => {
-    if (initialSnapshot) return;
-    void refreshAll(null);
-  }, [initialSnapshot, refreshAll]);
+    const firstErr =
+      sysStatusQuery.error ??
+      runtimeQuery.error ??
+      businessQuery.error ??
+      pipelineMetaQuery.error ??
+      radarFunnelQuery.error ??
+      radarCandidatesQuery.error ??
+      radarEventsQuery.error ??
+      radarRulesetsQuery.error ??
+      opsGovQuery.error;
+    if (firstErr) handleQueryError(firstErr);
+  }, [
+    sysStatusQuery.error,
+    runtimeQuery.error,
+    businessQuery.error,
+    pipelineMetaQuery.error,
+    radarFunnelQuery.error,
+    radarCandidatesQuery.error,
+    radarEventsQuery.error,
+    radarRulesetsQuery.error,
+    opsGovQuery.error,
+    handleQueryError,
+  ]);
 
-  const openAlertsCount = snapshot.alerts.filter((a) => a.status === "open").length;
-  const pendingProposalsCount = snapshot.proposals.filter(
-    (p) => p.status === "pending_review",
+  const empty = createEmptyAdminSnapshot(initialNowMs);
+  const services = initialSnapshot ? initialSnapshot.services : (sysStatusQuery.data?.services ?? []);
+  const disks = initialSnapshot
+    ? initialSnapshot.disks
+    : (pipelineMetaQuery.data?.disks ?? sysStatusQuery.data?.disks ?? []);
+  const tables = initialSnapshot ? initialSnapshot.tables : (pipelineMetaQuery.data?.tables ?? []);
+  const watermarks = initialSnapshot
+    ? initialSnapshot.watermarks
+    : (pipelineMetaQuery.data?.watermarks ?? []);
+  const intelSources = initialSnapshot
+    ? initialSnapshot.intelSources
+    : (pipelineMetaQuery.data?.intelSources ?? []);
+  const intelTaxonomies = initialSnapshot
+    ? initialSnapshot.intelTaxonomies
+    : (pipelineMetaQuery.data?.intelTaxonomies ?? []);
+  const rulesets = initialSnapshot ? initialSnapshot.rulesets : (radarRulesetsQuery.data ?? []);
+  const alerts = initialSnapshot ? initialSnapshot.alerts : (opsGovQuery.data?.alerts ?? []);
+  const deadLetters = initialSnapshot
+    ? initialSnapshot.deadLetters
+    : (opsGovQuery.data?.deadLetters ?? []);
+  const runtimeConfigs = initialSnapshot
+    ? initialSnapshot.runtimeConfigs
+    : (opsGovQuery.data?.runtimeConfigs ?? []);
+  const promptSkills = initialSnapshot
+    ? initialSnapshot.promptSkills
+    : (opsGovQuery.data?.promptSkills ?? []);
+  const promptCacheEntries = initialSnapshot
+    ? initialSnapshot.promptCacheEntries
+    : (opsGovQuery.data?.promptCacheEntries ?? []);
+  const agents = initialSnapshot ? initialSnapshot.agents : empty.agents;
+  const geminiQuota = initialSnapshot ? initialSnapshot.geminiQuota : null;
+  const businessOverview = initialSnapshot
+    ? (initialSnapshot.businessOverview ?? null)
+    : (businessQuery.data ?? null);
+  const runtimeActivity = initialSnapshot
+    ? (initialSnapshot.runtimeActivity ?? null)
+    : (runtimeQuery.data ?? null);
+  const radarFunnel = initialSnapshot
+    ? (initialSnapshot.radarFunnel ?? null)
+    : (radarFunnelQuery.data ?? null);
+  const radarCandidatesPage = initialSnapshot
+    ? (initialSnapshot.radarCandidatesPage ?? {
+        items: [],
+        totalCount: 0,
+        hasMore: false,
+        nextCursor: "",
+      })
+    : (radarCandidatesQuery.data ?? {
+        items: [],
+        totalCount: 0,
+        hasMore: false,
+        nextCursor: "",
+      });
+  const radarPoolEventsPage = initialSnapshot
+    ? (initialSnapshot.radarPoolEventsPage ?? {
+        items: [],
+        totalCount: 0,
+        hasMore: false,
+        nextCursor: "",
+      })
+    : (radarEventsQuery.data ?? {
+        items: [],
+        totalCount: 0,
+        hasMore: false,
+        nextCursor: "",
+      });
+  const observedAtMs =
+    initialNowMs ??
+    initialSnapshot?.observedAtMs ??
+    runtimeQuery.data?.observedAtMs ??
+    sysStatusQuery.data?.observedAtMs ??
+    empty.observedAtMs;
+
+  const isFetchingAny =
+    sysStatusQuery.isFetching ||
+    runtimeQuery.isFetching ||
+    businessQuery.isFetching ||
+    pipelineMetaQuery.isFetching ||
+    radarFunnelQuery.isFetching ||
+    opsGovQuery.isFetching;
+
+  const gatewayOnline = healthQuery.data?.online ?? false;
+  const gatewayLabel = healthQuery.data?.statusText ?? (liveMode ? "检测中" : "离线预览");
+  const hasAnyError = Boolean(
+    sysStatusQuery.isError ||
+      runtimeQuery.isError ||
+      businessQuery.isError ||
+      pipelineMetaQuery.isError ||
+      radarFunnelQuery.isError ||
+      opsGovQuery.isError,
+  );
+  const dataSource: "live" | "empty" | "error" = hasAnyError
+    ? "error"
+    : queryEnabled || Boolean(initialSnapshot)
+      ? "live"
+      : "empty";
+
+  const openAlertsCount = alerts.filter((a) => a.status === "firing").length;
+  const pendingDlqCount = deadLetters.filter(
+    (d) => d.status === "open" || d.status === "pending",
   ).length;
-  const pendingDlqCount = snapshot.deadLetters.filter((d) => d.status === "pending").length;
 
-  const badgeCount = (id: AdminModuleId): number => {
-    if (id === "research") return pendingProposalsCount;
-    if (id === "ops") return openAlertsCount + pendingDlqCount;
-    return 0;
-  };
+  const refreshNow = useCallback(async () => {
+    setCountdown(10);
+    await queryClient.invalidateQueries({ queryKey: ["admin"] });
+  }, [queryClient]);
 
   const handleAuthenticated = (nextSession: AdminSession) => {
     setSession(nextSession);
+    if (!nextSession.roles.includes("admin")) {
+      setForbidden(true);
+      showToast("warn", "当前钱包未授予管理员权限");
+      return;
+    }
+    setForbidden(false);
     showToast("ok", `已挂载管理员会话：${shortenHash(nextSession.walletAddress, 8, 6)}`);
-    void refreshAll(nextSession);
+    void queryClient.invalidateQueries({ queryKey: ["admin"] });
   };
 
   const handleLogout = () => {
-    const token = session?.accessToken;
+    const activeToken = session?.accessToken;
     setSession(null);
-    setSnapshot(createEmptyAdminSnapshot());
-    setDataSource("empty");
-    setBannerNote("管理员会话已注销，已清空内存中的管理数据视图。");
-    if (token) {
-      void logoutAdminSession(token).catch(() => undefined);
+    setForbidden(false);
+    queryClient.removeQueries({ queryKey: ["admin"] });
+    if (activeToken) {
+      void logoutAdminSession(activeToken).catch(() => undefined);
     }
     showToast("warn", "已注销管理员会话");
   };
@@ -218,6 +461,14 @@ export function AdminConsole({
     return session;
   };
 
+  const handleUpdateBuilderFee = async (params: UpdateBuilderFeeConfigParams) => {
+    const active = requireSession();
+    const resp = await adminMutations.updateBuilderFeeConfig(params, active.accessToken);
+    showToast("ok", `Builder Fee 配置已更新并写入审计日志`);
+    await queryClient.invalidateQueries({ queryKey: ["admin", "business-overview"] });
+    return resp;
+  };
+
   const handleTriggerRescore = async (params: {
     signalNetwork: NetworkModeLabel;
     rulesetHash: string;
@@ -226,6 +477,7 @@ export function AdminConsole({
     const active = requireSession();
     await adminMutations.triggerRadarRescore(params, active.accessToken);
     showToast("ok", `已向网关投递雷达复算任务（${params.signalNetwork}）`);
+    await queryClient.invalidateQueries({ queryKey: ["admin", "radar-funnel"] });
   };
 
   const handleSaveRuntimeConfig = async (params: {
@@ -240,67 +492,28 @@ export function AdminConsole({
       "ok",
       `热更新已写入 ${params.configNamespace} (${shortenHash(resp.configDigest ?? "", 12, 4)})`,
     );
-    await refreshAll(active);
+    await queryClient.invalidateQueries({ queryKey: ["admin", "ops-gov"] });
   };
 
   const handleActivateSkill = async (skill: PromptSkillView, reason: string) => {
     const active = requireSession();
     await adminMutations.activatePromptSkill(skill, reason, active.accessToken);
     showToast("ok", `已切换活跃 Prompt Skill：${skill.title}`);
-    await refreshAll(active);
-  };
-
-  const handleSubmitReleaseProposal = async (params: {
-    targetService: string;
-    targetVersion: string;
-    gitCommitSha: string;
-    prevCommitSha?: string;
-    title: string;
-    summary?: string;
-  }) => {
-    const active = requireSession();
-    await adminMutations.submitReleaseProposal(params, active.accessToken);
-    showToast("ok", `已提交 ${params.targetService} ${params.targetVersion} 迭代申请`);
-    await refreshAll(active);
-  };
-
-  const handleApproveProposal = async (params: {
-    proposalId: string;
-    expectedDigest: string;
-    reason: string;
-  }) => {
-    const active = requireSession();
-    await adminMutations.approveProposal(params, active.accessToken);
-    showToast("ok", `提案 ${params.proposalId} 已通过 expected_digest 核验并提交发布`);
-    await refreshAll(active);
-  };
-
-  const handleRejectProposal = async (params: { proposalId: string; reason: string }) => {
-    const active = requireSession();
-    await adminMutations.rejectProposal(params, active.accessToken);
-    showToast("ok", `提案 ${params.proposalId} 已驳回并记录审计备注`);
-    await refreshAll(active);
-  };
-
-  const handleRollbackProposal = async (params: { proposalId: string; reason: string }) => {
-    const active = requireSession();
-    await adminMutations.rollbackProposal(params, active.accessToken);
-    showToast("ok", `提案 ${params.proposalId} 已提交基线回滚`);
-    await refreshAll(active);
+    await queryClient.invalidateQueries({ queryKey: ["admin", "ops-gov"] });
   };
 
   const handleAckAlert = async (params: { alertId: string; note: string }) => {
     const active = requireSession();
     await adminMutations.ackAlertEvent(params, active.accessToken);
     showToast("ok", `告警 ${params.alertId} 已确认闭环`);
-    await refreshAll(active);
+    await queryClient.invalidateQueries({ queryKey: ["admin", "ops-gov"] });
   };
 
   const handleReplayDeadLetter = async (params: { deadLetterId: string; note: string }) => {
     const active = requireSession();
     await adminMutations.replayDeadLetter(params, active.accessToken);
     showToast("ok", `死信 ${params.deadLetterId} 已受控重放`);
-    await refreshAll(active);
+    await queryClient.invalidateQueries({ queryKey: ["admin", "ops-gov"] });
   };
 
   const handleForceRotateAgent = async (params: {
@@ -311,15 +524,9 @@ export function AdminConsole({
     const active = requireSession();
     await adminMutations.forceRotateAgent(params, active.accessToken);
     showToast("ok", `账户 ${params.accountId} 已提交 180d Agent 强制轮换`);
-    await refreshAll(active);
   };
 
-  const currentNav = ADMIN_NAV_ITEMS.find((n) => n.id === activeModule) ?? {
-    id: "overview" as const,
-    label: "系统总览与存储水位",
-    shortLabel: "系统总览",
-    description: "服务健康、system.parts 压缩比、双口径磁盘水位与 全量币种同步",
-  };
+  const currentNav = ADMIN_NAV_ITEMS.find((n) => n.id === activeModule) ?? ADMIN_NAV_ITEMS[0]!;
 
   return (
     <div className="flex min-h-screen bg-ops-canvas text-terminal-text">
@@ -332,14 +539,14 @@ export function AdminConsole({
             <div className="font-mono text-xs font-semibold tracking-wider text-terminal-text uppercase truncate">
               EchelonFi Admin
             </div>
-            <div className="font-mono text-[10px] text-terminal-muted">运维治理台 · 端口 5281</div>
+            <div className="font-mono text-[10px] text-terminal-muted">作战治理台 · 端口 5281</div>
           </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-3" aria-label="治理模块导航">
           {ADMIN_NAV_ITEMS.map((item) => {
             const active = activeModule === item.id;
-            const count = badgeCount(item.id);
+            const count = item.id === "ops" ? openAlertsCount + pendingDlqCount : 0;
             return (
               <button
                 key={item.id}
@@ -404,12 +611,16 @@ export function AdminConsole({
                 dataSource === "live" ? "实时数据" : dataSource === "error" ? "接口异常" : "待登录"
               }
             />
-            <Button
-              variant="secondary"
-              onClick={() => void refreshAll(session)}
-              disabled={refreshing}
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-ops-border bg-ops-canvas px-2.5 py-1.5 font-mono text-[11px] ops-tabular text-terminal-muted hover:text-terminal-text cursor-pointer"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              {autoRefresh ? <Pause className="h-3 w-3 text-ops-teal" /> : <Play className="h-3 w-3 text-ops-p1" />}
+              {autoRefresh ? `自动刷新 ${countdown}s` : "已暂停"}
+            </button>
+            <Button variant="secondary" onClick={() => void refreshNow()} disabled={isFetchingAny}>
+              <RefreshCw className={`h-3.5 w-3.5 ${isFetchingAny ? "animate-spin" : ""}`} />
               刷新
             </Button>
             <Button variant={session ? "secondary" : "primary"} onClick={() => setAuthOpen(true)}>
@@ -440,89 +651,128 @@ export function AdminConsole({
         </nav>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-4 p-5">
-          {bannerNote && (
+          {!session && liveMode && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ops-p1/35 bg-ops-p1/10 px-4 py-2 text-xs text-ops-p1">
-              <span>{bannerNote}</span>
-              {!session && (
-                <button
-                  type="button"
-                  onClick={() => setAuthOpen(true)}
-                  className="font-mono font-semibold underline cursor-pointer"
-                >
-                  立即登录管理员会话
-                </button>
-              )}
+              <span>当前未登录管理员会话，请点击右上角登录后同步网关实时数据。</span>
+              <button
+                type="button"
+                onClick={() => setAuthOpen(true)}
+                className="font-mono font-semibold underline cursor-pointer"
+              >
+                立即登录管理员会话
+              </button>
             </div>
           )}
 
-          {activeModule === "overview" && (
-            <OverviewModule
-              services={snapshot.services}
-              disks={snapshot.disks}
-              tables={snapshot.tables}
-              watermarks={snapshot.watermarks}
-              coinSync={snapshot.coinSync}
-              observedAtMs={snapshot.observedAtMs}
-            />
-          )}
+          {forbidden && session ? (
+            <div
+              data-testid="admin-forbidden-gate"
+              className="mx-auto my-12 max-w-lg rounded-xl border border-ops-p1/40 bg-ops-panel p-6 text-center space-y-4"
+            >
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-ops-p1/40 bg-ops-p1/10 text-ops-p1">
+                <ShieldCheck className="h-6 w-6" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-terminal-text">当前钱包无管理员权限</h2>
+                <p className="text-xs leading-relaxed text-terminal-muted">
+                  已连接钱包{" "}
+                  <span className="font-mono text-terminal-text">
+                    {shortenHash(session.walletAddress, 10, 8)}
+                  </span>{" "}
+                  当前角色为{" "}
+                  <span className="rounded border border-ops-border bg-ops-panel-alt px-1.5 py-0.5 font-mono text-[11px] text-ops-p1">
+                    {session.roles.join(", ") || "user"}
+                  </span>
+                  ，未命中管理员白名单（ADMIN_WALLETS）。后台已暂停拉取管理接口。
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <Button variant="primary" onClick={() => setAuthOpen(true)}>
+                  <KeyRound className="h-3.5 w-3.5" />
+                  切换钱包登录
+                </Button>
+                <Button variant="secondary" onClick={handleLogout}>
+                  断开连接
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {activeModule === "overview" && (
+                <OverviewModule
+                  services={services}
+                  businessOverview={businessOverview}
+                  runtimeActivity={runtimeActivity}
+                  radarFunnel={radarFunnel}
+                  alerts={alerts}
+                  observedAtMs={observedAtMs}
+                  onNavigate={setActiveModule}
+                />
+              )}
 
-          {activeModule === "radar" && (
-            <RadarModule
-              rulesets={snapshot.rulesets}
-              candidates={snapshot.candidates}
-              canMutate={canMutate}
-              onRequestConfirm={setConfirmReq}
-              onTriggerRescore={handleTriggerRescore}
-            />
-          )}
+              {activeModule === "revenue" && (
+                <RevenueModule
+                  overview={businessOverview}
+                  adminWallet={session?.walletAddress ?? ""}
+                  canMutate={canMutate}
+                  onUpdateBuilderFee={handleUpdateBuilderFee}
+                />
+              )}
 
-          {activeModule === "intel" && (
-            <IntelModule
-              sources={snapshot.intelSources}
-              taxonomies={snapshot.intelTaxonomies}
-              runtimeConfigs={snapshot.runtimeConfigs}
-              canMutate={canMutate}
-              onRequestConfirm={setConfirmReq}
-              onSaveRuntimeConfig={handleSaveRuntimeConfig}
-            />
-          )}
+              {activeModule === "pipeline" && (
+                <PipelineModule
+                  pipelines={runtimeActivity?.pipelines ?? []}
+                  watermarks={watermarks}
+                  disks={disks}
+                  tables={tables}
+                  intelSources={intelSources}
+                  intelTaxonomies={intelTaxonomies}
+                  runtimeConfigs={runtimeConfigs}
+                  canMutate={canMutate}
+                  nowMs={observedAtMs}
+                  onRequestConfirm={setConfirmReq}
+                  onSaveRuntimeConfig={handleSaveRuntimeConfig}
+                />
+              )}
 
-          {activeModule === "decision" && (
-            <DecisionModule
-              skills={snapshot.promptSkills}
-              cacheEntries={snapshot.promptCacheEntries}
-              quota={snapshot.geminiQuota}
-              canMutate={canMutate}
-              onRequestConfirm={setConfirmReq}
-              onActivateSkill={handleActivateSkill}
-            />
-          )}
+              {activeModule === "radar" && (
+                <RadarModule
+                  rulesets={rulesets}
+                  funnel={radarFunnel}
+                  candidatesPage={radarCandidatesPage}
+                  poolEventsPage={radarPoolEventsPage}
+                  candidateFilter={candFilter}
+                  eventFilter={evtFilter}
+                  onCandidateFilterChange={setCandFilter}
+                  onEventFilterChange={setEvtFilter}
+                  canMutate={canMutate}
+                  onRequestConfirm={setConfirmReq}
+                  onTriggerRescore={handleTriggerRescore}
+                />
+              )}
 
-          {activeModule === "research" && (
-            <ResearchModule
-              experiments={snapshot.experiments}
-              proposals={snapshot.proposals}
-              canMutate={canMutate}
-              onRequestConfirm={setConfirmReq}
-              onSubmitReleaseProposal={handleSubmitReleaseProposal}
-              onApproveProposal={handleApproveProposal}
-              onRejectProposal={handleRejectProposal}
-              onRollbackProposal={handleRollbackProposal}
-            />
-          )}
-
-          {activeModule === "ops" && (
-            <OpsAlertsModule
-              alerts={snapshot.alerts}
-              deadLetters={snapshot.deadLetters}
-              agents={snapshot.agents}
-              nowMs={initialNowMs ?? snapshot.observedAtMs}
-              canMutate={canMutate}
-              onRequestConfirm={setConfirmReq}
-              onAckAlert={handleAckAlert}
-              onReplayDeadLetter={handleReplayDeadLetter}
-              onForceRotateAgent={handleForceRotateAgent}
-            />
+              {activeModule === "ops" && (
+                <OpsAlertsModule
+                  alerts={alerts}
+                  deadLetters={deadLetters}
+                  agents={agents}
+                  runtimeActivity={runtimeActivity}
+                  promptSkills={promptSkills}
+                  promptCacheEntries={promptCacheEntries}
+                  geminiQuota={geminiQuota}
+                  runtimeConfigs={runtimeConfigs}
+                  nowMs={observedAtMs}
+                  canMutate={canMutate}
+                  onNavigate={setActiveModule}
+                  onRequestConfirm={setConfirmReq}
+                  onAckAlert={handleAckAlert}
+                  onReplayDeadLetter={handleReplayDeadLetter}
+                  onForceRotateAgent={handleForceRotateAgent}
+                  onActivateSkill={handleActivateSkill}
+                  onSaveRuntimeConfig={handleSaveRuntimeConfig}
+                />
+              )}
+            </>
           )}
         </main>
       </div>
@@ -554,10 +804,20 @@ export function AdminConsole({
   );
 }
 
-export function App() {
+export function AdminConsole(props: AdminConsoleProps) {
+  const hasProvider = useContext(HasQueryClientContext);
+  if (hasProvider) {
+    return <AdminConsoleInner {...props} />;
+  }
   return (
-    <QueryClientProvider client={queryClient}>
-      <AdminConsole />
+    <QueryClientProvider client={defaultQueryClient}>
+      <HasQueryClientContext.Provider value={true}>
+        <AdminConsoleInner {...props} />
+      </HasQueryClientContext.Provider>
     </QueryClientProvider>
   );
+}
+
+export function App() {
+  return <AdminConsole />;
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -16,6 +17,7 @@ import (
 	"echelonfi/gen/echelon/common"
 	internalpb "echelonfi/gen/echelon/internalpb"
 	"echelonfi/gen/echelon/stream"
+	"echelonfi/internal/model/ch"
 	"echelonfi/internal/model/mq"
 	"echelonfi/internal/model/pg"
 	"echelonfi/internal/platform/buildinfo"
@@ -765,15 +767,18 @@ func (h *opsAdminHandler) ListDeadLetters(ctx context.Context, req *connect.Requ
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
-	rows, err := h.gw.deps.PG.ListDeadLetterEvents(ctx, req.Msg.GetStatusFilter(), limit, offset)
+	statusFilter := req.Msg.GetStatusFilter()
+	streamFilter := req.Msg.GetStreamFilter()
+	rows, err := h.gw.deps.PG.ListDeadLetterEventsFiltered(ctx, statusFilter, streamFilter, limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	total, err := h.gw.deps.PG.CountDeadLetterEvents(ctx, statusFilter, streamFilter)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
 	items := make([]*admin.DeadLetterItem, 0, len(rows))
 	for _, r := range rows {
-		if req.Msg.GetStreamFilter() != "" && r.OriginalStream != req.Msg.GetStreamFilter() {
-			continue
-		}
 		var replayedMs int64
 		if r.ReplayedAt != nil {
 			replayedMs = r.ReplayedAt.UTC().UnixMilli()
@@ -796,7 +801,7 @@ func (h *opsAdminHandler) ListDeadLetters(ctx context.Context, req *connect.Requ
 	}
 	return connect.NewResponse(&admin.ListDeadLettersResponse{
 		Items:      items,
-		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: int64(offset)+int64(len(items)) < total, TotalCount: uint64(max(total, 0))},
 	}), nil
 }
 
@@ -805,19 +810,27 @@ func (h *opsAdminHandler) ReplayDeadLetter(ctx context.Context, req *connect.Req
 	if h.gw.deps.PG == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
-	res, err := SubmitAsyncTask(ctx, h.gw.deps.PG, AsyncSubmitRequest{
-		Scope:          "dlq_replay",
-		IdempotencyKey: "replay:" + req.Msg.GetIdempotencyKey(),
-		StreamName:     mq.StreamCmdWork,
-		Subject:        "cmd.dlq.replay",
-		TraceID:        RequestIDFromContext(ctx),
-		Summary:        map[string]string{"dead_letter_id": req.Msg.GetDeadLetterId(), "note": req.Msg.GetNote()},
-		PayloadMsg:     req.Msg,
+	var res AsyncSubmitResult
+	err := h.gw.deps.PG.RunInTx(ctx, func(txCtx context.Context) error {
+		submitted, sErr := SubmitAsyncTask(txCtx, h.gw.deps.PG, AsyncSubmitRequest{
+			Scope:          "dlq_replay",
+			IdempotencyKey: "replay:" + req.Msg.GetIdempotencyKey(),
+			StreamName:     mq.StreamCmdWork,
+			Subject:        "cmd.dlq.replay",
+			TraceID:        RequestIDFromContext(ctx),
+			Summary:        map[string]string{"dead_letter_id": req.Msg.GetDeadLetterId(), "note": req.Msg.GetNote()},
+			PayloadMsg:     req.Msg,
+		})
+		if sErr != nil {
+			return sErr
+		}
+		if _, mErr := h.gw.deps.PG.MarkDeadLetterReplayed(txCtx, req.Msg.GetDeadLetterId(), claims.SubjectID, req.Msg.GetNote()); mErr != nil {
+			return mErr
+		}
+		res = submitted
+		return nil
 	})
 	if err != nil {
-		return nil, MapError(ctx, err)
-	}
-	if _, err := h.gw.deps.PG.MarkDeadLetterReplayed(ctx, req.Msg.GetDeadLetterId(), claims.SubjectID, req.Msg.GetNote()); err != nil {
 		return nil, MapError(ctx, err)
 	}
 	return connect.NewResponse(&admin.ReplayDeadLetterResponse{
@@ -834,7 +847,7 @@ func (h *opsAdminHandler) GetDataCoverage(ctx context.Context, req *connect.Requ
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
-	disks, err := h.gw.deps.CH.GetDiskWatermarks(ctx)
+	disks, err := getCachedDiskWatermarks(ctx, h.gw.deps.CH)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
@@ -876,9 +889,37 @@ func (h *opsAdminHandler) GetDataCoverage(ctx context.Context, req *connect.Requ
 	}), nil
 }
 
-func (h *opsAdminHandler) GetSyncStatus(_ context.Context, _ *connect.Request[admin.GetSyncStatusRequest]) (*connect.Response[admin.GetSyncStatusResponse], error) {
+func (h *opsAdminHandler) GetSyncStatus(ctx context.Context, req *connect.Request[admin.GetSyncStatusRequest]) (*connect.Response[admin.GetSyncStatusResponse], error) {
+	if h.gw.deps.PG == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	netFilter := ""
+	switch req.Msg.GetNetworkFilter() {
+	case common.NetworkMode_NETWORK_MODE_MAINNET:
+		netFilter = "mainnet"
+	case common.NetworkMode_NETWORK_MODE_TESTNET:
+		netFilter = "testnet"
+	}
+	rows, err := h.gw.deps.PG.ListSyncWatermarks(ctx, strings.TrimSpace(req.Msg.GetTaskTypeFilter()), netFilter, "", 200, 0)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	items := make([]*admin.SyncWatermarkItem, 0, len(rows))
+	for _, r := range rows {
+		var wmMs int64
+		if r.LastSyncedTimeMs != nil {
+			wmMs = *r.LastSyncedTimeMs
+		}
+		items = append(items, &admin.SyncWatermarkItem{
+			TaskType:        r.TaskType,
+			ShardId:         r.ScopeKey,
+			Network:         parseNetworkMode(r.Network),
+			WatermarkTimeMs: wmMs,
+			UpdatedAtMs:     r.UpdatedAt.UTC().UnixMilli(),
+		})
+	}
 	return connect.NewResponse(&admin.GetSyncStatusResponse{
-		Watermarks:   []*admin.SyncWatermarkItem{},
+		Watermarks:   items,
 		ObservedAtMs: time.Now().UTC().UnixMilli(),
 	}), nil
 }
@@ -888,15 +929,19 @@ func (h *opsAdminHandler) ListAsyncTasks(ctx context.Context, req *connect.Reque
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
-	rows, err := h.gw.deps.PG.ListAsyncTasks(ctx, req.Msg.GetScopeFilter(), asyncStatusFilterString(req.Msg.GetStatusFilter()), limit, offset)
+	scopeFilter := req.Msg.GetScopeFilter()
+	statusFilter := asyncStatusFilterString(req.Msg.GetStatusFilter())
+	subjectFilter := req.Msg.GetSubjectIdFilter()
+	rows, err := h.gw.deps.PG.ListAsyncTasksFiltered(ctx, scopeFilter, statusFilter, subjectFilter, limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	total, err := h.gw.deps.PG.CountAsyncTasks(ctx, scopeFilter, statusFilter, subjectFilter)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
 	items := make([]*admin.AdminAsyncTaskItem, 0, len(rows))
 	for _, r := range rows {
-		if req.Msg.GetSubjectIdFilter() != "" && r.UserID != req.Msg.GetSubjectIdFilter() {
-			continue
-		}
 		items = append(items, &admin.AdminAsyncTaskItem{
 			TaskId:          r.TaskID,
 			Scope:           r.Scope,
@@ -913,7 +958,7 @@ func (h *opsAdminHandler) ListAsyncTasks(ctx context.Context, req *connect.Reque
 	}
 	return connect.NewResponse(&admin.ListAsyncTasksResponse{
 		Tasks:      items,
-		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: int64(offset)+int64(len(items)) < total, TotalCount: uint64(max(total, 0))},
 	}), nil
 }
 
@@ -943,15 +988,18 @@ func (h *opsAdminHandler) ListRuntimeConfigs(ctx context.Context, req *connect.R
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
-	rows, err := h.gw.deps.PG.ListRuntimeConfigs(ctx, req.Msg.GetConfigNamespaceFilter(), limit, offset)
+	nsFilter := req.Msg.GetConfigNamespaceFilter()
+	activeOnly := req.Msg.GetActiveOnly()
+	rows, err := h.gw.deps.PG.ListRuntimeConfigsFiltered(ctx, nsFilter, activeOnly, limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	total, err := h.gw.deps.PG.CountRuntimeConfigs(ctx, nsFilter, activeOnly)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
 	items := make([]*admin.RuntimeConfigItem, 0, len(rows))
 	for _, r := range rows {
-		if req.Msg.GetActiveOnly() && !r.IsActive {
-			continue
-		}
 		var activatedMs int64
 		if r.ActivatedAt != nil {
 			activatedMs = r.ActivatedAt.UTC().UnixMilli()
@@ -972,11 +1020,14 @@ func (h *opsAdminHandler) ListRuntimeConfigs(ctx context.Context, req *connect.R
 	}
 	return connect.NewResponse(&admin.ListRuntimeConfigsResponse{
 		Configs:    items,
-		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: int64(offset)+int64(len(items)) < total, TotalCount: uint64(max(total, 0))},
 	}), nil
 }
 
 func (h *opsAdminHandler) UpdateRuntimeConfig(ctx context.Context, req *connect.Request[admin.UpdateRuntimeConfigRequest]) (*connect.Response[admin.UpdateRuntimeConfigResponse], error) {
+	if isBuilderFeeNamespace(req.Msg.GetConfigNamespace()) {
+		return nil, NewConnectError(connect.CodeInvalidArgument, "use_dedicated_rpc", "Builder Fee 配置禁止通过通用热配置修改，请使用盈利与费率专区的高危变更向导", false, RequestIDFromContext(ctx))
+	}
 	claims, _ := ClaimsFromContext(ctx)
 	saved, err := UpdateRuntimeConfigAtomic(ctx, h.gw.deps.PG, RuntimeConfigUpdateInput{
 		Namespace:      req.Msg.GetConfigNamespace(),
@@ -1009,15 +1060,18 @@ func (h *opsAdminHandler) ListAlertEvents(ctx context.Context, req *connect.Requ
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
-	rows, err := h.gw.deps.PG.ListAlertEvents(ctx, req.Msg.GetStatusFilter(), limit, offset)
+	statusFilter := req.Msg.GetStatusFilter()
+	sevFilter := req.Msg.GetSeverityFilter()
+	rows, err := h.gw.deps.PG.ListAlertEventsFiltered(ctx, statusFilter, sevFilter, limit, offset)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	total, err := h.gw.deps.PG.CountAlertEvents(ctx, statusFilter, sevFilter)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
 	items := make([]*admin.AlertEventItem, 0, len(rows))
 	for _, r := range rows {
-		if req.Msg.GetSeverityFilter() != "" && r.Severity != req.Msg.GetSeverityFilter() {
-			continue
-		}
 		items = append(items, &admin.AlertEventItem{
 			AlertId:         r.ID,
 			DedupKey:        r.DedupKey,
@@ -1036,7 +1090,7 @@ func (h *opsAdminHandler) ListAlertEvents(ctx context.Context, req *connect.Requ
 	}
 	return connect.NewResponse(&admin.ListAlertEventsResponse{
 		Alerts:     items,
-		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: len(items) == int(limit)},
+		Pagination: &common.PaginationMeta{NextCursor: nextCursor(offset, limit, len(items)), HasMore: int64(offset)+int64(len(items)) < total, TotalCount: uint64(max(total, 0))},
 	}), nil
 }
 
@@ -1102,7 +1156,59 @@ type probeHealthResp struct {
 	State   string `json:"state"`
 }
 
+var (
+	slotProbeCacheMu   sync.Mutex
+	slotProbeCacheAt   time.Time
+	slotProbeCacheData []*admin.ServiceStatusItem
+
+	diskCacheMu   sync.Mutex
+	diskCacheAt   time.Time
+	diskCacheData []ch.DiskWatermark
+)
+
+func getOptionalServicesSet() map[string]struct{} {
+	raw := os.Getenv("ADMIN_OPTIONAL_SERVICES")
+	if strings.TrimSpace(raw) == "" {
+		raw = "ai-research-service"
+	}
+	out := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out[s] = struct{}{}
+		}
+	}
+	return out
+}
+
+func getCachedDiskWatermarks(ctx context.Context, client *ch.Client) ([]ch.DiskWatermark, error) {
+	diskCacheMu.Lock()
+	if !diskCacheAt.IsZero() && time.Since(diskCacheAt) < 10*time.Second {
+		cp := append([]ch.DiskWatermark(nil), diskCacheData...)
+		diskCacheMu.Unlock()
+		return cp, nil
+	}
+	diskCacheMu.Unlock()
+
+	disks, err := client.GetDiskWatermarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	diskCacheMu.Lock()
+	diskCacheData = append([]ch.DiskWatermark(nil), disks...)
+	diskCacheAt = time.Now()
+	diskCacheMu.Unlock()
+	return disks, nil
+}
+
 func probeRegisteredServiceSlots(ctx context.Context) []*admin.ServiceStatusItem {
+	slotProbeCacheMu.Lock()
+	if !slotProbeCacheAt.IsZero() && time.Since(slotProbeCacheAt) < 3*time.Second {
+		cp := append([]*admin.ServiceStatusItem(nil), slotProbeCacheData...)
+		slotProbeCacheMu.Unlock()
+		return cp
+	}
+	slotProbeCacheMu.Unlock()
+
 	path := strings.TrimSpace(os.Getenv("SERVICE_SLOTS_FILE"))
 	if path == "" {
 		path = defaultServiceSlotsFile
@@ -1115,46 +1221,70 @@ func probeRegisteredServiceSlots(ctx context.Context) []*admin.ServiceStatusItem
 	if err := json.Unmarshal(raw, &slots); err != nil {
 		return nil
 	}
-	client := &http.Client{Timeout: 800 * time.Millisecond}
-	out := make([]*admin.ServiceStatusItem, 0, len(slots))
+	optional := getOptionalServicesSet()
+	client := &http.Client{Timeout: 500 * time.Millisecond}
+	type indexedItem struct {
+		item *admin.ServiceStatusItem
+	}
+	resCh := make(chan indexedItem, len(slots))
+	var wg sync.WaitGroup
 	for svc, entry := range slots {
-		item := &admin.ServiceStatusItem{
-			ServiceName: svc,
-			InstanceId:  fmt.Sprintf("%s-%s-%d", svc, entry.Slot, entry.Port),
-			Status:      admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_UNAVAILABLE,
-			BuildSha:    entry.GitSHA,
-			Version:     entry.Version,
-			StartedAtMs: entry.StartedAt,
+		if _, skip := optional[svc]; skip {
+			continue
 		}
-		if entry.HealthURL != "" {
-			req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, entry.HealthURL, nil)
-			if rErr == nil {
-				if resp, dErr := client.Do(req); dErr == nil {
-					var payload probeHealthResp
-					if json.NewDecoder(resp.Body).Decode(&payload) == nil {
-						if payload.Version != "" {
-							item.Version = payload.Version
-						}
-						if payload.GitSHA != "" {
-							item.BuildSha = payload.GitSHA
-						}
-						switch payload.State {
-						case "running", "ready":
-							item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
-						case "draining":
-							item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_DRAINING
-						default:
-							if resp.StatusCode == http.StatusOK {
+		wg.Add(1)
+		go func(svc string, entry serviceSlotEntry) {
+			defer wg.Done()
+			item := &admin.ServiceStatusItem{
+				ServiceName: svc,
+				InstanceId:  fmt.Sprintf("%s-%s-%d", svc, entry.Slot, entry.Port),
+				Status:      admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_UNAVAILABLE,
+				BuildSha:    entry.GitSHA,
+				Version:     entry.Version,
+				StartedAtMs: entry.StartedAt,
+			}
+			if entry.HealthURL != "" {
+				pCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+				req, rErr := http.NewRequestWithContext(pCtx, http.MethodGet, entry.HealthURL, nil)
+				if rErr == nil {
+					if resp, dErr := client.Do(req); dErr == nil {
+						var payload probeHealthResp
+						if json.NewDecoder(resp.Body).Decode(&payload) == nil {
+							if payload.Version != "" {
+								item.Version = payload.Version
+							}
+							if payload.GitSHA != "" {
+								item.BuildSha = payload.GitSHA
+							}
+							switch payload.State {
+							case "running", "ready":
 								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
+							case "draining":
+								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_DRAINING
+							default:
+								if resp.StatusCode == http.StatusOK {
+									item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
+								}
 							}
 						}
+						_ = resp.Body.Close()
 					}
-					_ = resp.Body.Close()
 				}
+				cancel()
 			}
-		}
-		out = append(out, item)
+			resCh <- indexedItem{item: item}
+		}(svc, entry)
 	}
+	wg.Wait()
+	close(resCh)
+	out := make([]*admin.ServiceStatusItem, 0, len(slots))
+	for res := range resCh {
+		out = append(out, res.item)
+	}
+	slotProbeCacheMu.Lock()
+	slotProbeCacheData = append([]*admin.ServiceStatusItem(nil), out...)
+	slotProbeCacheAt = time.Now()
+	slotProbeCacheMu.Unlock()
 	return out
 }
 
@@ -1225,7 +1355,7 @@ func (h *opsAdminHandler) GetSystemStatus(ctx context.Context, req *connect.Requ
 	}
 	diskItems := make([]*admin.DiskWatermarkItem, 0)
 	if h.gw.deps.CH != nil {
-		if disks, err := h.gw.deps.CH.GetDiskWatermarks(ctx); err == nil {
+		if disks, err := getCachedDiskWatermarks(ctx, h.gw.deps.CH); err == nil {
 			for _, d := range disks {
 				diskItems = append(diskItems, &admin.DiskWatermarkItem{
 					DiskName:         d.Name,

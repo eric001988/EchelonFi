@@ -8,7 +8,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// RenewPhase 表示 30d Agent 自动续签状态机阶段，与 PG vault.agent_renew_leases.phase 严格一致。
+// RenewPhase 表示 180d Agent 自动续签状态机阶段，与 PG vault.agent_renew_leases.phase 严格一致。
 type RenewPhase string
 
 const (

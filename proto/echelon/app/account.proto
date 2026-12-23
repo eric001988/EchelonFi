@@ -57,6 +57,18 @@ message GetMyProfileResponse {
   string default_max_single_margin_ratio = 6;
   string hard_max_single_margin_ratio = 7;
   uint32 default_max_open_slippage_bps = 8;
+  // 当前主网 Builder Fee 配置与授权状态（非托管主钱包亲签 ApproveBuilderFee 使用）。
+  bool builder_fee_enabled = 9;
+  string builder_address = 10;
+  uint32 builder_fee_tenths_bps = 11;
+  bool builder_fee_approved = 12;
+  uint64 approved_builder_max_fee = 13;
+  // 当前测试网 Builder Fee 配置与授权状态（与主网严格隔离）。
+  bool testnet_builder_fee_enabled = 14;
+  string testnet_builder_address = 15;
+  uint32 testnet_builder_fee_tenths_bps = 16;
+  bool testnet_builder_fee_approved = 17;
+  uint64 testnet_approved_builder_max_fee = 18;
 }
 
 // 按需幂等开通托管交易账户请求。

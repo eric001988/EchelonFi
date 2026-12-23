@@ -83,6 +83,92 @@ func (q *Queries) AdvanceOrderStatusCAS(ctx context.Context, arg AdvanceOrderSta
 	return i, err
 }
 
+const getActiveSubscriptionSummaryByNetwork = `-- name: GetActiveSubscriptionSummaryByNetwork :one
+SELECT
+    COUNT(*)::bigint AS active_subscriptions,
+    COUNT(DISTINCT copy_account_address)::bigint AS unique_active_accounts,
+    COALESCE(SUM(fixed_margin_usdc), 0)::numeric(28, 10) AS configured_margin_usdc
+FROM engine.subscriptions
+WHERE execution_network = $1
+  AND status = 'active'
+`
+
+type GetActiveSubscriptionSummaryByNetworkRow struct {
+	ActiveSubscriptions  int64           `json:"active_subscriptions"`
+	UniqueActiveAccounts int64           `json:"unique_active_accounts"`
+	ConfiguredMarginUsdc decimal.Decimal `json:"configured_margin_usdc"`
+}
+
+func (q *Queries) GetActiveSubscriptionSummaryByNetwork(ctx context.Context, executionNetwork string) (GetActiveSubscriptionSummaryByNetworkRow, error) {
+	row := q.db.QueryRow(ctx, getActiveSubscriptionSummaryByNetwork, executionNetwork)
+	var i GetActiveSubscriptionSummaryByNetworkRow
+	err := row.Scan(&i.ActiveSubscriptions, &i.UniqueActiveAccounts, &i.ConfiguredMarginUsdc)
+	return i, err
+}
+
+const getBuilderApprovalCoverage = `-- name: GetBuilderApprovalCoverage :one
+SELECT
+    COUNT(*) FILTER (WHERE status = 'approved_current')::bigint AS approved_current,
+    COUNT(*) FILTER (WHERE status = 'approved_legacy')::bigint AS approved_legacy,
+    COUNT(*) FILTER (WHERE status IN ('missing', 'insufficient_rate'))::bigint AS unapproved
+FROM engine.user_builder_approvals
+WHERE execution_network = $1
+  AND builder_address = LOWER($2)
+`
+
+type GetBuilderApprovalCoverageParams struct {
+	ExecutionNetwork string `json:"execution_network"`
+	Lower            string `json:"lower"`
+}
+
+type GetBuilderApprovalCoverageRow struct {
+	ApprovedCurrent int64 `json:"approved_current"`
+	ApprovedLegacy  int64 `json:"approved_legacy"`
+	Unapproved      int64 `json:"unapproved"`
+}
+
+func (q *Queries) GetBuilderApprovalCoverage(ctx context.Context, arg GetBuilderApprovalCoverageParams) (GetBuilderApprovalCoverageRow, error) {
+	row := q.db.QueryRow(ctx, getBuilderApprovalCoverage, arg.ExecutionNetwork, arg.Lower)
+	var i GetBuilderApprovalCoverageRow
+	err := row.Scan(&i.ApprovedCurrent, &i.ApprovedLegacy, &i.Unapproved)
+	return i, err
+}
+
+const getBusinessRevenueByNetwork = `-- name: GetBusinessRevenueByNetwork :one
+SELECT
+    COUNT(*)::bigint AS execution_count,
+    COALESCE(SUM(px * sz), 0)::numeric(28, 10) AS total_volume_usdc,
+    COALESCE(SUM(fee_usdc), 0)::numeric(28, 10) AS total_fee_usdc,
+    COALESCE(SUM(builder_fee_usdc), 0)::numeric(28, 10) AS total_builder_fee_usdc
+FROM engine.executions
+WHERE execution_network = $1
+  AND executed_at >= $2
+`
+
+type GetBusinessRevenueByNetworkParams struct {
+	ExecutionNetwork string             `json:"execution_network"`
+	ExecutedAt       pgtype.Timestamptz `json:"executed_at"`
+}
+
+type GetBusinessRevenueByNetworkRow struct {
+	ExecutionCount      int64           `json:"execution_count"`
+	TotalVolumeUsdc     decimal.Decimal `json:"total_volume_usdc"`
+	TotalFeeUsdc        decimal.Decimal `json:"total_fee_usdc"`
+	TotalBuilderFeeUsdc decimal.Decimal `json:"total_builder_fee_usdc"`
+}
+
+func (q *Queries) GetBusinessRevenueByNetwork(ctx context.Context, arg GetBusinessRevenueByNetworkParams) (GetBusinessRevenueByNetworkRow, error) {
+	row := q.db.QueryRow(ctx, getBusinessRevenueByNetwork, arg.ExecutionNetwork, arg.ExecutedAt)
+	var i GetBusinessRevenueByNetworkRow
+	err := row.Scan(
+		&i.ExecutionCount,
+		&i.TotalVolumeUsdc,
+		&i.TotalFeeUsdc,
+		&i.TotalBuilderFeeUsdc,
+	)
+	return i, err
+}
+
 const getOrderByCloid = `-- name: GetOrderByCloid :one
 SELECT id, subscription_id, signal_id, execution_network, account_addr, coin, leg, leg_seq, side, order_type, reduce_only, cloid, hl_oid, observed_open_epoch, fence_token, expires_after_ms, effective_slippage_bps, slippage_source, limit_px, requested_sz, filled_sz, avg_fill_px, status, cross_network_mode, config_digest, decision_id, error_code, error_message, created_at, updated_at FROM engine.orders WHERE cloid = LOWER($1)
 `
@@ -491,6 +577,35 @@ func (q *Queries) InsertSignalOnConflictDoNothing(ctx context.Context, arg Inser
 	return i, err
 }
 
+const listActiveSubscriptionAccountsByNetwork = `-- name: ListActiveSubscriptionAccountsByNetwork :many
+SELECT DISTINCT LOWER(copy_account_address)::text AS account_addr
+FROM engine.subscriptions
+WHERE execution_network = $1
+  AND status = 'active'
+ORDER BY account_addr ASC
+LIMIT 500
+`
+
+func (q *Queries) ListActiveSubscriptionAccountsByNetwork(ctx context.Context, executionNetwork string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listActiveSubscriptionAccountsByNetwork, executionNetwork)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var account_addr string
+		if err := rows.Scan(&account_addr); err != nil {
+			return nil, err
+		}
+		items = append(items, account_addr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExecutionsBySubscription = `-- name: ListExecutionsBySubscription :many
 SELECT id, order_id, subscription_id, execution_network, account_addr, coin, side, px, sz, fee_usdc, builder_fee_usdc, hl_tid, executed_at FROM engine.executions
 WHERE subscription_id = $1
@@ -798,5 +913,39 @@ type UpdateSignalDispatchStatusParams struct {
 
 func (q *Queries) UpdateSignalDispatchStatus(ctx context.Context, arg UpdateSignalDispatchStatusParams) error {
 	_, err := q.db.Exec(ctx, updateSignalDispatchStatus, arg.ID, arg.DispatchStatus)
+	return err
+}
+
+const upsertUserBuilderApproval = `-- name: UpsertUserBuilderApproval :exec
+INSERT INTO engine.user_builder_approvals (
+    execution_network, account_addr, builder_address,
+    approved_max_fee, required_fee, status, checked_at
+)
+VALUES ($1, LOWER($2), LOWER($3), $4, $5, $6, NOW())
+ON CONFLICT (execution_network, account_addr, builder_address) DO UPDATE
+SET approved_max_fee = EXCLUDED.approved_max_fee,
+    required_fee = EXCLUDED.required_fee,
+    status = EXCLUDED.status,
+    checked_at = NOW()
+`
+
+type UpsertUserBuilderApprovalParams struct {
+	ExecutionNetwork string `json:"execution_network"`
+	Lower            string `json:"lower"`
+	Lower_2          string `json:"lower_2"`
+	ApprovedMaxFee   int64  `json:"approved_max_fee"`
+	RequiredFee      int64  `json:"required_fee"`
+	Status           string `json:"status"`
+}
+
+func (q *Queries) UpsertUserBuilderApproval(ctx context.Context, arg UpsertUserBuilderApprovalParams) error {
+	_, err := q.db.Exec(ctx, upsertUserBuilderApproval,
+		arg.ExecutionNetwork,
+		arg.Lower,
+		arg.Lower_2,
+		arg.ApprovedMaxFee,
+		arg.RequiredFee,
+		arg.Status,
+	)
 	return err
 }

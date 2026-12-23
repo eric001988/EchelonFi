@@ -222,6 +222,33 @@ func (s *Store) GetUserByLoginAddress(ctx context.Context, addr string) (VaultUs
 	return toVaultUser(row), nil
 }
 
+// UpdateUserRole 更新指定用户的角色（自动感知 txCtx）。
+func (s *Store) UpdateUserRole(ctx context.Context, id, role string) (VaultUser, error) {
+	uid, err := parseRequiredUUID("user_id", id)
+	if err != nil {
+		return VaultUser{}, err
+	}
+	row, err := s.Queries(ctx).UpdateUserRole(ctx, sqlcdb.UpdateUserRoleParams{
+		ID:   uid,
+		Role: role,
+	})
+	if err != nil {
+		return VaultUser{}, fmt.Errorf("update vault user role: %w", err)
+	}
+	return toVaultUser(row), nil
+}
+
+// SyncAdminWallets 按声明式管理员钱包列表同步 vault.users 的 role（自动感知 txCtx）。
+func (s *Store) SyncAdminWallets(ctx context.Context, lowerAddresses []string) error {
+	if lowerAddresses == nil {
+		lowerAddresses = []string{}
+	}
+	if err := s.Queries(ctx).SyncAdminWallets(ctx, lowerAddresses); err != nil {
+		return fmt.Errorf("sync admin wallets: %w", err)
+	}
+	return nil
+}
+
 // InsertSiweNonce 写入 SIWE nonce（自动感知 txCtx）。
 func (s *Store) InsertSiweNonce(ctx context.Context, arg InsertSiweNonceParams) (VaultSiweNonce, error) {
 	row, err := s.Queries(ctx).InsertSiweNonce(ctx, sqlcdb.InsertSiweNonceParams{

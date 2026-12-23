@@ -50,6 +50,7 @@ message IssueSessionTokenResponse {
   string access_token = 1;
   int64 expires_at_ms = 2;
   string key_id = 3;
+  repeated string roles = 4;
 }
 
 // 获取 RS256 公钥集合内部请求。

@@ -158,10 +158,7 @@ export function AuthModal({ open, session, onClose, onAuthenticated, onLogout }:
           {tab === "siwe" ? (
             <div className="space-y-3">
               <p className="leading-relaxed text-terminal-muted">
-                调用{" "}
-                <span className="font-mono text-terminal-text">AuthService/IssueSiweNonce</span> 与{" "}
-                <span className="font-mono text-terminal-text">VerifySiwe</span>{" "}
-                签发管理员会话令牌（仅存内存，不落盘）。
+                请连接已列入管理员白名单的钱包并完成签名登录。会话令牌仅保存在当前浏览器内存中，不写入本地磁盘。
               </p>
               <Button
                 variant="primary"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"echelonfi/internal/model/pg"
 	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/buildinfo"
+	"echelonfi/pkg/hlsdk"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
@@ -63,15 +65,57 @@ func (h *accountAppHandler) GetMyProfile(ctx context.Context, _ *connect.Request
 			Status:           acc.Status,
 		})
 	}
+	type builderFeeCfg struct {
+		Enabled       bool   `json:"enabled"`
+		ActiveAddress string `json:"active_address"`
+		FeeTenthsBps  uint32 `json:"fee_tenths_bps"`
+	}
+	loadBF := func(net string) (builderFeeCfg, bool, uint64) {
+		var cfg builderFeeCfg
+		row, rErr := h.gw.deps.PG.GetActiveRuntimeConfig(ctx, "engine.builder_fee."+net)
+		if rErr != nil {
+			return cfg, false, 0
+		}
+		if json.Unmarshal(row.ValueJSON, &cfg) != nil || !cfg.Enabled || strings.TrimSpace(cfg.ActiveAddress) == "" {
+			return cfg, false, 0
+		}
+		apiURL := hlsdk.MainnetAPIURL
+		if net == "testnet" {
+			apiURL = hlsdk.TestnetAPIURL
+		}
+		client := hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: apiURL, HTTPClient: &http.Client{Timeout: 1500 * time.Millisecond}})
+		if strings.TrimSpace(claims.WalletAddress) == "" {
+			return cfg, false, 0
+		}
+		qCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		maxFee, mErr := client.MaxBuilderFee(qCtx, strings.ToLower(claims.WalletAddress), strings.ToLower(strings.TrimSpace(cfg.ActiveAddress)))
+		if mErr != nil {
+			return cfg, false, 0
+		}
+		return cfg, maxFee >= uint64(cfg.FeeTenthsBps), maxFee
+	}
+	mnBF, mnApproved, mnMaxFee := loadBF("mainnet")
+	tnBF, tnApproved, tnMaxFee := loadBF("testnet")
 	return connect.NewResponse(&app.GetMyProfileResponse{
-		SubjectId:                  claims.SubjectID,
-		WalletAddress:              claims.WalletAddress,
-		Roles:                      claims.Roles,
-		FundingAddress:             fundingAddr,
-		Accounts:                   items,
-		DefaultMaxSingleMarginRatio: "0.2000",
-		HardMaxSingleMarginRatio:    "0.5000",
-		DefaultMaxOpenSlippageBps:   50,
+		SubjectId:                     claims.SubjectID,
+		WalletAddress:                 claims.WalletAddress,
+		Roles:                         claims.Roles,
+		FundingAddress:                fundingAddr,
+		Accounts:                      items,
+		DefaultMaxSingleMarginRatio:   "0.2000",
+		HardMaxSingleMarginRatio:      "0.5000",
+		DefaultMaxOpenSlippageBps:     50,
+		BuilderFeeEnabled:             mnBF.Enabled,
+		BuilderAddress:                mnBF.ActiveAddress,
+		BuilderFeeTenthsBps:           mnBF.FeeTenthsBps,
+		BuilderFeeApproved:            mnApproved,
+		ApprovedBuilderMaxFee:         mnMaxFee,
+		TestnetBuilderFeeEnabled:      tnBF.Enabled,
+		TestnetBuilderAddress:         tnBF.ActiveAddress,
+		TestnetBuilderFeeTenthsBps:    tnBF.FeeTenthsBps,
+		TestnetBuilderFeeApproved:     tnApproved,
+		TestnetApprovedBuilderMaxFee:  tnMaxFee,
 	}), nil
 }
 

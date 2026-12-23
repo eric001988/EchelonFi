@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -29,7 +30,25 @@ const (
 	streamTicketKeyPrefix = "stream:ticket:"
 	alertDedupKeyPrefix   = "alert:cool:"
 	quotaKeyPrefix        = "quota:gemini:"
+	taskHeartbeatPrefix   = "ops:task_hb:"
+	taskHeartbeatIndexKey = "ops:task_hb:index"
 )
+
+// TaskHeartbeat 为常驻微服务写入 Valkey 的秒级实时心跳快照（零 PG WAL 膨胀）。
+type TaskHeartbeat struct {
+	Service             string  `json:"service"`
+	TaskKey             string  `json:"task_key"`
+	State               string  `json:"state"`
+	CurrentBatch        string  `json:"current_batch,omitempty"`
+	ProgressDone        int64   `json:"progress_done"`
+	ProgressTotal       *int64  `json:"progress_total,omitempty"`
+	RatePerMin          float64 `json:"rate_per_min"`
+	Backlog             int64   `json:"backlog"`
+	LastHeartbeatMs     int64   `json:"last_heartbeat_ms"`
+	LastSuccessMs       int64   `json:"last_success_ms,omitempty"`
+	LastError           string  `json:"last_error,omitempty"`
+	RetryBackoffUntilMs int64   `json:"retry_backoff_until_ms,omitempty"`
+}
 
 var (
 	// ErrEmptyAddr 表示未配置 Valkey 地址。
@@ -396,4 +415,100 @@ func (c *Client) ConsumeStreamTicket(ctx context.Context, ticket string) ([]byte
 		return nil, fmt.Errorf("consume stream ticket: %w", err)
 	}
 	return data, nil
+}
+
+// SetTaskHeartbeat 将常驻任务秒级心跳写入 Valkey（默认 TTL 60s）并登记索引集合。
+func (c *Client) SetTaskHeartbeat(ctx context.Context, hb TaskHeartbeat, ttl time.Duration) error {
+	svc := strings.TrimSpace(hb.Service)
+	tk := strings.TrimSpace(hb.TaskKey)
+	if svc == "" || tk == "" {
+		return ErrInvalidArgument
+	}
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	if hb.LastHeartbeatMs <= 0 {
+		hb.LastHeartbeatMs = time.Now().UTC().UnixMilli()
+	}
+	if strings.TrimSpace(hb.State) == "" {
+		hb.State = "idle"
+	}
+	raw, err := json.Marshal(hb)
+	if err != nil {
+		return fmt.Errorf("marshal task heartbeat: %w", err)
+	}
+	key := taskHeartbeatPrefix + svc + ":" + tk
+	if err := c.raw.Do(ctx, c.raw.B().Set().Key(key).Value(string(raw)).Px(ttl).Build()).Error(); err != nil {
+		return fmt.Errorf("set task heartbeat %s: %w", key, err)
+	}
+	_ = c.raw.Do(ctx, c.raw.B().Sadd().Key(taskHeartbeatIndexKey).Member(key).Build()).Error()
+	return nil
+}
+
+// ListTaskHeartbeats 批量读取所有未过期的常驻任务心跳并惰性清理失效索引项。
+func (c *Client) ListTaskHeartbeats(ctx context.Context) ([]TaskHeartbeat, error) {
+	keys, err := c.raw.Do(ctx, c.raw.B().Smembers().Key(taskHeartbeatIndexKey).Build()).AsStrSlice()
+	if vk.IsValkeyNil(err) || len(keys) == 0 {
+		return []TaskHeartbeat{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list task heartbeat index: %w", err)
+	}
+	vals, err := c.raw.Do(ctx, c.raw.B().Mget().Key(keys...).Build()).AsStrSlice()
+	if err != nil {
+		return nil, fmt.Errorf("mget task heartbeats: %w", err)
+	}
+	out := make([]TaskHeartbeat, 0, len(vals))
+	var expired []string
+	for i, v := range vals {
+		if v == "" {
+			if i < len(keys) {
+				expired = append(expired, keys[i])
+			}
+			continue
+		}
+		var hb TaskHeartbeat
+		if json.Unmarshal([]byte(v), &hb) == nil {
+			out = append(out, hb)
+		}
+	}
+	if len(expired) > 0 {
+		_ = c.raw.Do(ctx, c.raw.B().Srem().Key(taskHeartbeatIndexKey).Member(expired...).Build()).Error()
+	}
+	return out, nil
+}
+
+// StartHeartbeatLoop 在后台定时上报当前服务任务心跳至 Valkey（连接失败静默降级，不阻塞主业务）。
+func StartHeartbeatLoop(ctx context.Context, service, taskKey string, interval time.Duration, build func() TaskHeartbeat) {
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	go func() {
+		client, err := Open(ctx, LoadConfigFromEnv())
+		if err != nil {
+			return
+		}
+		defer client.Close()
+
+		push := func() {
+			hb := build()
+			hb.Service = service
+			hb.TaskKey = taskKey
+			hb.LastHeartbeatMs = time.Now().UTC().UnixMilli()
+			pCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_ = client.SetTaskHeartbeat(pCtx, hb, 60*time.Second)
+			cancel()
+		}
+		push()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				push()
+			}
+		}
+	}()
 }

@@ -16,9 +16,14 @@ const advanceSyncWatermarkMonotonic = `-- name: AdvanceSyncWatermarkMonotonic :o
 INSERT INTO collector.sync_watermarks (
     task_type, network, scope_key, last_synced_time_ms,
     earliest_covered_time_ms, status, records_synced_total,
+    is_truncated, reached_genesis, next_retry_at,
     last_run_finished_at, updated_at
 )
-VALUES ($1, $2, $3, $4, $6, 'ok', $5, NOW(), NOW())
+VALUES (
+    $1, $2, $3, $4, $8, 'ok', $5,
+    $6::boolean, $7::boolean, NULL,
+    NOW(), NOW()
+)
 ON CONFLICT (task_type, network, scope_key) DO UPDATE
 SET last_synced_time_ms = GREATEST(
         COALESCE(collector.sync_watermarks.last_synced_time_ms, 0),
@@ -31,11 +36,14 @@ SET last_synced_time_ms = GREATEST(
     END,
     status = 'ok',
     consecutive_failures = 0,
+    is_truncated = EXCLUDED.is_truncated,
+    reached_genesis = collector.sync_watermarks.reached_genesis OR EXCLUDED.reached_genesis,
+    next_retry_at = NULL,
     records_synced_total = collector.sync_watermarks.records_synced_total + EXCLUDED.records_synced_total,
     last_run_finished_at = NOW(),
     last_error = NULL,
     updated_at = NOW()
-RETURNING id, task_type, network, scope_key, last_synced_time_ms, earliest_covered_time_ms, last_cursor, status, consecutive_failures, records_synced_total, last_run_started_at, last_run_finished_at, last_error, meta_json, created_at, updated_at
+RETURNING id, task_type, network, scope_key, last_synced_time_ms, earliest_covered_time_ms, last_cursor, status, consecutive_failures, records_synced_total, last_run_started_at, last_run_finished_at, last_error, meta_json, created_at, updated_at, is_truncated, reached_genesis, next_retry_at, target_earliest_ms
 `
 
 type AdvanceSyncWatermarkMonotonicParams struct {
@@ -44,6 +52,8 @@ type AdvanceSyncWatermarkMonotonicParams struct {
 	ScopeKey              string      `json:"scope_key"`
 	LastSyncedTimeMs      pgtype.Int8 `json:"last_synced_time_ms"`
 	RecordsSyncedTotal    int64       `json:"records_synced_total"`
+	Column6               bool        `json:"column_6"`
+	Column7               bool        `json:"column_7"`
 	EarliestCoveredTimeMs pgtype.Int8 `json:"earliest_covered_time_ms"`
 }
 
@@ -54,6 +64,8 @@ func (q *Queries) AdvanceSyncWatermarkMonotonic(ctx context.Context, arg Advance
 		arg.ScopeKey,
 		arg.LastSyncedTimeMs,
 		arg.RecordsSyncedTotal,
+		arg.Column6,
+		arg.Column7,
 		arg.EarliestCoveredTimeMs,
 	)
 	var i CollectorSyncWatermark
@@ -74,6 +86,10 @@ func (q *Queries) AdvanceSyncWatermarkMonotonic(ctx context.Context, arg Advance
 		&i.MetaJson,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsTruncated,
+		&i.ReachedGenesis,
+		&i.NextRetryAt,
+		&i.TargetEarliestMs,
 	)
 	return i, err
 }
@@ -179,8 +195,54 @@ func (q *Queries) CountActiveShardHandovers(ctx context.Context, serviceName str
 	return column_1, err
 }
 
+const countActiveUniverseCoins = `-- name: CountActiveUniverseCoins :one
+SELECT COUNT(*)::bigint FROM collector.slice_universe_coins
+WHERE network = $1 AND is_active = TRUE AND is_delisted = FALSE
+`
+
+func (q *Queries) CountActiveUniverseCoins(ctx context.Context, network string) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveUniverseCoins, network)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const getIntelSourceAggregates = `-- name: GetIntelSourceAggregates :one
+SELECT
+    COUNT(*) FILTER (WHERE enabled = TRUE)::bigint AS enabled_count,
+    COUNT(*) FILTER (WHERE enabled = TRUE AND consecutive_failures = 0 AND last_success_at IS NOT NULL)::bigint AS healthy_count,
+    COUNT(*) FILTER (WHERE enabled = TRUE AND consecutive_failures > 0)::bigint AS failed_count,
+    COALESCE(SUM(total_items_synced), 0)::bigint AS total_items,
+    COALESCE(MAX(last_error) FILTER (WHERE enabled = TRUE AND consecutive_failures > 0), '')::text AS sample_error,
+    MAX(last_success_at) AS last_success_at
+FROM collector.intel_source_registry
+`
+
+type GetIntelSourceAggregatesRow struct {
+	EnabledCount  int64       `json:"enabled_count"`
+	HealthyCount  int64       `json:"healthy_count"`
+	FailedCount   int64       `json:"failed_count"`
+	TotalItems    int64       `json:"total_items"`
+	SampleError   string      `json:"sample_error"`
+	LastSuccessAt interface{} `json:"last_success_at"`
+}
+
+func (q *Queries) GetIntelSourceAggregates(ctx context.Context) (GetIntelSourceAggregatesRow, error) {
+	row := q.db.QueryRow(ctx, getIntelSourceAggregates)
+	var i GetIntelSourceAggregatesRow
+	err := row.Scan(
+		&i.EnabledCount,
+		&i.HealthyCount,
+		&i.FailedCount,
+		&i.TotalItems,
+		&i.SampleError,
+		&i.LastSuccessAt,
+	)
+	return i, err
+}
+
 const getSyncWatermark = `-- name: GetSyncWatermark :one
-SELECT id, task_type, network, scope_key, last_synced_time_ms, earliest_covered_time_ms, last_cursor, status, consecutive_failures, records_synced_total, last_run_started_at, last_run_finished_at, last_error, meta_json, created_at, updated_at FROM collector.sync_watermarks
+SELECT id, task_type, network, scope_key, last_synced_time_ms, earliest_covered_time_ms, last_cursor, status, consecutive_failures, records_synced_total, last_run_started_at, last_run_finished_at, last_error, meta_json, created_at, updated_at, is_truncated, reached_genesis, next_retry_at, target_earliest_ms FROM collector.sync_watermarks
 WHERE task_type = $1 AND network = $2 AND scope_key = $3
 `
 
@@ -210,8 +272,68 @@ func (q *Queries) GetSyncWatermark(ctx context.Context, arg GetSyncWatermarkPara
 		&i.MetaJson,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsTruncated,
+		&i.ReachedGenesis,
+		&i.NextRetryAt,
+		&i.TargetEarliestMs,
 	)
 	return i, err
+}
+
+const getSyncWatermarkAggregates = `-- name: GetSyncWatermarkAggregates :many
+SELECT
+    task_type,
+    COUNT(*) FILTER (WHERE status = 'ok')::bigint AS ok_count,
+    COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed_count,
+    COUNT(*) FILTER (WHERE is_truncated = TRUE)::bigint AS truncated_count,
+    COUNT(*) FILTER (WHERE next_retry_at IS NOT NULL AND next_retry_at > NOW())::bigint AS backoff_count,
+    COALESCE(SUM(records_synced_total), 0)::bigint AS total_records,
+    MAX(updated_at) AS last_updated_at,
+    COALESCE(MAX(last_error) FILTER (WHERE status = 'failed'), '')::text AS sample_error
+FROM collector.sync_watermarks
+WHERE network = $1
+GROUP BY task_type
+ORDER BY task_type ASC
+`
+
+type GetSyncWatermarkAggregatesRow struct {
+	TaskType       string      `json:"task_type"`
+	OkCount        int64       `json:"ok_count"`
+	FailedCount    int64       `json:"failed_count"`
+	TruncatedCount int64       `json:"truncated_count"`
+	BackoffCount   int64       `json:"backoff_count"`
+	TotalRecords   int64       `json:"total_records"`
+	LastUpdatedAt  interface{} `json:"last_updated_at"`
+	SampleError    string      `json:"sample_error"`
+}
+
+func (q *Queries) GetSyncWatermarkAggregates(ctx context.Context, network string) ([]GetSyncWatermarkAggregatesRow, error) {
+	rows, err := q.db.Query(ctx, getSyncWatermarkAggregates, network)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetSyncWatermarkAggregatesRow{}
+	for rows.Next() {
+		var i GetSyncWatermarkAggregatesRow
+		if err := rows.Scan(
+			&i.TaskType,
+			&i.OkCount,
+			&i.FailedCount,
+			&i.TruncatedCount,
+			&i.BackoffCount,
+			&i.TotalRecords,
+			&i.LastUpdatedAt,
+			&i.SampleError,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listActiveIntelAssetAliases = `-- name: ListActiveIntelAssetAliases :many
@@ -374,14 +496,129 @@ func (q *Queries) ListIntelSources(ctx context.Context) ([]CollectorIntelSourceR
 	return items, nil
 }
 
+const listPipelineProgress = `-- name: ListPipelineProgress :many
+SELECT pipeline_key, service_name, network, status, unit, completed, denominator, truncated_count, failed_count, rate_per_min, eta_seconds, rate_limit_reason, backoff_until, last_error, last_cycle_at, meta_json, updated_at FROM collector.pipeline_progress
+ORDER BY pipeline_key ASC
+`
+
+func (q *Queries) ListPipelineProgress(ctx context.Context) ([]CollectorPipelineProgress, error) {
+	rows, err := q.db.Query(ctx, listPipelineProgress)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CollectorPipelineProgress{}
+	for rows.Next() {
+		var i CollectorPipelineProgress
+		if err := rows.Scan(
+			&i.PipelineKey,
+			&i.ServiceName,
+			&i.Network,
+			&i.Status,
+			&i.Unit,
+			&i.Completed,
+			&i.Denominator,
+			&i.TruncatedCount,
+			&i.FailedCount,
+			&i.RatePerMin,
+			&i.EtaSeconds,
+			&i.RateLimitReason,
+			&i.BackoffUntil,
+			&i.LastError,
+			&i.LastCycleAt,
+			&i.MetaJson,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSyncWatermarks = `-- name: ListSyncWatermarks :many
+SELECT id, task_type, network, scope_key, last_synced_time_ms, earliest_covered_time_ms, last_cursor, status, consecutive_failures, records_synced_total, last_run_started_at, last_run_finished_at, last_error, meta_json, created_at, updated_at, is_truncated, reached_genesis, next_retry_at, target_earliest_ms FROM collector.sync_watermarks
+WHERE ($1::text = '' OR task_type = $1)
+  AND ($2::text = '' OR network = $2)
+  AND ($3::text = '' OR status = $3)
+ORDER BY updated_at DESC
+LIMIT $4 OFFSET $5
+`
+
+type ListSyncWatermarksParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+	Column3 string `json:"column_3"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+func (q *Queries) ListSyncWatermarks(ctx context.Context, arg ListSyncWatermarksParams) ([]CollectorSyncWatermark, error) {
+	rows, err := q.db.Query(ctx, listSyncWatermarks,
+		arg.Column1,
+		arg.Column2,
+		arg.Column3,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CollectorSyncWatermark{}
+	for rows.Next() {
+		var i CollectorSyncWatermark
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskType,
+			&i.Network,
+			&i.ScopeKey,
+			&i.LastSyncedTimeMs,
+			&i.EarliestCoveredTimeMs,
+			&i.LastCursor,
+			&i.Status,
+			&i.ConsecutiveFailures,
+			&i.RecordsSyncedTotal,
+			&i.LastRunStartedAt,
+			&i.LastRunFinishedAt,
+			&i.LastError,
+			&i.MetaJson,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.IsTruncated,
+			&i.ReachedGenesis,
+			&i.NextRetryAt,
+			&i.TargetEarliestMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markSyncWatermarkFailed = `-- name: MarkSyncWatermarkFailed :exec
-UPDATE collector.sync_watermarks
+INSERT INTO collector.sync_watermarks (
+    task_type, network, scope_key, status, consecutive_failures,
+    last_error, next_retry_at, last_run_finished_at, updated_at
+)
+VALUES (
+    $1, $2, $3, 'failed', 1,
+    $4, NOW() + INTERVAL '30 seconds', NOW(), NOW()
+)
+ON CONFLICT (task_type, network, scope_key) DO UPDATE
 SET status = 'failed',
-    consecutive_failures = consecutive_failures + 1,
-    last_error = $4,
+    consecutive_failures = collector.sync_watermarks.consecutive_failures + 1,
+    last_error = EXCLUDED.last_error,
+    next_retry_at = NOW() + make_interval(secs => LEAST(3600, 30 * (1 << LEAST(collector.sync_watermarks.consecutive_failures, 7)))::int),
     last_run_finished_at = NOW(),
     updated_at = NOW()
-WHERE task_type = $1 AND network = $2 AND scope_key = $3
 `
 
 type MarkSyncWatermarkFailedParams struct {
@@ -471,6 +708,79 @@ func (q *Queries) UpdateIntelSourceHealth(ctx context.Context, arg UpdateIntelSo
 		arg.Column2,
 		arg.TotalItemsSynced,
 		arg.LastError,
+	)
+	return err
+}
+
+const upsertPipelineProgress = `-- name: UpsertPipelineProgress :exec
+INSERT INTO collector.pipeline_progress (
+    pipeline_key, service_name, network, status, unit,
+    completed, denominator, truncated_count, failed_count,
+    rate_per_min, eta_seconds, rate_limit_reason, backoff_until,
+    last_error, last_cycle_at, meta_json, updated_at
+)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, $11, $7, $8,
+    $9, $12, $13, $14,
+    $15, $16, $10, NOW()
+)
+ON CONFLICT (pipeline_key) DO UPDATE
+SET service_name = EXCLUDED.service_name,
+    network = EXCLUDED.network,
+    status = EXCLUDED.status,
+    unit = EXCLUDED.unit,
+    completed = EXCLUDED.completed,
+    denominator = EXCLUDED.denominator,
+    truncated_count = EXCLUDED.truncated_count,
+    failed_count = EXCLUDED.failed_count,
+    rate_per_min = EXCLUDED.rate_per_min,
+    eta_seconds = EXCLUDED.eta_seconds,
+    rate_limit_reason = EXCLUDED.rate_limit_reason,
+    backoff_until = EXCLUDED.backoff_until,
+    last_error = EXCLUDED.last_error,
+    last_cycle_at = COALESCE(EXCLUDED.last_cycle_at, collector.pipeline_progress.last_cycle_at),
+    meta_json = EXCLUDED.meta_json,
+    updated_at = NOW()
+`
+
+type UpsertPipelineProgressParams struct {
+	PipelineKey     string             `json:"pipeline_key"`
+	ServiceName     string             `json:"service_name"`
+	Network         string             `json:"network"`
+	Status          string             `json:"status"`
+	Unit            string             `json:"unit"`
+	Completed       int64              `json:"completed"`
+	TruncatedCount  int64              `json:"truncated_count"`
+	FailedCount     int64              `json:"failed_count"`
+	RatePerMin      float64            `json:"rate_per_min"`
+	MetaJson        []byte             `json:"meta_json"`
+	Denominator     pgtype.Int8        `json:"denominator"`
+	EtaSeconds      pgtype.Int8        `json:"eta_seconds"`
+	RateLimitReason pgtype.Text        `json:"rate_limit_reason"`
+	BackoffUntil    pgtype.Timestamptz `json:"backoff_until"`
+	LastError       pgtype.Text        `json:"last_error"`
+	LastCycleAt     pgtype.Timestamptz `json:"last_cycle_at"`
+}
+
+func (q *Queries) UpsertPipelineProgress(ctx context.Context, arg UpsertPipelineProgressParams) error {
+	_, err := q.db.Exec(ctx, upsertPipelineProgress,
+		arg.PipelineKey,
+		arg.ServiceName,
+		arg.Network,
+		arg.Status,
+		arg.Unit,
+		arg.Completed,
+		arg.TruncatedCount,
+		arg.FailedCount,
+		arg.RatePerMin,
+		arg.MetaJson,
+		arg.Denominator,
+		arg.EtaSeconds,
+		arg.RateLimitReason,
+		arg.BackoffUntil,
+		arg.LastError,
+		arg.LastCycleAt,
 	)
 	return err
 }

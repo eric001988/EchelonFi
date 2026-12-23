@@ -101,12 +101,16 @@ func (a *WhaleIngestPGAdapter) LoadWatermark(ctx context.Context, key whale_inge
 }
 
 func (a *WhaleIngestPGAdapter) AdvanceWatermark(ctx context.Context, key whale_ingest.WhaleKey, syncedTimeMs int64) error {
+	return a.AdvanceWatermarkWithDelta(ctx, key, syncedTimeMs, 0)
+}
+
+func (a *WhaleIngestPGAdapter) AdvanceWatermarkWithDelta(ctx context.Context, key whale_ingest.WhaleKey, syncedTimeMs, delta int64) error {
 	if _, err := a.Store.AdvanceSyncWatermarkMonotonic(ctx, pg.AdvanceSyncWatermarkParams{
 		TaskType:           whale_ingest.WatermarkTaskType,
 		Network:            string(key.SignalNetwork),
 		ScopeKey:           strings.ToLower(key.WhaleAddress),
 		LastSyncedTimeMs:   &syncedTimeMs,
-		RecordsSyncedDelta: 0,
+		RecordsSyncedDelta: delta,
 	}); err != nil {
 		return fmt.Errorf("advance whale watermark: %w", err)
 	}

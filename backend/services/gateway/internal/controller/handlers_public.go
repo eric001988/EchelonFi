@@ -93,10 +93,14 @@ func (h *authPublicHandler) RefreshSession(ctx context.Context, req *connect.Req
 	if err != nil {
 		return nil, fmt.Errorf("vault IssueSessionToken: %w", err)
 	}
+	roles := resp.Msg.GetRoles()
+	if len(roles) == 0 {
+		roles = claims.Roles
+	}
 	return connect.NewResponse(&public.RefreshSessionResponse{
 		AccessToken: resp.Msg.GetAccessToken(),
 		ExpiresAtMs: resp.Msg.GetExpiresAtMs(),
-		Roles:       claims.Roles,
+		Roles:       roles,
 	}), nil
 }
 

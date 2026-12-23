@@ -158,6 +158,7 @@ func (b *GapBackfiller) ProcessOne(ctx context.Context, req BackfillRequest) err
 		errs     []error
 		hasError bool
 	)
+	var persistedCount int64
 	for _, raw := range fills {
 		legs, skipped, normErr := NormalizeUserFill(
 			req.Key.SignalNetwork,
@@ -189,6 +190,7 @@ func (b *GapBackfiller) ProcessOne(ctx context.Context, req BackfillRequest) err
 				errs = append(errs, fmt.Errorf("persist backfill fill tid=%d for %s: %w", leg.SourceTID, req.Key.WhaleAddress, pErr))
 				continue
 			}
+			persistedCount++
 			if leg.SignalTimeMs > maxTS {
 				maxTS = leg.SignalTimeMs
 			}
@@ -202,7 +204,15 @@ func (b *GapBackfiller) ProcessOne(ctx context.Context, req BackfillRequest) err
 		return joined
 	}
 	if maxTS > 0 {
-		if advErr := b.store.AdvanceWatermark(ctx, req.Key, maxTS); advErr != nil {
+		var advErr error
+		if ext, ok := b.store.(interface {
+			AdvanceWatermarkWithDelta(ctx context.Context, key WhaleKey, syncedTimeMs, delta int64) error
+		}); ok {
+			advErr = ext.AdvanceWatermarkWithDelta(ctx, req.Key, maxTS, persistedCount)
+		} else {
+			advErr = b.store.AdvanceWatermark(ctx, req.Key, maxTS)
+		}
+		if advErr != nil {
 			return fmt.Errorf("advance watermark after backfill for %s: %w", req.Key.WhaleAddress, advErr)
 		}
 	}

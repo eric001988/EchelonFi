@@ -16,6 +16,7 @@ import (
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
+	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/metrics"
 	"echelonfi/services/intel-scraper/internal/adapter"
 	"echelonfi/services/intel-scraper/internal/intel_scraper"
@@ -51,6 +52,11 @@ func main() {
 	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
+	valkey.StartHeartbeatLoop(hbCtx, service, "scrape_loop", 15*time.Second, func() valkey.TaskHeartbeat {
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "多源市场情报抓取与分类"}
+	})
 
 	workerCfg := intel_scraper.Config{
 		Network:              config.String("ECHELON_NETWORK", intel_scraper.DefaultNetwork),

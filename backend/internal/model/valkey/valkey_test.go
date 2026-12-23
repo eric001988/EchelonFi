@@ -162,3 +162,40 @@ func TestAlertDedupRateLimitAndStreamTicket(t *testing.T) {
 		t.Fatalf("second ConsumeStreamTicket err = %v, want ErrTicketNotFound", err)
 	}
 }
+
+func TestTaskHeartbeatRoundtrip(t *testing.T) {
+	c := openTestClient(t)
+	ctx := context.Background()
+	svc := "test-svc-" + randPrefix(t)
+	total := int64(100)
+	hb := TaskHeartbeat{
+		Service:       svc,
+		TaskKey:       "loop",
+		State:         "running",
+		CurrentBatch:  "batch-1",
+		ProgressDone:  42,
+		ProgressTotal: &total,
+		RatePerMin:    12.5,
+	}
+	if err := c.SetTaskHeartbeat(ctx, hb, 30*time.Second); err != nil {
+		t.Fatalf("SetTaskHeartbeat failed: %v", err)
+	}
+	defer func() { _ = c.Delete(ctx, taskHeartbeatPrefix+svc+":loop") }()
+
+	list, err := c.ListTaskHeartbeats(ctx)
+	if err != nil {
+		t.Fatalf("ListTaskHeartbeats failed: %v", err)
+	}
+	var found bool
+	for _, item := range list {
+		if item.Service == svc && item.TaskKey == "loop" {
+			found = true
+			if item.ProgressDone != 42 || item.ProgressTotal == nil || *item.ProgressTotal != 100 || item.State != "running" {
+				t.Fatalf("unexpected heartbeat: %+v", item)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected heartbeat for %s in %+v", svc, list)
+	}
+}

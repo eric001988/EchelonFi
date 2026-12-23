@@ -12,6 +12,26 @@ SELECT * FROM vault.users WHERE id = $1;
 -- name: GetUserByLoginAddress :one
 SELECT * FROM vault.users WHERE login_address = LOWER($1);
 
+-- name: UpdateUserRole :one
+UPDATE vault.users
+SET role = $2,
+    updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
+-- name: SyncAdminWallets :exec
+UPDATE vault.users
+SET role = CASE
+        WHEN LOWER(login_address) = ANY($1::text[]) THEN 'admin'
+        ELSE 'user'
+    END,
+    updated_at = NOW()
+WHERE role IN ('admin', 'user')
+  AND role IS DISTINCT FROM CASE
+        WHEN LOWER(login_address) = ANY($1::text[]) THEN 'admin'
+        ELSE 'user'
+    END;
+
 -- name: InsertSiweNonce :one
 INSERT INTO vault.siwe_nonces (nonce, address, chain_id, expires_at)
 VALUES ($1, LOWER($2), $3, $4)

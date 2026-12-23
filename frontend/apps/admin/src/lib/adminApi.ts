@@ -10,17 +10,30 @@ import type {
   AdminSnapshot,
   AlertEventView,
   AlertSeverity,
+  BacktestJobProgressView,
+  BuilderFeeConfigView,
+  BusinessOverviewView,
   DeadLetterView,
   DiskWatermarkView,
   ExperimentRoundView,
   IntelSourceView,
   IntelTaxonomyView,
+  LiveTaskView,
+  NatsStreamView,
+  NetworkBusinessSummaryView,
   NetworkModeLabel,
+  OutboxSummaryView,
+  PagedResult,
+  PipelineProgressView,
   PromptCacheEntryView,
   PromptSkillView,
   ProposalStatus,
   ProposalView,
+  RadarCandidateAdminView,
+  RadarFunnelView,
+  RadarPoolEventView,
   RulesetView,
+  RuntimeActivityView,
   RuntimeConfigView,
   ServiceHealthCode,
   ServiceStatusView,
@@ -211,10 +224,18 @@ export interface SnapshotLoadResult {
   readonly warning?: string;
   readonly errors: readonly string[];
   readonly unauthorized?: boolean;
+  readonly forbidden?: boolean;
 }
 
 function isUnauthorizedError(reason: unknown): boolean {
   return Boolean(reason && typeof reason === "object" && (reason as RpcError).status === 401);
+}
+
+function isForbiddenError(reason: unknown): boolean {
+  if (!reason || typeof reason !== "object") return false;
+  if ((reason as RpcError).status === 403) return true;
+  const msg = reason instanceof Error ? reason.message.toLowerCase() : "";
+  return msg.includes("admin role required") || msg.includes("permission_denied");
 }
 
 function formatSettledError(label: string, reason: unknown): string {
@@ -271,12 +292,6 @@ export async function fetchAdminSnapshot(accessToken?: string): Promise<Snapshot
       {},
       accessToken,
     ),
-    callConnectJson<{ rounds?: RawRecord[] }>(
-      ADMIN_OPS_ROUTES.listExperimentRounds,
-      {},
-      accessToken,
-    ),
-    callConnectJson<{ proposals?: RawRecord[] }>(ADMIN_OPS_ROUTES.listProposals, {}, accessToken),
     callConnectJson<{ alerts?: RawRecord[] }>(ADMIN_OPS_ROUTES.listAlertEvents, {}, accessToken),
     callConnectJson<{ items?: RawRecord[] }>(ADMIN_OPS_ROUTES.listDeadLetters, {}, accessToken),
   ]);
@@ -291,17 +306,17 @@ export async function fetchAdminSnapshot(accessToken?: string): Promise<Snapshot
     "ListRuntimeConfigs",
     "ListPromptSkills",
     "ListPromptCacheEntries",
-    "ListExperimentRounds",
-    "ListProposals",
     "ListAlertEvents",
     "ListDeadLetters",
   ];
 
   let unauthorized = false;
+  let forbidden = false;
   const errors: string[] = [];
   results.forEach((res, idx) => {
     if (res.status === "rejected") {
       if (isUnauthorizedError(res.reason)) unauthorized = true;
+      if (isForbiddenError(res.reason)) forbidden = true;
       errors.push(formatSettledError(labels[idx] ?? "RPC", res.reason));
     }
   });
@@ -312,7 +327,16 @@ export async function fetchAdminSnapshot(accessToken?: string): Promise<Snapshot
       source: "error",
       errors,
       unauthorized: true,
-      warning: "管理员会话已失效或无权限（401），请重新登录。",
+      warning: "管理员会话已失效（401），请重新登录。",
+    };
+  }
+  if (forbidden) {
+    return {
+      snapshot: empty,
+      source: "error",
+      errors,
+      forbidden: true,
+      warning: "当前钱包未授予管理员权限（403），请联系管理员将其加入 ADMIN_WALLETS 白名单后重新签名。",
     };
   }
 
@@ -333,10 +357,10 @@ export async function fetchAdminSnapshot(accessToken?: string): Promise<Snapshot
   const configsResp = pick<{ configs?: RawRecord[] }>(6, {});
   const skillsResp = pick<{ skills?: RawRecord[] }>(7, {});
   const cacheResp = pick<{ entries?: RawRecord[] }>(8, {});
-  const experimentsResp = pick<{ rounds?: RawRecord[] }>(9, {});
-  const proposalsResp = pick<{ proposals?: RawRecord[] }>(10, {});
-  const alertsResp = pick<{ alerts?: RawRecord[] }>(11, {});
-  const dlqResp = pick<{ items?: RawRecord[] }>(12, {});
+  const alertsResp = pick<{ alerts?: RawRecord[] }>(9, {});
+  const dlqResp = pick<{ items?: RawRecord[] }>(10, {});
+  const experimentsResp: { rounds?: RawRecord[] } = {};
+  const proposalsResp: { proposals?: RawRecord[] } = {};
 
   const services: ServiceStatusView[] = (sysStatus.services ?? []).map((s) => ({
     serviceName: String(s.serviceName ?? "unknown"),
@@ -505,7 +529,7 @@ export async function fetchAdminSnapshot(accessToken?: string): Promise<Snapshot
     category: String(a.category ?? ""),
     title: String(a.title ?? ""),
     summary: String(a.summary ?? ""),
-    status: a.status === "acknowledged" || a.status === "resolved" ? a.status : "open",
+    status: a.status === "acknowledged" || a.status === "resolved" ? a.status : "firing",
     occurrenceCount: parseNumber(a.occurrenceCount, 1),
     suppressedCount: parseNumber(a.suppressedCount),
     acknowledgedBy: String(a.acknowledgedBy ?? ""),
@@ -523,7 +547,8 @@ export async function fetchAdminSnapshot(accessToken?: string): Promise<Snapshot
     schemaFingerprint: String(d.schemaFingerprint ?? ""),
     failureReason: String(d.failureReason ?? ""),
     deliverCount: parseNumber(d.deliverCount, 1),
-    status: d.status === "replayed" || d.status === "discarded" ? d.status : "pending",
+    status:
+      d.status === "replayed" || d.status === "ignored" || d.status === "open" ? d.status : "open",
     replayedBy: String(d.replayedBy ?? ""),
     createdAtMs: parseNumber(d.createdAtMs),
     replayedAtMs: parseNumber(d.replayedAtMs),
@@ -732,4 +757,675 @@ export const adminMutations = {
       buildForceRotateAgentPayload(params),
       accessToken,
     ),
+
+  updateBuilderFeeConfig: (
+    params: UpdateBuilderFeeConfigParams,
+    accessToken?: string,
+  ) => updateBuilderFeeConfig(params, accessToken),
 };
+
+export const BUILDER_FEE_NAMESPACE_PREFIX = "engine.builder_fee.";
+
+export function isBuilderFeeNamespace(ns: string): boolean {
+  return ns.trim().startsWith(BUILDER_FEE_NAMESPACE_PREFIX);
+}
+
+export function validateBuilderAddressDraft(
+  raw: string,
+  otherNetworkAddress?: string,
+): { readonly valid: boolean; readonly error?: string; readonly normalized?: string } {
+  const addr = raw.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) {
+    return { valid: false, error: "地址格式无效，须为 42 位 0x 开头的十六进制地址" };
+  }
+  const lower = addr.toLowerCase();
+  if (lower === "0x0000000000000000000000000000000000000000") {
+    return { valid: false, error: "禁止将收款地址设置为零地址" };
+  }
+  if (lower === "0x000000000000000000000000000000000000dead") {
+    return { valid: false, error: "禁止将收款地址设置为销毁地址" };
+  }
+  if (
+    otherNetworkAddress &&
+    otherNetworkAddress.trim() !== "" &&
+    otherNetworkAddress.trim().toLowerCase() === lower
+  ) {
+    return { valid: false, error: "禁止与另一网络复用同一 Builder 收款地址" };
+  }
+  return { valid: true, normalized: addr };
+}
+
+export function buildBuilderFeeSignMessage(params: {
+  readonly network: "mainnet" | "testnet";
+  readonly enabled: boolean;
+  readonly activeAddress: string;
+  readonly feeTenthsBps: number;
+  readonly graceDays: number;
+  readonly forceRevokePrevious: boolean;
+  readonly expectedConfigDigest: string;
+  readonly timestampIso?: string;
+}): string {
+  const ts = params.timestampIso ?? new Date().toISOString();
+  return [
+    "EchelonFi Builder Fee Config Change Confirmation",
+    `network: ${params.network}`,
+    `enabled: ${params.enabled ? "true" : "false"}`,
+    `active_address: ${params.activeAddress.trim()}`,
+    `fee_tenths_bps: ${params.feeTenthsBps}`,
+    `grace_days: ${params.graceDays}`,
+    `force_revoke_previous: ${params.forceRevokePrevious ? "true" : "false"}`,
+    `expected_config_digest: ${params.expectedConfigDigest}`,
+    `timestamp: ${ts}`,
+  ].join("\n");
+}
+
+export interface UpdateBuilderFeeConfigParams {
+  readonly executionNetwork: NetworkModeLabel;
+  readonly enabled: boolean;
+  readonly activeAddress: string;
+  readonly feeTenthsBps: number;
+  readonly graceDays: number;
+  readonly forceRevokePrevious: boolean;
+  readonly expectedConfigDigest: string;
+  readonly reason: string;
+  readonly adminSignMessage: string;
+  readonly adminSignature: string;
+  readonly idempotencyKey?: string;
+}
+
+export function buildUpdateBuilderFeePayload(
+  params: UpdateBuilderFeeConfigParams,
+): Record<string, unknown> {
+  return {
+    executionNetwork: params.executionNetwork,
+    enabled: params.enabled,
+    activeAddress: params.activeAddress.trim(),
+    feeTenthsBps: params.feeTenthsBps,
+    graceDays: params.graceDays,
+    forceRevokePrevious: params.forceRevokePrevious,
+    expectedConfigDigest: params.expectedConfigDigest,
+    reason: params.reason.trim(),
+    adminSignMessage: params.adminSignMessage,
+    adminSignature: params.adminSignature.trim(),
+    idempotencyKey: params.idempotencyKey ?? makeIdempotencyKey("builder-fee-cfg"),
+  };
+}
+
+function mapNetworkMode(raw: unknown, fallback: NetworkModeLabel): NetworkModeLabel {
+  const s = String(raw ?? "");
+  if (s.includes("TESTNET") || raw === 2) return "NETWORK_MODE_TESTNET";
+  if (s.includes("MAINNET") || raw === 1) return "NETWORK_MODE_MAINNET";
+  return fallback;
+}
+
+function mapBuilderFeeConfig(
+  raw: RawRecord | undefined,
+  fallbackNet: NetworkModeLabel,
+): BuilderFeeConfigView | null {
+  if (!raw) return null;
+  const prevRaw = Array.isArray(raw.previousAddresses) ? raw.previousAddresses : [];
+  return {
+    executionNetwork: mapNetworkMode(raw.executionNetwork, fallbackNet),
+    enabled: Boolean(raw.enabled),
+    activeAddress: String(raw.activeAddress ?? ""),
+    previousAddresses: prevRaw.map((v) => String(v)),
+    feeTenthsBps: parseNumber(raw.feeTenthsBps),
+    graceDays: parseNumber(raw.graceDays, 60),
+    configDigest: String(raw.configDigest ?? ""),
+    updatedBy: String(raw.updatedBy ?? ""),
+    activatedAtMs: parseNumber(raw.activatedAtMs),
+  };
+}
+
+function mapNetworkBusinessSummary(
+  raw: RawRecord | undefined,
+  fallbackNet: NetworkModeLabel,
+): NetworkBusinessSummaryView {
+  const cfgRaw =
+    raw?.builderFeeConfig && typeof raw.builderFeeConfig === "object"
+      ? (raw.builderFeeConfig as RawRecord)
+      : undefined;
+  return {
+    executionNetwork: mapNetworkMode(raw?.executionNetwork, fallbackNet),
+    executionsSyncReady: Boolean(raw?.executionsSyncReady),
+    executionCount: parseNumber(raw?.executionCount),
+    totalVolumeUsdc: String(raw?.totalVolumeUsdc ?? "0"),
+    totalFeeUsdc: String(raw?.totalFeeUsdc ?? "0"),
+    totalBuilderFeeUsdc: String(raw?.totalBuilderFeeUsdc ?? "0"),
+    activeSubscriptions: parseNumber(raw?.activeSubscriptions),
+    uniqueActiveAccounts: parseNumber(raw?.uniqueActiveAccounts),
+    configuredMarginUsdc: String(raw?.configuredMarginUsdc ?? "0"),
+    builderFeeConfig: mapBuilderFeeConfig(cfgRaw, fallbackNet),
+    chainClaimedRewardsUsdc: String(raw?.chainClaimedRewardsUsdc ?? "0"),
+    chainUnclaimedRewardsUsdc: String(raw?.chainUnclaimedRewardsUsdc ?? "0"),
+    chainBuilderRewardsUsdc: String(raw?.chainBuilderRewardsUsdc ?? "0"),
+    builderAccountValueUsdc: String(raw?.builderAccountValueUsdc ?? "0"),
+    builderAbstraction: String(raw?.builderAbstraction ?? ""),
+    builderAccountHealthy: Boolean(raw?.builderAccountHealthy),
+    reconcileError: String(raw?.reconcileError ?? ""),
+    approvalApprovedCurrent: parseNumber(raw?.approvalApprovedCurrent),
+    approvalApprovedLegacy: parseNumber(raw?.approvalApprovedLegacy),
+    approvalUnapproved: parseNumber(raw?.approvalUnapproved),
+    totalOrderCount: parseNumber(raw?.totalOrderCount),
+  };
+}
+
+export async function fetchBusinessOverview(
+  accessToken: string,
+  windowHours = 0,
+): Promise<BusinessOverviewView> {
+  const resp = await callConnectJson<{
+    mainnet?: RawRecord;
+    testnet?: RawRecord;
+    observedAtMs?: unknown;
+  }>(ADMIN_OPS_ROUTES.getBusinessOverview, { windowHours }, accessToken);
+  return {
+    mainnet: mapNetworkBusinessSummary(resp.mainnet, "NETWORK_MODE_MAINNET"),
+    testnet: mapNetworkBusinessSummary(resp.testnet, "NETWORK_MODE_TESTNET"),
+    observedAtMs: parseNumber(resp.observedAtMs, Date.now()),
+  };
+}
+
+export async function updateBuilderFeeConfig(
+  params: UpdateBuilderFeeConfigParams,
+  accessToken?: string,
+): Promise<{
+  readonly config: BuilderFeeConfigView | null;
+  readonly auditEventId: string;
+  readonly alertFired: boolean;
+  readonly updatedAtMs: number;
+}> {
+  const resp = await callConnectJson<{
+    config?: RawRecord;
+    auditEventId?: string;
+    alertFired?: boolean;
+    updatedAtMs?: unknown;
+  }>(ADMIN_OPS_ROUTES.updateBuilderFeeConfig, buildUpdateBuilderFeePayload(params), accessToken);
+  return {
+    config: mapBuilderFeeConfig(resp.config, params.executionNetwork),
+    auditEventId: String(resp.auditEventId ?? ""),
+    alertFired: Boolean(resp.alertFired),
+    updatedAtMs: parseNumber(resp.updatedAtMs, Date.now()),
+  };
+}
+
+export async function fetchRuntimeActivity(accessToken: string): Promise<RuntimeActivityView> {
+  const resp = await callConnectJson<{
+    pipelines?: RawRecord[];
+    liveTasks?: RawRecord[];
+    natsStreams?: RawRecord[];
+    outboxSummary?: RawRecord;
+    backtestJobs?: RawRecord[];
+    observedAtMs?: unknown;
+  }>(ADMIN_OPS_ROUTES.getRuntimeActivity, {}, accessToken);
+
+  const pipelines: PipelineProgressView[] = (resp.pipelines ?? []).map((p) => ({
+    pipelineKey: String(p.pipelineKey ?? ""),
+    label: String(p.label ?? ""),
+    serviceName: String(p.serviceName ?? ""),
+    network: String(p.network ?? "mainnet"),
+    status: String(p.status ?? "idle"),
+    unit: String(p.unit ?? ""),
+    completed: parseNumber(p.completed),
+    denominator: parseNumber(p.denominator),
+    hasDenominator: Boolean(p.hasDenominator),
+    truncatedCount: parseNumber(p.truncatedCount),
+    failedCount: parseNumber(p.failedCount),
+    ratePerMin: parseNumber(p.ratePerMin),
+    etaSeconds: parseNumber(p.etaSeconds),
+    hasEta: Boolean(p.hasEta),
+    rateLimitReason: String(p.rateLimitReason ?? ""),
+    backoffUntilMs: parseNumber(p.backoffUntilMs),
+    lastError: String(p.lastError ?? ""),
+    lastCycleAtMs: parseNumber(p.lastCycleAtMs),
+    updatedAtMs: parseNumber(p.updatedAtMs),
+    metaJson: String(p.metaJson ?? "{}"),
+  }));
+
+  const liveTasks: LiveTaskView[] = (resp.liveTasks ?? []).map((t) => ({
+    service: String(t.service ?? ""),
+    taskKey: String(t.taskKey ?? ""),
+    state: String(t.state ?? "idle"),
+    currentBatch: String(t.currentBatch ?? ""),
+    progressDone: parseNumber(t.progressDone),
+    progressTotal: parseNumber(t.progressTotal),
+    hasTotal: Boolean(t.hasTotal),
+    ratePerMin: parseNumber(t.ratePerMin),
+    backlog: parseNumber(t.backlog),
+    lastHeartbeatMs: parseNumber(t.lastHeartbeatMs),
+    lastSuccessMs: parseNumber(t.lastSuccessMs),
+    lastError: String(t.lastError ?? ""),
+    retryBackoffUntilMs: parseNumber(t.retryBackoffUntilMs),
+  }));
+
+  const natsStreams: NatsStreamView[] = (resp.natsStreams ?? []).map((s) => ({
+    name: String(s.name ?? ""),
+    messages: parseNumber(s.messages),
+    bytes: parseNumber(s.bytes),
+    consumers: (Array.isArray(s.consumers) ? s.consumers : []).map((c) => {
+      const cr = c as RawRecord;
+      return {
+        name: String(cr.name ?? ""),
+        numPending: parseNumber(cr.numPending),
+        numAckPending: parseNumber(cr.numAckPending),
+        numRedelivered: parseNumber(cr.numRedelivered),
+        numWaiting: parseNumber(cr.numWaiting),
+        isOrphan: Boolean(cr.isOrphan),
+      };
+    }),
+  }));
+
+  const outboxSummary: OutboxSummaryView | null = resp.outboxSummary
+    ? {
+        pendingCount: parseNumber(resp.outboxSummary.pendingCount),
+        sendingCount: parseNumber(resp.outboxSummary.sendingCount),
+        deadCount: parseNumber(resp.outboxSummary.deadCount),
+        oldestPendingSec: parseNumber(resp.outboxSummary.oldestPendingSec),
+      }
+    : null;
+
+  const backtestJobs: BacktestJobProgressView[] = (resp.backtestJobs ?? []).map((j) => ({
+    jobId: String(j.jobId ?? ""),
+    name: String(j.name ?? ""),
+    network: String(j.network ?? ""),
+    status: String(j.status ?? ""),
+    progressPct: String(j.progressPct ?? "0"),
+    processedEvents: parseNumber(j.processedEvents),
+    totalEventsEst: parseNumber(j.totalEventsEst),
+    ownerInstanceId: String(j.ownerInstanceId ?? ""),
+    errorMessage: String(j.errorMessage ?? ""),
+    updatedAtMs: parseNumber(j.updatedAtMs),
+  }));
+
+  return {
+    pipelines,
+    liveTasks,
+    natsStreams,
+    outboxSummary,
+    backtestJobs,
+    observedAtMs: parseNumber(resp.observedAtMs, Date.now()),
+  };
+}
+
+export async function fetchRadarFunnel(
+  accessToken: string,
+  signalNetwork: NetworkModeLabel = "NETWORK_MODE_MAINNET",
+): Promise<RadarFunnelView> {
+  const resp = await callConnectJson<RawRecord>(
+    ADMIN_RADAR_ROUTES.getRadarFunnel,
+    { signalNetwork },
+    accessToken,
+  );
+  return {
+    totalCandidates: parseNumber(resp.totalCandidates),
+    discovered: parseNumber(resp.discovered),
+    l2Pruned: parseNumber(resp.l2Pruned),
+    l2Passed: parseNumber(resp.l2Passed),
+    backfilled: parseNumber(resp.backfilled),
+    pendingEval: parseNumber(resp.pendingEval),
+    l3Rejected: parseNumber(resp.l3Rejected),
+    l41hRejected: parseNumber(resp.l41hRejected ?? resp.l4_1hRejected),
+    l415mRejected: parseNumber(resp.l415mRejected ?? resp.l4_15mRejected),
+    whitelistedTotal: parseNumber(resp.whitelistedTotal),
+    forwardKoi: parseNumber(resp.forwardKoi),
+    reverseBeacon: parseNumber(resp.reverseBeacon),
+    forwardRetained: parseNumber(resp.forwardRetained),
+    reverseRetained: parseNumber(resp.reverseRetained),
+    demotedTotal: parseNumber(resp.demotedTotal),
+    eliminatedTotal: parseNumber(resp.eliminatedTotal),
+    sources: (Array.isArray(resp.sources) ? resp.sources : []).map((s) => {
+      const sr = s as RawRecord;
+      return { source: String(sr.source ?? ""), count: parseNumber(sr.count) };
+    }),
+    topRejectReasons: (Array.isArray(resp.topRejectReasons) ? resp.topRejectReasons : []).map(
+      (r) => {
+        const rr = r as RawRecord;
+        return {
+          reason: String(rr.reason ?? ""),
+          stage: String(rr.stage ?? ""),
+          count: parseNumber(rr.count),
+        };
+      },
+    ),
+    rescoreProgressDone: parseNumber(resp.rescoreProgressDone),
+    rescoreProgressTotal: parseNumber(resp.rescoreProgressTotal),
+    rescoreState: String(resp.rescoreState ?? "idle"),
+    rescoreRatePerMin: parseNumber(resp.rescoreRatePerMin),
+    observedAtMs: parseNumber(resp.observedAtMs, Date.now()),
+  };
+}
+
+export interface ListRadarCandidatesParams {
+  readonly signalNetwork?: NetworkModeLabel;
+  readonly backfillStatusFilter?: string;
+  readonly antiCheatStatusFilter?: string;
+  readonly sourceFilter?: string;
+  readonly addressQuery?: string;
+  readonly limit?: number;
+  readonly cursor?: string;
+}
+
+export async function fetchRadarCandidates(
+  params: ListRadarCandidatesParams,
+  accessToken: string,
+): Promise<PagedResult<RadarCandidateAdminView>> {
+  const resp = await callConnectJson<{
+    candidates?: RawRecord[];
+    pagination?: RawRecord;
+  }>(
+    ADMIN_RADAR_ROUTES.listRadarCandidates,
+    {
+      signalNetwork: params.signalNetwork ?? "NETWORK_MODE_MAINNET",
+      backfillStatusFilter: params.backfillStatusFilter ?? "",
+      antiCheatStatusFilter: params.antiCheatStatusFilter ?? "",
+      sourceFilter: params.sourceFilter ?? "",
+      addressQuery: params.addressQuery ?? "",
+      pagination: { limit: params.limit ?? 30, cursor: params.cursor ?? "" },
+    },
+    accessToken,
+  );
+  const pg = resp.pagination ?? {};
+  return {
+    items: (resp.candidates ?? []).map((c) => ({
+      network: String(c.network ?? "mainnet"),
+      address: String(c.address ?? ""),
+      discoverySource: String(c.discoverySource ?? ""),
+      backfillStatus: String(c.backfillStatus ?? ""),
+      antiCheatStatus: String(c.antiCheatStatus ?? ""),
+      primaryReason: String(c.primaryReason ?? ""),
+      fillsCount90d: parseNumber(c.fillsCount90d ?? c.fillsCount_90d),
+      fillsTruncated: Boolean(c.fillsTruncated),
+      priorityScore: parseNumber(c.priorityScore),
+      copyabilityScore: parseNumber(c.copyabilityScore),
+      styleTag: String(c.styleTag ?? ""),
+      whaleStatus: String(c.whaleStatus ?? ""),
+      followDirection: String(c.followDirection ?? ""),
+      whaleTier: String(c.whaleTier ?? ""),
+      metricsSnapshotJson: String(c.metricsSnapshotJson ?? "{}"),
+      lastEvaluatedAtMs: parseNumber(c.lastEvaluatedAtMs),
+      updatedAtMs: parseNumber(c.updatedAtMs),
+    })),
+    totalCount: parseNumber(pg.totalCount),
+    hasMore: Boolean(pg.hasMore),
+    nextCursor: String(pg.nextCursor ?? ""),
+  };
+}
+
+export interface ListRadarPoolEventsParams {
+  readonly signalNetwork?: NetworkModeLabel;
+  readonly eventTypeFilter?: string;
+  readonly addressQuery?: string;
+  readonly limit?: number;
+  readonly cursor?: string;
+}
+
+export async function fetchRadarPoolEvents(
+  params: ListRadarPoolEventsParams,
+  accessToken: string,
+): Promise<PagedResult<RadarPoolEventView>> {
+  const resp = await callConnectJson<{
+    events?: RawRecord[];
+    pagination?: RawRecord;
+  }>(
+    ADMIN_RADAR_ROUTES.listRadarPoolEvents,
+    {
+      signalNetwork: params.signalNetwork ?? "NETWORK_MODE_MAINNET",
+      eventTypeFilter: params.eventTypeFilter ?? "",
+      addressQuery: params.addressQuery ?? "",
+      pagination: { limit: params.limit ?? 30, cursor: params.cursor ?? "" },
+    },
+    accessToken,
+  );
+  const pg = resp.pagination ?? {};
+  return {
+    items: (resp.events ?? []).map((e) => ({
+      eventId: String(e.eventId ?? ""),
+      network: String(e.network ?? "mainnet"),
+      address: String(e.address ?? ""),
+      eventType: String(e.eventType ?? ""),
+      fromStatus: String(e.fromStatus ?? ""),
+      toStatus: String(e.toStatus ?? ""),
+      fromDirection: String(e.fromDirection ?? ""),
+      toDirection: String(e.toDirection ?? ""),
+      tier: String(e.tier ?? ""),
+      primaryReason: String(e.primaryReason ?? ""),
+      keyMetricsJson: String(e.keyMetricsJson ?? "{}"),
+      createdAtMs: parseNumber(e.createdAtMs),
+    })),
+    totalCount: parseNumber(pg.totalCount),
+    hasMore: Boolean(pg.hasMore),
+    nextCursor: String(pg.nextCursor ?? ""),
+  };
+}
+
+export async function fetchSystemStatusOnly(accessToken: string): Promise<{
+  readonly services: readonly ServiceStatusView[];
+  readonly disks: readonly DiskWatermarkView[];
+  readonly observedAtMs: number;
+}> {
+  const sysStatus = await callConnectJson<{
+    services?: RawRecord[];
+    disks?: RawRecord[];
+    observedAtMs?: unknown;
+  }>(ADMIN_OPS_ROUTES.getSystemStatus, {}, accessToken);
+  return {
+    observedAtMs: parseNumber(sysStatus.observedAtMs, Date.now()),
+    services: (sysStatus.services ?? []).map((s) => ({
+      serviceName: String(s.serviceName ?? "unknown"),
+      instanceId: String(s.instanceId ?? "—"),
+      status: mapServiceStatus(s.status),
+      buildSha: String(s.buildSha ?? "—"),
+      configDigest: String(s.configDigest ?? "—"),
+      startedAtMs: parseNumber(s.startedAtMs),
+      version: s.version ? String(s.version) : undefined,
+    })),
+    disks: (sysStatus.disks ?? []).map((d) => {
+      const rawHost = d.hostFreePct;
+      const hostFreePct =
+        rawHost !== undefined && rawHost !== null && String(rawHost).trim() !== ""
+          ? parseNumber(rawHost)
+          : null;
+      return normalizeDiskWatermark({
+        diskName: String(d.diskName ?? "disk"),
+        mountPath: String(d.mountPath ?? "/"),
+        totalBytes: parseNumber(d.totalBytes),
+        freeBytes: parseNumber(d.freeBytes),
+        chFreePct: parseNumber(d.chFreePct, parseNumber(d.effectiveFreePct, 0)),
+        hostFreePct,
+      });
+    }),
+  };
+}
+
+export async function fetchPipelineMeta(accessToken: string): Promise<{
+  readonly tables: readonly TableStorageView[];
+  readonly disks: readonly DiskWatermarkView[];
+  readonly watermarks: readonly SyncWatermarkView[];
+  readonly intelSources: readonly IntelSourceView[];
+  readonly intelTaxonomies: readonly IntelTaxonomyView[];
+}> {
+  const [coverage, syncStatus, sourcesResp, taxonomyResp] = await Promise.all([
+    callConnectJson<{ tables?: RawRecord[]; disks?: RawRecord[] }>(
+      ADMIN_OPS_ROUTES.getDataCoverage,
+      { databaseFilter: "echelonfi" },
+      accessToken,
+    ),
+    callConnectJson<{ watermarks?: RawRecord[] }>(ADMIN_OPS_ROUTES.getSyncStatus, {}, accessToken),
+    callConnectJson<{ sources?: RawRecord[] }>(ADMIN_INTEL_ROUTES.listIntelSources, {}, accessToken),
+    callConnectJson<{ items?: RawRecord[] }>(ADMIN_INTEL_ROUTES.listIntelTaxonomy, {}, accessToken),
+  ]);
+  return {
+    disks: (coverage.disks ?? []).map((d) => {
+      const rawHost = d.hostFreePct;
+      const hostFreePct =
+        rawHost !== undefined && rawHost !== null && String(rawHost).trim() !== ""
+          ? parseNumber(rawHost)
+          : null;
+      return normalizeDiskWatermark({
+        diskName: String(d.diskName ?? "disk"),
+        mountPath: String(d.mountPath ?? "/"),
+        totalBytes: parseNumber(d.totalBytes),
+        freeBytes: parseNumber(d.freeBytes),
+        chFreePct: parseNumber(d.chFreePct, parseNumber(d.effectiveFreePct, 0)),
+        hostFreePct,
+      });
+    }),
+    tables: (coverage.tables ?? []).map((t) => ({
+      database: String(t.database ?? "echelonfi"),
+      tableName: String(t.tableName ?? "—"),
+      approxRows: parseNumber(t.approxRows),
+      bytesOnDisk: parseNumber(t.bytesOnDisk),
+      bytesUncompressed: parseNumber(t.bytesUncompressed),
+      compressRatio: String(t.compressRatio ?? "—"),
+      activeParts: parseNumber(t.activeParts),
+      minPartitionTimeMs: parseNumber(t.minPartitionTimeMs),
+      maxPartitionTimeMs: parseNumber(t.maxPartitionTimeMs),
+      lastModifiedAtMs: parseNumber(t.lastModifiedAtMs),
+    })),
+    watermarks: (syncStatus.watermarks ?? []).map((w) => ({
+      taskType: String(w.taskType ?? "—"),
+      shardId: String(w.shardId ?? "global"),
+      network: String(w.network ?? "NETWORK_MODE_MAINNET") as NetworkModeLabel,
+      watermarkTimeMs: parseNumber(w.watermarkTimeMs),
+      ownerInstanceId: String(w.ownerInstanceId ?? "—"),
+      leaseExpiresAtMs: parseNumber(w.leaseExpiresAtMs),
+      updatedAtMs: parseNumber(w.updatedAtMs),
+    })),
+    intelSources: (sourcesResp.sources ?? []).map((s) => ({
+      sourceKey: String(s.sourceKey ?? ""),
+      sourceCategory: String(s.sourceCategory ?? "general"),
+      lang: String(s.lang ?? "en"),
+      sourceUrl: String(s.sourceUrl ?? ""),
+      pollIntervalSec: parseNumber(s.pollIntervalSec, 60),
+      pubLagMs: parseNumber(s.pubLagMs),
+      enabled: Boolean(s.enabled),
+      lastStatus: String(s.lastStatus ?? "unknown"),
+      lastFetchedAtMs: parseNumber(s.lastFetchedAtMs),
+    })),
+    intelTaxonomies: (taxonomyResp.items ?? []).map((t) => ({
+      eventCategory: String(t.eventCategory ?? ""),
+      defaultImpactScope: String(t.defaultImpactScope ?? "market_wide"),
+      defaultPubLagMs: parseNumber(t.defaultPubLagMs),
+      riskWeight: String(t.riskWeight ?? "0"),
+      defaultSeverity: String(t.defaultSeverity ?? "P2"),
+      isActive: Boolean(t.isActive),
+    })),
+  };
+}
+
+export async function fetchRadarRulesetsOnly(
+  accessToken: string,
+): Promise<readonly RulesetView[]> {
+  const resp = await callConnectJson<{ rulesets?: RawRecord[] }>(
+    ADMIN_RADAR_ROUTES.listFilterRulesets,
+    {},
+    accessToken,
+  );
+  return (resp.rulesets ?? []).map((r) => ({
+    rulesetHash: String(r.rulesetHash ?? ""),
+    name: String(r.name ?? "未命名规则集"),
+    description: String(r.description ?? ""),
+    status: String(r.status ?? "draft"),
+    preFilterConfigJson: String(r.preFilterConfigJson ?? "{}"),
+    antiCheatThresholdsJson: String(r.antiCheatThresholdsJson ?? "{}"),
+    copyabilityWeightsJson: String(r.copyabilityWeightsJson ?? "{}"),
+    styleClassifierConfigJson: String(r.styleClassifierConfigJson ?? "{}"),
+    oosValidationSummaryJson: String(r.oosValidationSummaryJson ?? "{}"),
+    parentHash: String(r.parentHash ?? ""),
+    activatedAtMs: parseNumber(r.activatedAtMs),
+    createdAtMs: parseNumber(r.createdAtMs),
+  }));
+}
+
+export async function fetchOpsGovernance(accessToken: string): Promise<{
+  readonly alerts: readonly AlertEventView[];
+  readonly deadLetters: readonly DeadLetterView[];
+  readonly runtimeConfigs: readonly RuntimeConfigView[];
+  readonly promptSkills: readonly PromptSkillView[];
+  readonly promptCacheEntries: readonly PromptCacheEntryView[];
+}> {
+  const [alertsResp, dlqResp, configsResp, skillsResp, cacheResp] = await Promise.all([
+    callConnectJson<{ alerts?: RawRecord[] }>(ADMIN_OPS_ROUTES.listAlertEvents, {}, accessToken),
+    callConnectJson<{ items?: RawRecord[] }>(ADMIN_OPS_ROUTES.listDeadLetters, {}, accessToken),
+    callConnectJson<{ configs?: RawRecord[] }>(
+      ADMIN_OPS_ROUTES.listRuntimeConfigs,
+      { activeOnly: true },
+      accessToken,
+    ),
+    callConnectJson<{ skills?: RawRecord[] }>(
+      ADMIN_DECISION_ROUTES.listPromptSkills,
+      {},
+      accessToken,
+    ),
+    callConnectJson<{ entries?: RawRecord[] }>(
+      ADMIN_DECISION_ROUTES.listPromptCacheEntries,
+      {},
+      accessToken,
+    ),
+  ]);
+  return {
+    alerts: (alertsResp.alerts ?? []).map((a) => ({
+      alertId: String(a.alertId ?? ""),
+      dedupKey: String(a.dedupKey ?? ""),
+      severity: mapSeverity(a.severity),
+      sourceService: String(a.sourceService ?? ""),
+      category: String(a.category ?? ""),
+      title: String(a.title ?? ""),
+      summary: String(a.summary ?? ""),
+      status: a.status === "acknowledged" || a.status === "resolved" ? a.status : "firing",
+      occurrenceCount: parseNumber(a.occurrenceCount, 1),
+      suppressedCount: parseNumber(a.suppressedCount),
+      acknowledgedBy: String(a.acknowledgedBy ?? ""),
+      firstSeenAtMs: parseNumber(a.firstSeenAtMs),
+      lastSeenAtMs: parseNumber(a.lastSeenAtMs),
+    })),
+    deadLetters: (dlqResp.items ?? []).map((d) => ({
+      id: String(d.id ?? ""),
+      eventId: String(d.eventId ?? ""),
+      originalStream: String(d.originalStream ?? "DLQ_EVENTS"),
+      originalSubject: String(d.originalSubject ?? ""),
+      consumerName: String(d.consumerName ?? ""),
+      contractDigest: String(d.contractDigest ?? ""),
+      schemaFingerprint: String(d.schemaFingerprint ?? ""),
+      failureReason: String(d.failureReason ?? ""),
+      deliverCount: parseNumber(d.deliverCount, 1),
+      status:
+        d.status === "replayed" || d.status === "ignored" || d.status === "open" ? d.status : "open",
+      replayedBy: String(d.replayedBy ?? ""),
+      createdAtMs: parseNumber(d.createdAtMs),
+      replayedAtMs: parseNumber(d.replayedAtMs),
+    })),
+    runtimeConfigs: (configsResp.configs ?? []).map((c) => ({
+      configNamespace: String(c.configNamespace ?? ""),
+      configDigest: String(c.configDigest ?? ""),
+      applyMode: c.applyMode === "code_release" ? "code_release" : "config_hot_reload",
+      payloadJson: String(c.payloadJson ?? "{}"),
+      isActive: Boolean(c.isActive),
+      status: String(c.status ?? "active"),
+      description: String(c.description ?? ""),
+      updatedBy: String(c.updatedBy ?? ""),
+      reason: String(c.reason ?? ""),
+      activatedAtMs: parseNumber(c.activatedAtMs),
+      createdAtMs: parseNumber(c.createdAtMs),
+    })),
+    promptSkills: (skillsResp.skills ?? []).map((sk) => ({
+      skillId: String(sk.skillId ?? ""),
+      skillDigest: String(sk.skillDigest ?? ""),
+      title: String(sk.title ?? ""),
+      contentMarkdown: String(sk.contentMarkdown ?? ""),
+      isActive: Boolean(sk.isActive),
+      updatedAtMs: parseNumber(sk.updatedAtMs),
+    })),
+    promptCacheEntries: (cacheResp.entries ?? []).map((e) => ({
+      promptHash: String(e.promptHash ?? ""),
+      modelName: String(e.modelName ?? "—"),
+      questionsHash: String(e.questionsHash ?? ""),
+      hitCount: parseNumber(e.hitCount),
+      sizeBytes: e.sizeBytes !== undefined && e.sizeBytes !== null ? parseNumber(e.sizeBytes) : null,
+      cachedAtMs: parseNumber(e.cachedAtMs),
+      lastHitAtMs: parseNumber(e.lastHitAtMs),
+    })),
+  };
+}
+
+export { isForbiddenError, isUnauthorizedError };

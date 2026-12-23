@@ -135,7 +135,8 @@ SET backfill_status = CASE WHEN $3::text <> '' THEN $3::text ELSE backfill_statu
     net_copy_expectancy_30s_all_in_bps = sqlc.narg('net_copy_expectancy_30s_all_in_bps'),
     style_tag = sqlc.narg('style_tag'),
     ruleset_hash = sqlc.narg('ruleset_hash'),
-    metrics_snapshot = $7,
+    fills_truncated = COALESCE(sqlc.narg('fills_truncated'), fills_truncated),
+    metrics_snapshot = COALESCE(metrics_snapshot, '{}'::jsonb) || $7,
     last_evaluated_at = NOW(),
     updated_at = NOW()
 WHERE network = $1 AND address = LOWER($2)
@@ -246,3 +247,100 @@ INSERT INTO radar.candidate_pool_daily_snapshots (
 )
 VALUES ($1, $2, LOWER($3), $4, $5, sqlc.narg('ruleset_hash'))
 ON CONFLICT (snapshot_date, network, address) DO NOTHING;
+
+-- name: InsertRadarPoolEvent :one
+INSERT INTO radar.pool_events (
+    network, address, event_type, from_status, to_status,
+    from_direction, to_direction, tier, primary_reason, reasons_json, key_metrics_json
+)
+VALUES ($1, LOWER($2), $3, $4, $5, $6, $7, $8, $9, $10, $11)
+RETURNING *;
+
+-- name: ListRadarPoolEvents :many
+SELECT * FROM radar.pool_events
+WHERE ($1::text = '' OR network = $1)
+  AND ($2::text = '' OR event_type = $2)
+  AND ($3::text = '' OR address = LOWER($3))
+ORDER BY created_at DESC
+LIMIT $4 OFFSET $5;
+
+-- name: CountRadarPoolEvents :one
+SELECT COUNT(*)::bigint FROM radar.pool_events
+WHERE ($1::text = '' OR network = $1)
+  AND ($2::text = '' OR event_type = $2)
+  AND ($3::text = '' OR address = LOWER($3));
+
+-- name: GetRadarFunnelBackfillCounts :many
+SELECT backfill_status, COUNT(*)::bigint AS cnt
+FROM radar.trader_candidates
+WHERE network = $1
+GROUP BY backfill_status;
+
+-- name: GetRadarFunnelSourceCounts :many
+SELECT discovery_source, COUNT(*)::bigint AS cnt
+FROM radar.trader_candidates
+WHERE network = $1
+GROUP BY discovery_source
+ORDER BY cnt DESC;
+
+-- name: GetRadarBackfilledSubstageCounts :one
+SELECT
+    COUNT(*) FILTER (WHERE c.last_evaluated_at IS NULL)::bigint AS pending_eval,
+    COUNT(*) FILTER (WHERE c.last_evaluated_at IS NOT NULL AND COALESCE((w.metrics_snapshot->>'blind_tested')::boolean, false) = false AND COALESCE(w.status, '') <> 'whitelisted')::bigint AS l3_rejected,
+    COUNT(*) FILTER (WHERE COALESCE((w.metrics_snapshot->>'blind_tested')::boolean, false) = true AND COALESCE(w.metrics_snapshot->>'blind_precision', '') = '1h' AND COALESCE(w.status, '') <> 'whitelisted')::bigint AS l4_1h_rejected,
+    COUNT(*) FILTER (WHERE COALESCE((w.metrics_snapshot->>'blind_tested')::boolean, false) = true AND COALESCE(w.metrics_snapshot->>'blind_precision', '') = '15m' AND COALESCE(w.status, '') <> 'whitelisted')::bigint AS l4_15m_rejected
+FROM radar.trader_candidates c
+LEFT JOIN radar.whales w ON w.address = c.address
+WHERE c.network = $1 AND c.backfill_status = 'backfilled';
+
+-- name: GetRadarWhaleDirectionCounts :one
+SELECT
+    COUNT(*) FILTER (WHERE status = 'whitelisted')::bigint AS whitelisted_total,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'forward')::bigint AS forward_koi,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'reverse')::bigint AS reverse_beacon,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'forward' AND COALESCE((metrics_snapshot->>'hysteresis_retained')::boolean, false) = true)::bigint AS forward_retained,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'reverse' AND COALESCE((metrics_snapshot->>'hysteresis_retained')::boolean, false) = true)::bigint AS reverse_retained,
+    COUNT(*) FILTER (WHERE status = 'demoted')::bigint AS demoted_total,
+    COUNT(*) FILTER (WHERE status = 'eliminated')::bigint AS eliminated_total
+FROM radar.whales;
+
+-- name: GetRadarTopRejectReasons :many
+SELECT
+    COALESCE(NULLIF(anti_cheat_reasons->>0, ''), anti_cheat_status, 'unknown')::text AS reason,
+    backfill_status AS stage,
+    COUNT(*)::bigint AS cnt
+FROM radar.trader_candidates
+WHERE network = $1
+  AND backfill_status IN ('l2_pruned', 'backfilled')
+  AND anti_cheat_status NOT IN ('pending', 'passed', 'whitelisted', '')
+GROUP BY reason, backfill_status
+ORDER BY cnt DESC
+LIMIT 12;
+
+-- name: ListRadarCandidatesAdmin :many
+SELECT
+    c.network, c.address, c.discovery_source, c.backfill_status,
+    c.anti_cheat_status, c.anti_cheat_reasons, c.fills_count_90d,
+    c.fills_truncated, c.priority_score, c.copyability_score,
+    c.style_tag, c.metrics_snapshot, c.last_evaluated_at, c.updated_at,
+    COALESCE(w.status, '')::text AS whale_status,
+    COALESCE(w.follow_direction, 'none')::text AS follow_direction,
+    COALESCE(w.tier, '')::text AS whale_tier
+FROM radar.trader_candidates c
+LEFT JOIN radar.whales w ON w.address = c.address
+WHERE c.network = $1
+  AND ($2::text = '' OR c.backfill_status = $2)
+  AND ($3::text = '' OR c.anti_cheat_status = $3)
+  AND ($4::text = '' OR c.discovery_source = $4)
+  AND ($5::text = '' OR c.address LIKE '%' || LOWER($5) || '%')
+ORDER BY c.last_evaluated_at DESC NULLS LAST, c.priority_score DESC
+LIMIT $6 OFFSET $7;
+
+-- name: CountRadarCandidatesAdmin :one
+SELECT COUNT(*)::bigint
+FROM radar.trader_candidates c
+WHERE c.network = $1
+  AND ($2::text = '' OR c.backfill_status = $2)
+  AND ($3::text = '' OR c.anti_cheat_status = $3)
+  AND ($4::text = '' OR c.discovery_source = $4)
+  AND ($5::text = '' OR c.address LIKE '%' || LOWER($5) || '%');

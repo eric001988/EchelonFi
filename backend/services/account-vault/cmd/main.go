@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"echelonfi/internal/model/pg"
+	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
@@ -61,9 +62,22 @@ func main() {
 		os.Exit(1)
 	}
 	defer rt.Clear()
+	syncCtx, cancelSync := context.WithTimeout(context.Background(), 5*time.Second)
+	if sErr := rt.Service.SyncAdminWallets(syncCtx); sErr != nil {
+		logger.Error("account-vault failed to sync declarative ADMIN_WALLETS", slog.String("error", sErr.Error()))
+		cancelSync()
+		os.Exit(1)
+	}
+	cancelSync()
 
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	reg.Gauge("account_vault_renew_interval_sec", "Agent 自动续签巡检周期秒数").Set(int64(vault.DefaultRenewScanInterval.Seconds()))
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
+	valkey.StartHeartbeatLoop(hbCtx, service, "agent_renewer", 15*time.Second, func() valkey.TaskHeartbeat {
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "180d Agent 到期巡检与非托管会话签发"}
+	})
 
 	ctrl := lifecycle.NewController(service)
 	mux := http.NewServeMux()

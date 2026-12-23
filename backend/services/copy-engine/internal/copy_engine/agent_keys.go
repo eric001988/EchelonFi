@@ -249,6 +249,8 @@ type PlaceOrderRequest struct {
 	// StopLossTriggerPx 非零时表示下发原生 reduceOnly 止损触发单。
 	StopLossTriggerPx *decimal.Decimal
 	VaultAddress      string
+	// Builder 非空时在开/加仓委托上挂载 Hyperliquid Builder Fee（单位 0.1 bps）。
+	Builder *hlsdk.BuilderFee
 }
 
 // HLPlaceResponse 表示交易所下单响应摘要。
@@ -524,6 +526,7 @@ func (c *HLSignerClient) SignAndPlaceOrder(ctx context.Context, req PlaceOrderRe
 			},
 		},
 		Grouping: "na",
+		Builder:  req.Builder,
 	}
 
 	nonce := c.nextNonceMs()

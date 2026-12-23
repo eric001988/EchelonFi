@@ -405,3 +405,37 @@ func TestWSClientSubscribeHeartbeatAndReconnect(t *testing.T) {
 		t.Fatalf("expected >=2 trades messages across reconnect, got %d", len(msgReceived))
 	}
 }
+
+func TestInfoApprovedBuildersAndReferral(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		switch req["type"] {
+		case "approvedBuilders":
+			_, _ = w.Write([]byte(`["0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f"]`))
+		case "referral":
+			_, _ = w.Write([]byte(`{"claimedRewards":"12.5","unclaimedRewards":"3.2","builderRewards":"15.7","cumVlm":"100000"}`))
+		default:
+			http.Error(w, "unexpected type", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewInfoClient(InfoConfig{APIURL: srv.URL, HTTPClient: &http.Client{Timeout: 2 * time.Second}})
+	builders, err := client.ApprovedBuilders(context.Background(), "0x0000000000000000000000000000000000000001")
+	if err != nil {
+		t.Fatalf("ApprovedBuilders: %v", err)
+	}
+	if len(builders) != 1 || builders[0] != "0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f" {
+		t.Fatalf("unexpected builders: %+v", builders)
+	}
+	ref, err := client.Referral(context.Background(), "0xac53cf01f29c2daf227bc7d0a1e9581d328c7d1f")
+	if err != nil {
+		t.Fatalf("Referral: %v", err)
+	}
+	if ref.BuilderRewards != "15.7" || ref.UnclaimedRewards != "3.2" || ref.ClaimedRewards != "12.5" {
+		t.Fatalf("unexpected referral summary: %+v", ref)
+	}
+}

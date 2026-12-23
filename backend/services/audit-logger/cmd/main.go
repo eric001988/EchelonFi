@@ -15,6 +15,7 @@ import (
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
+	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/metrics"
 	"echelonfi/services/audit-logger/internal/adapter"
 	"echelonfi/services/audit-logger/internal/audit_logger"
@@ -39,6 +40,11 @@ func main() {
 	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
+	valkey.StartHeartbeatLoop(hbCtx, service, "flush_loop", 15*time.Second, func() valkey.TaskHeartbeat {
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "AUDIT_LOG 批缓冲直刷 ClickHouse"}
+	})
 
 	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
 	chClient, err := ch.Open(initCtx, ch.LoadConfigFromEnv())

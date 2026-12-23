@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"reflect"
 	"runtime/debug"
 	"strings"
@@ -56,12 +57,13 @@ type RateLimiter interface {
 
 // AuditEvent 表示 Admin 写操作必须落盘的审计记录。
 type AuditEvent struct {
-	EventID   string `json:"event_id"`
-	Procedure string `json:"procedure"`
-	ActorID   string `json:"actor_id"`
-	Roles     []string `json:"roles"`
-	RequestID string `json:"request_id"`
-	Timestamp int64  `json:"timestamp_ms"`
+	EventID       string   `json:"event_id"`
+	Procedure     string   `json:"procedure"`
+	ActorID       string   `json:"actor_id"`
+	WalletAddress string   `json:"wallet_address,omitempty"`
+	Roles         []string `json:"roles"`
+	RequestID     string   `json:"request_id"`
+	Timestamp     int64    `json:"timestamp_ms"`
 }
 
 // AuditSink 定义审计日志落库/发布契约（可对接 mq.Publisher 或 ops.msg_outbox）。
@@ -74,12 +76,32 @@ type MQAuditSink struct {
 	Publisher mq.Publisher
 }
 
-// WriteAudit 发布审计事件至 audit.admin.* 主题，失败直接返回错误阻止静默丢审计。
+// WriteAudit 发布审计事件至 audit.admin.* 主题，字段精确对齐 audit_logger.UserOperationLog。
+// 失败直接返回错误阻止静默丢审计。
 func (s MQAuditSink) WriteAudit(ctx context.Context, ev AuditEvent) error {
 	if s.Publisher == nil {
 		return ErrDependencyUnavailable
 	}
-	payload, err := json.Marshal(ev)
+	ctxJSON, _ := json.Marshal(map[string]any{
+		"request_id":     ev.RequestID,
+		"procedure":      ev.Procedure,
+		"roles":          ev.Roles,
+		"wallet_address": ev.WalletAddress,
+	})
+	wire := map[string]any{
+		"event_id":           ev.EventID,
+		"user_id":            ev.ActorID,
+		"network":            "mainnet",
+		"operation_type":     "admin_" + sanitizeSubjectToken(ev.Procedure),
+		"target_entity_type": "admin_rpc",
+		"target_entity_id":   ev.Procedure,
+		"before_state_json":  "{}",
+		"after_state_json":   "{}",
+		"context_json":       string(ctxJSON),
+		"actor_source":       "admin_gateway",
+		"event_time_ms":      ev.Timestamp,
+	}
+	payload, err := json.Marshal(wire)
 	if err != nil {
 		return fmt.Errorf("marshal audit event: %w", err)
 	}
@@ -412,6 +434,10 @@ func NewInterceptorChain(deps InterceptorDeps) []connect.Interceptor {
 				if err := checkRBAC(ctx, proc); err != nil {
 					return nil, err
 				}
+				// 软下线封口：ADMIN_RESEARCH_ENABLED!=true 时硬拦截 AI 研究中心与提案审批写操作。
+				if isDisabledResearchProcedure(proc) && !isResearchFeatureEnabled() {
+					return nil, NewConnectError(connect.CodeFailedPrecondition, "feature_disabled", "AI 研究中心与提案审批功能当前已暂停维护", false, reqID)
+				}
 
 				resp, err := next(ctx, req)
 				if err != nil {
@@ -425,12 +451,13 @@ func NewInterceptorChain(deps InterceptorDeps) []connect.Interceptor {
 						return nil, NewConnectError(connect.CodeUnavailable, "audit_unavailable", "audit sink not configured", true, reqID)
 					}
 					ev := AuditEvent{
-						EventID:   newRequestID(),
-						Procedure: proc,
-						ActorID:   claims.SubjectID,
-						Roles:     append([]string(nil), claims.Roles...),
-						RequestID: reqID,
-						Timestamp: time.Now().UTC().UnixMilli(),
+						EventID:       newRequestID(),
+						Procedure:     proc,
+						ActorID:       claims.SubjectID,
+						WalletAddress: claims.WalletAddress,
+						Roles:         append([]string(nil), claims.Roles...),
+						RequestID:     reqID,
+						Timestamp:     time.Now().UTC().UnixMilli(),
 					}
 					if auditErr := deps.AuditSink.WriteAudit(ctx, ev); auditErr != nil {
 						logger.Error("admin audit write failed",
@@ -566,6 +593,23 @@ func sanitizeSubjectToken(proc string) string {
 	cleaned = strings.ReplaceAll(cleaned, "/", ".")
 	cleaned = strings.ReplaceAll(cleaned, " ", "_")
 	return cleaned
+}
+
+func isDisabledResearchProcedure(proc string) bool {
+	switch proc {
+	case "/echelon.admin.OpsAdminService/SubmitReleaseProposal",
+		"/echelon.admin.OpsAdminService/ApproveProposal",
+		"/echelon.admin.OpsAdminService/RejectProposal",
+		"/echelon.admin.OpsAdminService/RollbackModel",
+		"/echelon.admin.DecisionAdminService/TriggerDecisionEval":
+		return true
+	default:
+		return false
+	}
+}
+
+func isResearchFeatureEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("ADMIN_RESEARCH_ENABLED")), "true")
 }
 
 func newRequestID() string {

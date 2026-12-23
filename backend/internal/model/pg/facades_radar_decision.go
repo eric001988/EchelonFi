@@ -312,6 +312,13 @@ func (s *Store) ListFilterRulesets(ctx context.Context, status string, limit, of
 	return out, nil
 }
 
+func boolFromPtr(v *bool) Bool {
+	if v == nil {
+		return Bool{}
+	}
+	return Bool{Bool: *v, Valid: true}
+}
+
 // UpdateTraderCandidateEvaluationParams 回写候选交易者雷达评估结果参数。
 type UpdateTraderCandidateEvaluationParams struct {
 	Network                      string
@@ -330,6 +337,7 @@ type UpdateTraderCandidateEvaluationParams struct {
 	StyleTag                     string
 	RulesetHash                  string
 	MetricsSnapshot              []byte
+	FillsTruncated               *bool
 }
 
 // UpdateTraderCandidateEvaluation 回写候选交易者评估结论、评分、反作弊状态与 last_evaluated_at（自动感知 txCtx）。
@@ -351,6 +359,7 @@ func (s *Store) UpdateTraderCandidateEvaluation(ctx context.Context, arg UpdateT
 		NetCopyExpectancy30sAllInBps: float8FromPtr(arg.NetCopyExpectancy30sAllInBps),
 		StyleTag:                     OptionalText(arg.StyleTag),
 		RulesetHash:                  OptionalText(arg.RulesetHash),
+		FillsTruncated:               boolFromPtr(arg.FillsTruncated),
 	})
 	if err != nil {
 		return RadarTraderCandidate{}, fmt.Errorf("update trader candidate evaluation: %w", err)

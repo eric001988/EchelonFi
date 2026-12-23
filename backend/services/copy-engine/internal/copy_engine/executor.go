@@ -50,6 +50,33 @@ func (c ExecutorConfig) withDefaults() ExecutorConfig {
 	return c
 }
 
+// BuilderFeeProvider 为开/加仓提供当前执行网络经授权的 Hyperliquid Builder Fee 配置。
+// 仅在 ReduceOnly == false 的开/加仓流程调用；未授权或未配置时返回 (nil, nil) 降级裸单。
+type BuilderFeeProvider interface {
+	ResolveOpenBuilderFee(ctx context.Context, execNet Network, accountAddr string) (*hlsdk.BuilderFee, error)
+}
+
+// ExecutionRecord 对应 PG engine.executions 成交回报落库记录。
+type ExecutionRecord struct {
+	OrderID          string
+	SubscriptionID   string
+	ExecutionNetwork Network
+	AccountAddr      string
+	Coin             string
+	Side             string
+	Px               decimal.Decimal
+	Sz               decimal.Decimal
+	FeeUSDC          decimal.Decimal
+	BuilderFeeUSDC   decimal.Decimal
+	HLTid            int64
+	ExecutedAt       time.Time
+}
+
+// ExecutionRecorder 将实际成交回报幂等写入 engine.executions。
+type ExecutionRecorder interface {
+	RecordExecution(ctx context.Context, rec ExecutionRecord) error
+}
+
 // Executor 实现 OrderExecutor 核心三重防穿仓状态机。
 type Executor struct {
 	cfg         ExecutorConfig
@@ -64,6 +91,8 @@ type Executor struct {
 	prices      MidPriceProvider
 	closeVeto   CloseVetoPolicy
 	vetoCounter CloseVetoCounterStore
+	builderFee  BuilderFeeProvider
+	executions  ExecutionRecorder
 	logger      *slog.Logger
 	nowFn       func() time.Time
 }
@@ -83,6 +112,8 @@ type ExecutorDeps struct {
 	Prices      MidPriceProvider
 	CloseVeto   CloseVetoPolicy
 	VetoCounter CloseVetoCounterStore
+	BuilderFee  BuilderFeeProvider
+	Executions  ExecutionRecorder
 	Logger      *slog.Logger
 	Now         func() time.Time
 }
@@ -110,6 +141,8 @@ func NewExecutor(cfg ExecutorConfig, deps ExecutorDeps) *Executor {
 		prices:      deps.Prices,
 		closeVeto:   deps.CloseVeto,
 		vetoCounter: deps.VetoCounter,
+		builderFee:  deps.BuilderFee,
+		executions:  deps.Executions,
 		logger:      logger,
 		nowFn:       nowFn,
 	}
@@ -288,6 +321,19 @@ func (e *Executor) ExecuteOpen(
 		return OpenOrderOutcome{OrderID: inserted.ID, Cloid: cloid, Status: OrderStatusExpiredSafe, Reason: "lease_window_expired"}, ErrLeaseWindowExpired
 	}
 
+	var builderSpec *hlsdk.BuilderFee
+	if e.builderFee != nil {
+		bf, bfErr := e.builderFee.ResolveOpenBuilderFee(ctx, sub.ExecutionNetwork, execAddr)
+		if bfErr != nil {
+			e.logger.Warn("resolve open builder fee failed; degrading to bare order",
+				slog.String("account", execAddr),
+				slog.String("error", bfErr.Error()),
+			)
+		} else {
+			builderSpec = bf
+		}
+	}
+
 	resp, placeErr := e.signer.SignAndPlaceOrder(ctx, PlaceOrderRequest{
 		ExecutionNetwork: sub.ExecutionNetwork,
 		AccountAddr:      execAddr,
@@ -300,6 +346,7 @@ func (e *Executor) ExecuteOpen(
 		ReduceOnly:       false,
 		Cloid:            cloid,
 		ExpiresAfterMs:   expiresAfterMs,
+		Builder:          builderSpec,
 	})
 	if placeErr != nil {
 		// 网络超时或未知结果：推进至 SUBMITTED_PENDING_VERIFY，严禁盲目重发！
@@ -344,6 +391,7 @@ func (e *Executor) ExecuteOpen(
 		if resp.AvgFillPx != nil && resp.AvgFillPx.GreaterThan(decimal.Zero) {
 			fillPx = *resp.AvgFillPx
 		}
+		e.recordFillExecution(ctx, inserted.ID, sub.ID, sub.ExecutionNetwork, execAddr, sig.Coin, isBuy, fillPx, resp.FilledSz, resp.HLOid, builderSpec)
 		signedDelta := resp.FilledSz
 		if !isBuy {
 			signedDelta = signedDelta.Neg()
@@ -578,6 +626,13 @@ func (e *Executor) ExecuteRiskReducing(
 	}
 
 	// 计算平仓后真实剩余仓位。
+	if (nextStatus == OrderStatusFilled || nextStatus == OrderStatusPartial) && resp.FilledSz.GreaterThan(decimal.Zero) {
+		fillPx := limitPx
+		if resp.AvgFillPx != nil && resp.AvgFillPx.GreaterThan(decimal.Zero) {
+			fillPx = *resp.AvgFillPx
+		}
+		e.recordFillExecution(ctx, inserted.ID, sub.ID, sub.ExecutionNetwork, execAddr, sig.Coin, isBuy, fillPx, resp.FilledSz, resp.HLOid, nil)
+	}
 	remSzi := pos.Szi
 	if resp.FilledSz.GreaterThan(decimal.Zero) {
 		if isBuy {
@@ -1142,4 +1197,53 @@ func classifyPlaceResponse(resp HLPlaceResponse) OrderStatus {
 		return OrderStatusCanceled
 	}
 	return OrderStatusSubmittedPendingVerify
+}
+
+func (e *Executor) recordFillExecution(
+	ctx context.Context,
+	orderID, subID string,
+	execNet Network,
+	accountAddr, coin string,
+	isBuy bool,
+	fillPx, filledSz decimal.Decimal,
+	hlOid *int64,
+	builder *hlsdk.BuilderFee,
+) {
+	if e.executions == nil || filledSz.LessThanOrEqual(decimal.Zero) || fillPx.LessThanOrEqual(decimal.Zero) {
+		return
+	}
+	side := "sell"
+	if isBuy {
+		side = "buy"
+	}
+	var hlTid int64
+	if hlOid != nil && *hlOid > 0 {
+		hlTid = *hlOid
+	} else {
+		hlTid = e.nowFn().UTC().UnixNano()
+	}
+	builderFeeUSDC := decimal.Zero
+	if builder != nil && builder.Fee > 0 {
+		// Hyperliquid builder fee 单位为 0.1 bps（1e-5）。
+		builderFeeUSDC = fillPx.Mul(filledSz).Mul(decimal.NewFromUint64(builder.Fee)).Div(decimal.NewFromInt(100000))
+	}
+	if err := e.executions.RecordExecution(context.WithoutCancel(ctx), ExecutionRecord{
+		OrderID:          orderID,
+		SubscriptionID:   subID,
+		ExecutionNetwork: execNet,
+		AccountAddr:      strings.ToLower(strings.TrimSpace(accountAddr)),
+		Coin:             coin,
+		Side:             side,
+		Px:               fillPx,
+		Sz:               filledSz,
+		FeeUSDC:          decimal.Zero,
+		BuilderFeeUSDC:   builderFeeUSDC,
+		HLTid:            hlTid,
+		ExecutedAt:       e.nowFn().UTC(),
+	}); err != nil {
+		e.logger.Warn("record execution failed",
+			slog.String("order_id", orderID),
+			slog.String("error", err.Error()),
+		)
+	}
 }

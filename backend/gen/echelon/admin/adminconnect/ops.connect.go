@@ -96,6 +96,15 @@ const (
 	// OpsAdminServiceWatchJobLogsProcedure is the fully-qualified name of the OpsAdminService's
 	// WatchJobLogs RPC.
 	OpsAdminServiceWatchJobLogsProcedure = "/echelon.admin.OpsAdminService/WatchJobLogs"
+	// OpsAdminServiceGetBusinessOverviewProcedure is the fully-qualified name of the OpsAdminService's
+	// GetBusinessOverview RPC.
+	OpsAdminServiceGetBusinessOverviewProcedure = "/echelon.admin.OpsAdminService/GetBusinessOverview"
+	// OpsAdminServiceUpdateBuilderFeeConfigProcedure is the fully-qualified name of the
+	// OpsAdminService's UpdateBuilderFeeConfig RPC.
+	OpsAdminServiceUpdateBuilderFeeConfigProcedure = "/echelon.admin.OpsAdminService/UpdateBuilderFeeConfig"
+	// OpsAdminServiceGetRuntimeActivityProcedure is the fully-qualified name of the OpsAdminService's
+	// GetRuntimeActivity RPC.
+	OpsAdminServiceGetRuntimeActivityProcedure = "/echelon.admin.OpsAdminService/GetRuntimeActivity"
 )
 
 // OpsAdminServiceClient is a client for the echelon.admin.OpsAdminService service.
@@ -136,12 +145,18 @@ type OpsAdminServiceClient interface {
 	ListAlertEvents(context.Context, *connect.Request[admin.ListAlertEventsRequest]) (*connect.Response[admin.ListAlertEventsResponse], error)
 	// 人工确认指定告警事件。
 	AckAlertEvent(context.Context, *connect.Request[admin.AckAlertEventRequest]) (*connect.Response[admin.AckAlertEventResponse], error)
-	// 强制触发指定账户 30d Agent 安全续签。
+	// 强制触发指定账户 180d Agent 安全续签。
 	ForceRotateAgent(context.Context, *connect.Request[admin.ForceRotateAgentRequest]) (*connect.Response[admin.ForceRotateAgentResponse], error)
 	// 查询各层级服务实例健康态、构建 SHA 与配置摘要。
 	GetSystemStatus(context.Context, *connect.Request[admin.GetSystemStatusRequest]) (*connect.Response[admin.GetSystemStatusResponse], error)
 	// 订阅异步任务或运维作业实时日志流（支持 last_event_id 无损补帧）。
 	WatchJobLogs(context.Context, *connect.Request[admin.WatchJobLogsRequest]) (*connect.ServerStreamForClient[admin.WatchJobLogsResponse], error)
+	// 查询双网络平台盈利总览、Builder Fee 链上实收对账与用户授权覆盖率。
+	GetBusinessOverview(context.Context, *connect.Request[admin.GetBusinessOverviewRequest]) (*connect.Response[admin.GetBusinessOverviewResponse], error)
+	// 高危更新指定网络 Builder Fee 收款地址与费率（EIP-55/链上体检/亲签/审计/P0告警）。
+	UpdateBuilderFeeConfig(context.Context, *connect.Request[admin.UpdateBuilderFeeConfigRequest]) (*connect.Response[admin.UpdateBuilderFeeConfigResponse], error)
+	// 查询全部采集管线进度、Valkey 常驻心跳、NATS 积压、Outbox 与回测任务进度。
+	GetRuntimeActivity(context.Context, *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error)
 }
 
 // NewOpsAdminServiceClient constructs a client for the echelon.admin.OpsAdminService service. By
@@ -281,32 +296,53 @@ func NewOpsAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(opsAdminServiceMethods.ByName("WatchJobLogs")),
 			connect.WithClientOptions(opts...),
 		),
+		getBusinessOverview: connect.NewClient[admin.GetBusinessOverviewRequest, admin.GetBusinessOverviewResponse](
+			httpClient,
+			baseURL+OpsAdminServiceGetBusinessOverviewProcedure,
+			connect.WithSchema(opsAdminServiceMethods.ByName("GetBusinessOverview")),
+			connect.WithClientOptions(opts...),
+		),
+		updateBuilderFeeConfig: connect.NewClient[admin.UpdateBuilderFeeConfigRequest, admin.UpdateBuilderFeeConfigResponse](
+			httpClient,
+			baseURL+OpsAdminServiceUpdateBuilderFeeConfigProcedure,
+			connect.WithSchema(opsAdminServiceMethods.ByName("UpdateBuilderFeeConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		getRuntimeActivity: connect.NewClient[admin.GetRuntimeActivityRequest, admin.GetRuntimeActivityResponse](
+			httpClient,
+			baseURL+OpsAdminServiceGetRuntimeActivityProcedure,
+			connect.WithSchema(opsAdminServiceMethods.ByName("GetRuntimeActivity")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // opsAdminServiceClient implements OpsAdminServiceClient.
 type opsAdminServiceClient struct {
-	listExperimentRounds  *connect.Client[admin.ListExperimentRoundsRequest, admin.ListExperimentRoundsResponse]
-	getExperimentRound    *connect.Client[admin.GetExperimentRoundRequest, admin.GetExperimentRoundResponse]
-	triggerResearchRound  *connect.Client[admin.TriggerResearchRoundRequest, admin.TriggerResearchRoundResponse]
-	listProposals         *connect.Client[admin.ListProposalsRequest, admin.ListProposalsResponse]
-	submitReleaseProposal *connect.Client[admin.SubmitReleaseProposalRequest, admin.SubmitReleaseProposalResponse]
-	approveProposal       *connect.Client[admin.ApproveProposalRequest, admin.ApproveProposalResponse]
-	rejectProposal        *connect.Client[admin.RejectProposalRequest, admin.RejectProposalResponse]
-	rollbackModel         *connect.Client[admin.RollbackModelRequest, admin.RollbackModelResponse]
-	listDeadLetters       *connect.Client[admin.ListDeadLettersRequest, admin.ListDeadLettersResponse]
-	replayDeadLetter      *connect.Client[admin.ReplayDeadLetterRequest, admin.ReplayDeadLetterResponse]
-	getDataCoverage       *connect.Client[admin.GetDataCoverageRequest, admin.GetDataCoverageResponse]
-	getSyncStatus         *connect.Client[admin.GetSyncStatusRequest, admin.GetSyncStatusResponse]
-	listAsyncTasks        *connect.Client[admin.ListAsyncTasksRequest, admin.ListAsyncTasksResponse]
-	cancelAsyncTask       *connect.Client[admin.CancelAsyncTaskRequest, admin.CancelAsyncTaskResponse]
-	listRuntimeConfigs    *connect.Client[admin.ListRuntimeConfigsRequest, admin.ListRuntimeConfigsResponse]
-	updateRuntimeConfig   *connect.Client[admin.UpdateRuntimeConfigRequest, admin.UpdateRuntimeConfigResponse]
-	listAlertEvents       *connect.Client[admin.ListAlertEventsRequest, admin.ListAlertEventsResponse]
-	ackAlertEvent         *connect.Client[admin.AckAlertEventRequest, admin.AckAlertEventResponse]
-	forceRotateAgent      *connect.Client[admin.ForceRotateAgentRequest, admin.ForceRotateAgentResponse]
-	getSystemStatus       *connect.Client[admin.GetSystemStatusRequest, admin.GetSystemStatusResponse]
-	watchJobLogs          *connect.Client[admin.WatchJobLogsRequest, admin.WatchJobLogsResponse]
+	listExperimentRounds   *connect.Client[admin.ListExperimentRoundsRequest, admin.ListExperimentRoundsResponse]
+	getExperimentRound     *connect.Client[admin.GetExperimentRoundRequest, admin.GetExperimentRoundResponse]
+	triggerResearchRound   *connect.Client[admin.TriggerResearchRoundRequest, admin.TriggerResearchRoundResponse]
+	listProposals          *connect.Client[admin.ListProposalsRequest, admin.ListProposalsResponse]
+	submitReleaseProposal  *connect.Client[admin.SubmitReleaseProposalRequest, admin.SubmitReleaseProposalResponse]
+	approveProposal        *connect.Client[admin.ApproveProposalRequest, admin.ApproveProposalResponse]
+	rejectProposal         *connect.Client[admin.RejectProposalRequest, admin.RejectProposalResponse]
+	rollbackModel          *connect.Client[admin.RollbackModelRequest, admin.RollbackModelResponse]
+	listDeadLetters        *connect.Client[admin.ListDeadLettersRequest, admin.ListDeadLettersResponse]
+	replayDeadLetter       *connect.Client[admin.ReplayDeadLetterRequest, admin.ReplayDeadLetterResponse]
+	getDataCoverage        *connect.Client[admin.GetDataCoverageRequest, admin.GetDataCoverageResponse]
+	getSyncStatus          *connect.Client[admin.GetSyncStatusRequest, admin.GetSyncStatusResponse]
+	listAsyncTasks         *connect.Client[admin.ListAsyncTasksRequest, admin.ListAsyncTasksResponse]
+	cancelAsyncTask        *connect.Client[admin.CancelAsyncTaskRequest, admin.CancelAsyncTaskResponse]
+	listRuntimeConfigs     *connect.Client[admin.ListRuntimeConfigsRequest, admin.ListRuntimeConfigsResponse]
+	updateRuntimeConfig    *connect.Client[admin.UpdateRuntimeConfigRequest, admin.UpdateRuntimeConfigResponse]
+	listAlertEvents        *connect.Client[admin.ListAlertEventsRequest, admin.ListAlertEventsResponse]
+	ackAlertEvent          *connect.Client[admin.AckAlertEventRequest, admin.AckAlertEventResponse]
+	forceRotateAgent       *connect.Client[admin.ForceRotateAgentRequest, admin.ForceRotateAgentResponse]
+	getSystemStatus        *connect.Client[admin.GetSystemStatusRequest, admin.GetSystemStatusResponse]
+	watchJobLogs           *connect.Client[admin.WatchJobLogsRequest, admin.WatchJobLogsResponse]
+	getBusinessOverview    *connect.Client[admin.GetBusinessOverviewRequest, admin.GetBusinessOverviewResponse]
+	updateBuilderFeeConfig *connect.Client[admin.UpdateBuilderFeeConfigRequest, admin.UpdateBuilderFeeConfigResponse]
+	getRuntimeActivity     *connect.Client[admin.GetRuntimeActivityRequest, admin.GetRuntimeActivityResponse]
 }
 
 // ListExperimentRounds calls echelon.admin.OpsAdminService.ListExperimentRounds.
@@ -414,6 +450,21 @@ func (c *opsAdminServiceClient) WatchJobLogs(ctx context.Context, req *connect.R
 	return c.watchJobLogs.CallServerStream(ctx, req)
 }
 
+// GetBusinessOverview calls echelon.admin.OpsAdminService.GetBusinessOverview.
+func (c *opsAdminServiceClient) GetBusinessOverview(ctx context.Context, req *connect.Request[admin.GetBusinessOverviewRequest]) (*connect.Response[admin.GetBusinessOverviewResponse], error) {
+	return c.getBusinessOverview.CallUnary(ctx, req)
+}
+
+// UpdateBuilderFeeConfig calls echelon.admin.OpsAdminService.UpdateBuilderFeeConfig.
+func (c *opsAdminServiceClient) UpdateBuilderFeeConfig(ctx context.Context, req *connect.Request[admin.UpdateBuilderFeeConfigRequest]) (*connect.Response[admin.UpdateBuilderFeeConfigResponse], error) {
+	return c.updateBuilderFeeConfig.CallUnary(ctx, req)
+}
+
+// GetRuntimeActivity calls echelon.admin.OpsAdminService.GetRuntimeActivity.
+func (c *opsAdminServiceClient) GetRuntimeActivity(ctx context.Context, req *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error) {
+	return c.getRuntimeActivity.CallUnary(ctx, req)
+}
+
 // OpsAdminServiceHandler is an implementation of the echelon.admin.OpsAdminService service.
 type OpsAdminServiceHandler interface {
 	// 查询研究实验轮次列表。
@@ -452,12 +503,18 @@ type OpsAdminServiceHandler interface {
 	ListAlertEvents(context.Context, *connect.Request[admin.ListAlertEventsRequest]) (*connect.Response[admin.ListAlertEventsResponse], error)
 	// 人工确认指定告警事件。
 	AckAlertEvent(context.Context, *connect.Request[admin.AckAlertEventRequest]) (*connect.Response[admin.AckAlertEventResponse], error)
-	// 强制触发指定账户 30d Agent 安全续签。
+	// 强制触发指定账户 180d Agent 安全续签。
 	ForceRotateAgent(context.Context, *connect.Request[admin.ForceRotateAgentRequest]) (*connect.Response[admin.ForceRotateAgentResponse], error)
 	// 查询各层级服务实例健康态、构建 SHA 与配置摘要。
 	GetSystemStatus(context.Context, *connect.Request[admin.GetSystemStatusRequest]) (*connect.Response[admin.GetSystemStatusResponse], error)
 	// 订阅异步任务或运维作业实时日志流（支持 last_event_id 无损补帧）。
 	WatchJobLogs(context.Context, *connect.Request[admin.WatchJobLogsRequest], *connect.ServerStream[admin.WatchJobLogsResponse]) error
+	// 查询双网络平台盈利总览、Builder Fee 链上实收对账与用户授权覆盖率。
+	GetBusinessOverview(context.Context, *connect.Request[admin.GetBusinessOverviewRequest]) (*connect.Response[admin.GetBusinessOverviewResponse], error)
+	// 高危更新指定网络 Builder Fee 收款地址与费率（EIP-55/链上体检/亲签/审计/P0告警）。
+	UpdateBuilderFeeConfig(context.Context, *connect.Request[admin.UpdateBuilderFeeConfigRequest]) (*connect.Response[admin.UpdateBuilderFeeConfigResponse], error)
+	// 查询全部采集管线进度、Valkey 常驻心跳、NATS 积压、Outbox 与回测任务进度。
+	GetRuntimeActivity(context.Context, *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error)
 }
 
 // NewOpsAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -593,6 +650,24 @@ func NewOpsAdminServiceHandler(svc OpsAdminServiceHandler, opts ...connect.Handl
 		connect.WithSchema(opsAdminServiceMethods.ByName("WatchJobLogs")),
 		connect.WithHandlerOptions(opts...),
 	)
+	opsAdminServiceGetBusinessOverviewHandler := connect.NewUnaryHandler(
+		OpsAdminServiceGetBusinessOverviewProcedure,
+		svc.GetBusinessOverview,
+		connect.WithSchema(opsAdminServiceMethods.ByName("GetBusinessOverview")),
+		connect.WithHandlerOptions(opts...),
+	)
+	opsAdminServiceUpdateBuilderFeeConfigHandler := connect.NewUnaryHandler(
+		OpsAdminServiceUpdateBuilderFeeConfigProcedure,
+		svc.UpdateBuilderFeeConfig,
+		connect.WithSchema(opsAdminServiceMethods.ByName("UpdateBuilderFeeConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	opsAdminServiceGetRuntimeActivityHandler := connect.NewUnaryHandler(
+		OpsAdminServiceGetRuntimeActivityProcedure,
+		svc.GetRuntimeActivity,
+		connect.WithSchema(opsAdminServiceMethods.ByName("GetRuntimeActivity")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/echelon.admin.OpsAdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case OpsAdminServiceListExperimentRoundsProcedure:
@@ -637,6 +712,12 @@ func NewOpsAdminServiceHandler(svc OpsAdminServiceHandler, opts ...connect.Handl
 			opsAdminServiceGetSystemStatusHandler.ServeHTTP(w, r)
 		case OpsAdminServiceWatchJobLogsProcedure:
 			opsAdminServiceWatchJobLogsHandler.ServeHTTP(w, r)
+		case OpsAdminServiceGetBusinessOverviewProcedure:
+			opsAdminServiceGetBusinessOverviewHandler.ServeHTTP(w, r)
+		case OpsAdminServiceUpdateBuilderFeeConfigProcedure:
+			opsAdminServiceUpdateBuilderFeeConfigHandler.ServeHTTP(w, r)
+		case OpsAdminServiceGetRuntimeActivityProcedure:
+			opsAdminServiceGetRuntimeActivityHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -728,4 +809,16 @@ func (UnimplementedOpsAdminServiceHandler) GetSystemStatus(context.Context, *con
 
 func (UnimplementedOpsAdminServiceHandler) WatchJobLogs(context.Context, *connect.Request[admin.WatchJobLogsRequest], *connect.ServerStream[admin.WatchJobLogsResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.WatchJobLogs is not implemented"))
+}
+
+func (UnimplementedOpsAdminServiceHandler) GetBusinessOverview(context.Context, *connect.Request[admin.GetBusinessOverviewRequest]) (*connect.Response[admin.GetBusinessOverviewResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.GetBusinessOverview is not implemented"))
+}
+
+func (UnimplementedOpsAdminServiceHandler) UpdateBuilderFeeConfig(context.Context, *connect.Request[admin.UpdateBuilderFeeConfigRequest]) (*connect.Response[admin.UpdateBuilderFeeConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.UpdateBuilderFeeConfig is not implemented"))
+}
+
+func (UnimplementedOpsAdminServiceHandler) GetRuntimeActivity(context.Context, *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.GetRuntimeActivity is not implemented"))
 }

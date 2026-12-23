@@ -55,6 +55,57 @@ func (q *Queries) ArchiveActiveFilterRuleset(ctx context.Context) error {
 	return err
 }
 
+const countRadarCandidatesAdmin = `-- name: CountRadarCandidatesAdmin :one
+SELECT COUNT(*)::bigint
+FROM radar.trader_candidates c
+WHERE c.network = $1
+  AND ($2::text = '' OR c.backfill_status = $2)
+  AND ($3::text = '' OR c.anti_cheat_status = $3)
+  AND ($4::text = '' OR c.discovery_source = $4)
+  AND ($5::text = '' OR c.address LIKE '%' || LOWER($5) || '%')
+`
+
+type CountRadarCandidatesAdminParams struct {
+	Network string `json:"network"`
+	Column2 string `json:"column_2"`
+	Column3 string `json:"column_3"`
+	Column4 string `json:"column_4"`
+	Column5 string `json:"column_5"`
+}
+
+func (q *Queries) CountRadarCandidatesAdmin(ctx context.Context, arg CountRadarCandidatesAdminParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRadarCandidatesAdmin,
+		arg.Network,
+		arg.Column2,
+		arg.Column3,
+		arg.Column4,
+		arg.Column5,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countRadarPoolEvents = `-- name: CountRadarPoolEvents :one
+SELECT COUNT(*)::bigint FROM radar.pool_events
+WHERE ($1::text = '' OR network = $1)
+  AND ($2::text = '' OR event_type = $2)
+  AND ($3::text = '' OR address = LOWER($3))
+`
+
+type CountRadarPoolEventsParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+	Column3 string `json:"column_3"`
+}
+
+func (q *Queries) CountRadarPoolEvents(ctx context.Context, arg CountRadarPoolEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRadarPoolEvents, arg.Column1, arg.Column2, arg.Column3)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getActiveFilterRuleset = `-- name: GetActiveFilterRuleset :one
 SELECT ruleset_hash, name, description, status, pre_filter_config, anti_cheat_thresholds, copyability_weights, style_classifier_config, oos_validation_summary, parent_hash, created_by_round_id, activated_at, created_at, updated_at FROM radar.filter_rulesets
 WHERE status = 'active'
@@ -79,6 +130,178 @@ func (q *Queries) GetActiveFilterRuleset(ctx context.Context) (RadarFilterRulese
 		&i.ActivatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getRadarBackfilledSubstageCounts = `-- name: GetRadarBackfilledSubstageCounts :one
+SELECT
+    COUNT(*) FILTER (WHERE c.last_evaluated_at IS NULL)::bigint AS pending_eval,
+    COUNT(*) FILTER (WHERE c.last_evaluated_at IS NOT NULL AND COALESCE((w.metrics_snapshot->>'blind_tested')::boolean, false) = false AND COALESCE(w.status, '') <> 'whitelisted')::bigint AS l3_rejected,
+    COUNT(*) FILTER (WHERE COALESCE((w.metrics_snapshot->>'blind_tested')::boolean, false) = true AND COALESCE(w.metrics_snapshot->>'blind_precision', '') = '1h' AND COALESCE(w.status, '') <> 'whitelisted')::bigint AS l4_1h_rejected,
+    COUNT(*) FILTER (WHERE COALESCE((w.metrics_snapshot->>'blind_tested')::boolean, false) = true AND COALESCE(w.metrics_snapshot->>'blind_precision', '') = '15m' AND COALESCE(w.status, '') <> 'whitelisted')::bigint AS l4_15m_rejected
+FROM radar.trader_candidates c
+LEFT JOIN radar.whales w ON w.address = c.address
+WHERE c.network = $1 AND c.backfill_status = 'backfilled'
+`
+
+type GetRadarBackfilledSubstageCountsRow struct {
+	PendingEval   int64 `json:"pending_eval"`
+	L3Rejected    int64 `json:"l3_rejected"`
+	L41hRejected  int64 `json:"l4_1h_rejected"`
+	L415mRejected int64 `json:"l4_15m_rejected"`
+}
+
+func (q *Queries) GetRadarBackfilledSubstageCounts(ctx context.Context, network string) (GetRadarBackfilledSubstageCountsRow, error) {
+	row := q.db.QueryRow(ctx, getRadarBackfilledSubstageCounts, network)
+	var i GetRadarBackfilledSubstageCountsRow
+	err := row.Scan(
+		&i.PendingEval,
+		&i.L3Rejected,
+		&i.L41hRejected,
+		&i.L415mRejected,
+	)
+	return i, err
+}
+
+const getRadarFunnelBackfillCounts = `-- name: GetRadarFunnelBackfillCounts :many
+SELECT backfill_status, COUNT(*)::bigint AS cnt
+FROM radar.trader_candidates
+WHERE network = $1
+GROUP BY backfill_status
+`
+
+type GetRadarFunnelBackfillCountsRow struct {
+	BackfillStatus string `json:"backfill_status"`
+	Cnt            int64  `json:"cnt"`
+}
+
+func (q *Queries) GetRadarFunnelBackfillCounts(ctx context.Context, network string) ([]GetRadarFunnelBackfillCountsRow, error) {
+	rows, err := q.db.Query(ctx, getRadarFunnelBackfillCounts, network)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetRadarFunnelBackfillCountsRow{}
+	for rows.Next() {
+		var i GetRadarFunnelBackfillCountsRow
+		if err := rows.Scan(&i.BackfillStatus, &i.Cnt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getRadarFunnelSourceCounts = `-- name: GetRadarFunnelSourceCounts :many
+SELECT discovery_source, COUNT(*)::bigint AS cnt
+FROM radar.trader_candidates
+WHERE network = $1
+GROUP BY discovery_source
+ORDER BY cnt DESC
+`
+
+type GetRadarFunnelSourceCountsRow struct {
+	DiscoverySource string `json:"discovery_source"`
+	Cnt             int64  `json:"cnt"`
+}
+
+func (q *Queries) GetRadarFunnelSourceCounts(ctx context.Context, network string) ([]GetRadarFunnelSourceCountsRow, error) {
+	rows, err := q.db.Query(ctx, getRadarFunnelSourceCounts, network)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetRadarFunnelSourceCountsRow{}
+	for rows.Next() {
+		var i GetRadarFunnelSourceCountsRow
+		if err := rows.Scan(&i.DiscoverySource, &i.Cnt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getRadarTopRejectReasons = `-- name: GetRadarTopRejectReasons :many
+SELECT
+    COALESCE(NULLIF(anti_cheat_reasons->>0, ''), anti_cheat_status, 'unknown')::text AS reason,
+    backfill_status AS stage,
+    COUNT(*)::bigint AS cnt
+FROM radar.trader_candidates
+WHERE network = $1
+  AND backfill_status IN ('l2_pruned', 'backfilled')
+  AND anti_cheat_status NOT IN ('pending', 'passed', 'whitelisted', '')
+GROUP BY reason, backfill_status
+ORDER BY cnt DESC
+LIMIT 12
+`
+
+type GetRadarTopRejectReasonsRow struct {
+	Reason string `json:"reason"`
+	Stage  string `json:"stage"`
+	Cnt    int64  `json:"cnt"`
+}
+
+func (q *Queries) GetRadarTopRejectReasons(ctx context.Context, network string) ([]GetRadarTopRejectReasonsRow, error) {
+	rows, err := q.db.Query(ctx, getRadarTopRejectReasons, network)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetRadarTopRejectReasonsRow{}
+	for rows.Next() {
+		var i GetRadarTopRejectReasonsRow
+		if err := rows.Scan(&i.Reason, &i.Stage, &i.Cnt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getRadarWhaleDirectionCounts = `-- name: GetRadarWhaleDirectionCounts :one
+SELECT
+    COUNT(*) FILTER (WHERE status = 'whitelisted')::bigint AS whitelisted_total,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'forward')::bigint AS forward_koi,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'reverse')::bigint AS reverse_beacon,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'forward' AND COALESCE((metrics_snapshot->>'hysteresis_retained')::boolean, false) = true)::bigint AS forward_retained,
+    COUNT(*) FILTER (WHERE status = 'whitelisted' AND follow_direction = 'reverse' AND COALESCE((metrics_snapshot->>'hysteresis_retained')::boolean, false) = true)::bigint AS reverse_retained,
+    COUNT(*) FILTER (WHERE status = 'demoted')::bigint AS demoted_total,
+    COUNT(*) FILTER (WHERE status = 'eliminated')::bigint AS eliminated_total
+FROM radar.whales
+`
+
+type GetRadarWhaleDirectionCountsRow struct {
+	WhitelistedTotal int64 `json:"whitelisted_total"`
+	ForwardKoi       int64 `json:"forward_koi"`
+	ReverseBeacon    int64 `json:"reverse_beacon"`
+	ForwardRetained  int64 `json:"forward_retained"`
+	ReverseRetained  int64 `json:"reverse_retained"`
+	DemotedTotal     int64 `json:"demoted_total"`
+	EliminatedTotal  int64 `json:"eliminated_total"`
+}
+
+func (q *Queries) GetRadarWhaleDirectionCounts(ctx context.Context) (GetRadarWhaleDirectionCountsRow, error) {
+	row := q.db.QueryRow(ctx, getRadarWhaleDirectionCounts)
+	var i GetRadarWhaleDirectionCountsRow
+	err := row.Scan(
+		&i.WhitelistedTotal,
+		&i.ForwardKoi,
+		&i.ReverseBeacon,
+		&i.ForwardRetained,
+		&i.ReverseRetained,
+		&i.DemotedTotal,
+		&i.EliminatedTotal,
 	)
 	return i, err
 }
@@ -198,6 +421,62 @@ func (q *Queries) InsertFilterRuleset(ctx context.Context, arg InsertFilterRules
 		&i.ActivatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertRadarPoolEvent = `-- name: InsertRadarPoolEvent :one
+INSERT INTO radar.pool_events (
+    network, address, event_type, from_status, to_status,
+    from_direction, to_direction, tier, primary_reason, reasons_json, key_metrics_json
+)
+VALUES ($1, LOWER($2), $3, $4, $5, $6, $7, $8, $9, $10, $11)
+RETURNING event_id, network, address, event_type, from_status, to_status, from_direction, to_direction, tier, primary_reason, reasons_json, key_metrics_json, created_at
+`
+
+type InsertRadarPoolEventParams struct {
+	Network        string `json:"network"`
+	Lower          string `json:"lower"`
+	EventType      string `json:"event_type"`
+	FromStatus     string `json:"from_status"`
+	ToStatus       string `json:"to_status"`
+	FromDirection  string `json:"from_direction"`
+	ToDirection    string `json:"to_direction"`
+	Tier           string `json:"tier"`
+	PrimaryReason  string `json:"primary_reason"`
+	ReasonsJson    []byte `json:"reasons_json"`
+	KeyMetricsJson []byte `json:"key_metrics_json"`
+}
+
+func (q *Queries) InsertRadarPoolEvent(ctx context.Context, arg InsertRadarPoolEventParams) (RadarPoolEvent, error) {
+	row := q.db.QueryRow(ctx, insertRadarPoolEvent,
+		arg.Network,
+		arg.Lower,
+		arg.EventType,
+		arg.FromStatus,
+		arg.ToStatus,
+		arg.FromDirection,
+		arg.ToDirection,
+		arg.Tier,
+		arg.PrimaryReason,
+		arg.ReasonsJson,
+		arg.KeyMetricsJson,
+	)
+	var i RadarPoolEvent
+	err := row.Scan(
+		&i.EventID,
+		&i.Network,
+		&i.Address,
+		&i.EventType,
+		&i.FromStatus,
+		&i.ToStatus,
+		&i.FromDirection,
+		&i.ToDirection,
+		&i.Tier,
+		&i.PrimaryReason,
+		&i.ReasonsJson,
+		&i.KeyMetricsJson,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -342,6 +621,159 @@ func (q *Queries) ListFilterRulesets(ctx context.Context, arg ListFilterRulesets
 			&i.ActivatedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRadarCandidatesAdmin = `-- name: ListRadarCandidatesAdmin :many
+SELECT
+    c.network, c.address, c.discovery_source, c.backfill_status,
+    c.anti_cheat_status, c.anti_cheat_reasons, c.fills_count_90d,
+    c.fills_truncated, c.priority_score, c.copyability_score,
+    c.style_tag, c.metrics_snapshot, c.last_evaluated_at, c.updated_at,
+    COALESCE(w.status, '')::text AS whale_status,
+    COALESCE(w.follow_direction, 'none')::text AS follow_direction,
+    COALESCE(w.tier, '')::text AS whale_tier
+FROM radar.trader_candidates c
+LEFT JOIN radar.whales w ON w.address = c.address
+WHERE c.network = $1
+  AND ($2::text = '' OR c.backfill_status = $2)
+  AND ($3::text = '' OR c.anti_cheat_status = $3)
+  AND ($4::text = '' OR c.discovery_source = $4)
+  AND ($5::text = '' OR c.address LIKE '%' || LOWER($5) || '%')
+ORDER BY c.last_evaluated_at DESC NULLS LAST, c.priority_score DESC
+LIMIT $6 OFFSET $7
+`
+
+type ListRadarCandidatesAdminParams struct {
+	Network string `json:"network"`
+	Column2 string `json:"column_2"`
+	Column3 string `json:"column_3"`
+	Column4 string `json:"column_4"`
+	Column5 string `json:"column_5"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+type ListRadarCandidatesAdminRow struct {
+	Network          string             `json:"network"`
+	Address          string             `json:"address"`
+	DiscoverySource  string             `json:"discovery_source"`
+	BackfillStatus   string             `json:"backfill_status"`
+	AntiCheatStatus  string             `json:"anti_cheat_status"`
+	AntiCheatReasons []byte             `json:"anti_cheat_reasons"`
+	FillsCount90d    int32              `json:"fills_count_90d"`
+	FillsTruncated   bool               `json:"fills_truncated"`
+	PriorityScore    float64            `json:"priority_score"`
+	CopyabilityScore pgtype.Float8      `json:"copyability_score"`
+	StyleTag         pgtype.Text        `json:"style_tag"`
+	MetricsSnapshot  []byte             `json:"metrics_snapshot"`
+	LastEvaluatedAt  pgtype.Timestamptz `json:"last_evaluated_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	WhaleStatus      string             `json:"whale_status"`
+	FollowDirection  string             `json:"follow_direction"`
+	WhaleTier        string             `json:"whale_tier"`
+}
+
+func (q *Queries) ListRadarCandidatesAdmin(ctx context.Context, arg ListRadarCandidatesAdminParams) ([]ListRadarCandidatesAdminRow, error) {
+	rows, err := q.db.Query(ctx, listRadarCandidatesAdmin,
+		arg.Network,
+		arg.Column2,
+		arg.Column3,
+		arg.Column4,
+		arg.Column5,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRadarCandidatesAdminRow{}
+	for rows.Next() {
+		var i ListRadarCandidatesAdminRow
+		if err := rows.Scan(
+			&i.Network,
+			&i.Address,
+			&i.DiscoverySource,
+			&i.BackfillStatus,
+			&i.AntiCheatStatus,
+			&i.AntiCheatReasons,
+			&i.FillsCount90d,
+			&i.FillsTruncated,
+			&i.PriorityScore,
+			&i.CopyabilityScore,
+			&i.StyleTag,
+			&i.MetricsSnapshot,
+			&i.LastEvaluatedAt,
+			&i.UpdatedAt,
+			&i.WhaleStatus,
+			&i.FollowDirection,
+			&i.WhaleTier,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRadarPoolEvents = `-- name: ListRadarPoolEvents :many
+SELECT event_id, network, address, event_type, from_status, to_status, from_direction, to_direction, tier, primary_reason, reasons_json, key_metrics_json, created_at FROM radar.pool_events
+WHERE ($1::text = '' OR network = $1)
+  AND ($2::text = '' OR event_type = $2)
+  AND ($3::text = '' OR address = LOWER($3))
+ORDER BY created_at DESC
+LIMIT $4 OFFSET $5
+`
+
+type ListRadarPoolEventsParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+	Column3 string `json:"column_3"`
+	Limit   int32  `json:"limit"`
+	Offset  int32  `json:"offset"`
+}
+
+func (q *Queries) ListRadarPoolEvents(ctx context.Context, arg ListRadarPoolEventsParams) ([]RadarPoolEvent, error) {
+	rows, err := q.db.Query(ctx, listRadarPoolEvents,
+		arg.Column1,
+		arg.Column2,
+		arg.Column3,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RadarPoolEvent{}
+	for rows.Next() {
+		var i RadarPoolEvent
+		if err := rows.Scan(
+			&i.EventID,
+			&i.Network,
+			&i.Address,
+			&i.EventType,
+			&i.FromStatus,
+			&i.ToStatus,
+			&i.FromDirection,
+			&i.ToDirection,
+			&i.Tier,
+			&i.PrimaryReason,
+			&i.ReasonsJson,
+			&i.KeyMetricsJson,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -712,7 +1144,8 @@ SET backfill_status = CASE WHEN $3::text <> '' THEN $3::text ELSE backfill_statu
     net_copy_expectancy_30s_all_in_bps = $14,
     style_tag = $15,
     ruleset_hash = $16,
-    metrics_snapshot = $7,
+    fills_truncated = COALESCE($17, fills_truncated),
+    metrics_snapshot = COALESCE(metrics_snapshot, '{}'::jsonb) || $7,
     last_evaluated_at = NOW(),
     updated_at = NOW()
 WHERE network = $1 AND address = LOWER($2)
@@ -736,6 +1169,7 @@ type UpdateTraderCandidateEvaluationParams struct {
 	NetCopyExpectancy30sAllInBps pgtype.Float8 `json:"net_copy_expectancy_30s_all_in_bps"`
 	StyleTag                     pgtype.Text   `json:"style_tag"`
 	RulesetHash                  pgtype.Text   `json:"ruleset_hash"`
+	FillsTruncated               pgtype.Bool   `json:"fills_truncated"`
 }
 
 func (q *Queries) UpdateTraderCandidateEvaluation(ctx context.Context, arg UpdateTraderCandidateEvaluationParams) (RadarTraderCandidate, error) {
@@ -756,6 +1190,7 @@ func (q *Queries) UpdateTraderCandidateEvaluation(ctx context.Context, arg Updat
 		arg.NetCopyExpectancy30sAllInBps,
 		arg.StyleTag,
 		arg.RulesetHash,
+		arg.FillsTruncated,
 	)
 	var i RadarTraderCandidate
 	err := row.Scan(

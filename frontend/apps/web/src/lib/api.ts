@@ -417,6 +417,14 @@ export async function fetchWatchedTraders(
   });
 }
 
+export interface BuilderFeeProfile {
+  readonly enabled: boolean;
+  readonly address: string;
+  readonly feeTenthsBps: number;
+  readonly approved: boolean;
+  readonly approvedMaxFee: number;
+}
+
 export async function fetchMyProfile(accessToken: string): Promise<{
   walletAddress: string;
   fundingAddress: string;
@@ -424,6 +432,8 @@ export async function fetchMyProfile(accessToken: string): Promise<{
   fundingAccount: FundingAccountState;
   primaryCopyAccount: FundingAccountState | null;
   defaultMaxOpenSlippageBps?: number;
+  mainnetBuilderFee: BuilderFeeProfile;
+  testnetBuilderFee: BuilderFeeProfile;
 }> {
   const resp = await callRpc<
     Record<string, never>,
@@ -431,6 +441,16 @@ export async function fetchMyProfile(accessToken: string): Promise<{
       walletAddress?: string;
       fundingAddress?: string;
       defaultMaxOpenSlippageBps?: number;
+      builderFeeEnabled?: boolean;
+      builderAddress?: string;
+      builderFeeTenthsBps?: number;
+      builderFeeApproved?: boolean;
+      approvedBuilderMaxFee?: string | number;
+      testnetBuilderFeeEnabled?: boolean;
+      testnetBuilderAddress?: string;
+      testnetBuilderFeeTenthsBps?: number;
+      testnetBuilderFeeApproved?: boolean;
+      testnetApprovedBuilderMaxFee?: string | number;
       accounts?: Array<{
         accountId?: string;
         role?: string;
@@ -479,6 +499,20 @@ export async function fetchMyProfile(accessToken: string): Promise<{
     },
     primaryCopyAccount: primaryCopyRaw,
     defaultMaxOpenSlippageBps: resp.defaultMaxOpenSlippageBps,
+    mainnetBuilderFee: {
+      enabled: Boolean(resp.builderFeeEnabled),
+      address: resp.builderAddress ?? "",
+      feeTenthsBps: Number(resp.builderFeeTenthsBps ?? 0),
+      approved: Boolean(resp.builderFeeApproved),
+      approvedMaxFee: Number(resp.approvedBuilderMaxFee ?? 0),
+    },
+    testnetBuilderFee: {
+      enabled: Boolean(resp.testnetBuilderFeeEnabled),
+      address: resp.testnetBuilderAddress ?? "",
+      feeTenthsBps: Number(resp.testnetBuilderFeeTenthsBps ?? 0),
+      approved: Boolean(resp.testnetBuilderFeeApproved),
+      approvedMaxFee: Number(resp.testnetApprovedBuilderMaxFee ?? 0),
+    },
   };
 }
 

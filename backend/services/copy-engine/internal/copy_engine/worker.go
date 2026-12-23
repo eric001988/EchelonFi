@@ -109,6 +109,8 @@ type Dependencies struct {
 	Decision       DecisionEvaluator
 	CloseVeto      CloseVetoPolicy
 	VetoCounter    CloseVetoCounterStore
+	BuilderFee     BuilderFeeProvider
+	Executions     ExecutionRecorder
 	UrgentConsumer mq.PullConsumer
 	OpenConsumer   mq.PullConsumer
 	Metrics        *metrics.Registry
@@ -187,6 +189,8 @@ func NewEngine(cfg Config, deps Dependencies, logger *slog.Logger) *Engine {
 			Prices:      deps.Prices,
 			CloseVeto:   deps.CloseVeto,
 			VetoCounter: deps.VetoCounter,
+			BuilderFee:  deps.BuilderFee,
+			Executions:  deps.Executions,
 			Logger:      logger,
 			Now:         nowFn,
 		},

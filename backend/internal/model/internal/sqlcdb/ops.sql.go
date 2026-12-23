@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	decimal "github.com/shopspring/decimal"
 )
 
 const ackAlertEvent = `-- name: AckAlertEvent :one
@@ -257,6 +258,80 @@ func (q *Queries) ClaimMsgOutboxBatch(ctx context.Context, arg ClaimMsgOutboxBat
 	return items, nil
 }
 
+const countAlertEvents = `-- name: CountAlertEvents :one
+SELECT COUNT(*)::bigint FROM ops.alert_events
+WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR severity = $2)
+`
+
+type CountAlertEventsParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+}
+
+func (q *Queries) CountAlertEvents(ctx context.Context, arg CountAlertEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAlertEvents, arg.Column1, arg.Column2)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countAsyncTasks = `-- name: CountAsyncTasks :one
+SELECT COUNT(*)::bigint FROM ops.async_tasks
+WHERE ($1::text = '' OR scope = $1)
+  AND ($2::text = '' OR status = $2)
+  AND ($3::text = '' OR user_id::text = $3)
+`
+
+type CountAsyncTasksParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+	Column3 string `json:"column_3"`
+}
+
+func (q *Queries) CountAsyncTasks(ctx context.Context, arg CountAsyncTasksParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAsyncTasks, arg.Column1, arg.Column2, arg.Column3)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countDeadLetterEvents = `-- name: CountDeadLetterEvents :one
+SELECT COUNT(*)::bigint FROM ops.dead_letter_events
+WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR original_stream = $2)
+`
+
+type CountDeadLetterEventsParams struct {
+	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
+}
+
+func (q *Queries) CountDeadLetterEvents(ctx context.Context, arg CountDeadLetterEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDeadLetterEvents, arg.Column1, arg.Column2)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countRuntimeConfigs = `-- name: CountRuntimeConfigs :one
+SELECT COUNT(*)::bigint FROM ops.runtime_configs
+WHERE ($1::text = '' OR namespace = $1)
+  AND ($2::boolean = FALSE OR is_active = TRUE)
+`
+
+type CountRuntimeConfigsParams struct {
+	Column1 string `json:"column_1"`
+	Column2 bool   `json:"column_2"`
+}
+
+func (q *Queries) CountRuntimeConfigs(ctx context.Context, arg CountRuntimeConfigsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countRuntimeConfigs, arg.Column1, arg.Column2)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getActiveRuntimeConfig = `-- name: GetActiveRuntimeConfig :one
 SELECT id, namespace, config_digest, apply_mode, value_json, is_active, status, description, approved_proposal_id, updated_by, reason, activated_at, created_at FROM ops.runtime_configs
 WHERE namespace = $1 AND is_active = TRUE
@@ -316,6 +391,38 @@ func (q *Queries) GetAsyncTaskByID(ctx context.Context, taskID pgtype.UUID) (Ops
 		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getOutboxStatusSummary = `-- name: GetOutboxStatusSummary :one
+SELECT
+    COUNT(*) FILTER (WHERE status = 'pending')::bigint AS pending_count,
+    COUNT(*) FILTER (WHERE status = 'sending')::bigint AS sending_count,
+    COUNT(*) FILTER (WHERE status = 'dead')::bigint AS dead_count,
+    COALESCE(
+        EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status IN ('pending', 'sending'))))::bigint,
+        0
+    )::bigint AS oldest_pending_sec
+FROM ops.msg_outbox
+WHERE status IN ('pending', 'sending', 'dead')
+`
+
+type GetOutboxStatusSummaryRow struct {
+	PendingCount     int64 `json:"pending_count"`
+	SendingCount     int64 `json:"sending_count"`
+	DeadCount        int64 `json:"dead_count"`
+	OldestPendingSec int64 `json:"oldest_pending_sec"`
+}
+
+func (q *Queries) GetOutboxStatusSummary(ctx context.Context) (GetOutboxStatusSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getOutboxStatusSummary)
+	var i GetOutboxStatusSummaryRow
+	err := row.Scan(
+		&i.PendingCount,
+		&i.SendingCount,
+		&i.DeadCount,
+		&i.OldestPendingSec,
 	)
 	return i, err
 }
@@ -822,18 +929,25 @@ func (q *Queries) InsertRuntimeConfig(ctx context.Context, arg InsertRuntimeConf
 const listAlertEvents = `-- name: ListAlertEvents :many
 SELECT id, dedup_key, severity, source_service, category, title, summary, labels_json, status, occurrence_count, suppressed_count, last_notified_at, acknowledged_by, acknowledged_at, resolved_at, first_seen_at, last_seen_at FROM ops.alert_events
 WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR severity = $2)
 ORDER BY last_seen_at DESC
-LIMIT $2 OFFSET $3
+LIMIT $3 OFFSET $4
 `
 
 type ListAlertEventsParams struct {
 	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
 	Limit   int32  `json:"limit"`
 	Offset  int32  `json:"offset"`
 }
 
 func (q *Queries) ListAlertEvents(ctx context.Context, arg ListAlertEventsParams) ([]OpsAlertEvent, error) {
-	rows, err := q.db.Query(ctx, listAlertEvents, arg.Column1, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listAlertEvents,
+		arg.Column1,
+		arg.Column2,
+		arg.Limit,
+		arg.Offset,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -874,13 +988,15 @@ const listAsyncTasks = `-- name: ListAsyncTasks :many
 SELECT task_id, scope, user_id, idempotency_key, payload_sha256, status, progress_pct, progress_message, request_summary_json, result_summary_json, error_code, error_message, config_digest, contract_digest, owner_instance_id, lease_expires_at, cancel_requested_at, trace_id, attempts, started_at, completed_at, created_at, updated_at FROM ops.async_tasks
 WHERE ($1::text = '' OR scope = $1)
   AND ($2::text = '' OR status = $2)
+  AND ($3::text = '' OR user_id::text = $3)
 ORDER BY created_at DESC
-LIMIT $3 OFFSET $4
+LIMIT $4 OFFSET $5
 `
 
 type ListAsyncTasksParams struct {
 	Column1 string `json:"column_1"`
 	Column2 string `json:"column_2"`
+	Column3 string `json:"column_3"`
 	Limit   int32  `json:"limit"`
 	Offset  int32  `json:"offset"`
 }
@@ -889,6 +1005,7 @@ func (q *Queries) ListAsyncTasks(ctx context.Context, arg ListAsyncTasksParams) 
 	rows, err := q.db.Query(ctx, listAsyncTasks,
 		arg.Column1,
 		arg.Column2,
+		arg.Column3,
 		arg.Limit,
 		arg.Offset,
 	)
@@ -937,18 +1054,25 @@ func (q *Queries) ListAsyncTasks(ctx context.Context, arg ListAsyncTasksParams) 
 const listDeadLetterEvents = `-- name: ListDeadLetterEvents :many
 SELECT id, event_id, original_stream, original_subject, consumer_name, contract_digest, schema_fingerprint, failure_reason, deliver_count, headers_json, payload_pb, status, replayed_by, replayed_at, resolution_note, created_at, updated_at FROM ops.dead_letter_events
 WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR original_stream = $2)
 ORDER BY created_at DESC
-LIMIT $2 OFFSET $3
+LIMIT $3 OFFSET $4
 `
 
 type ListDeadLetterEventsParams struct {
 	Column1 string `json:"column_1"`
+	Column2 string `json:"column_2"`
 	Limit   int32  `json:"limit"`
 	Offset  int32  `json:"offset"`
 }
 
 func (q *Queries) ListDeadLetterEvents(ctx context.Context, arg ListDeadLetterEventsParams) ([]OpsDeadLetterEvent, error) {
-	rows, err := q.db.Query(ctx, listDeadLetterEvents, arg.Column1, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listDeadLetterEvents,
+		arg.Column1,
+		arg.Column2,
+		arg.Limit,
+		arg.Offset,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -985,21 +1109,92 @@ func (q *Queries) ListDeadLetterEvents(ctx context.Context, arg ListDeadLetterEv
 	return items, nil
 }
 
+const listRecentBacktestJobsAdmin = `-- name: ListRecentBacktestJobsAdmin :many
+SELECT
+    id, user_id, name, network, status, progress_pct,
+    processed_events, total_events_est, owner_instance_id,
+    lease_expires_at, error_message, started_at, completed_at, updated_at
+FROM backtest.jobs
+ORDER BY
+    CASE WHEN status = 'running' THEN 0 WHEN status = 'created' THEN 1 WHEN status = 'paused' THEN 2 ELSE 3 END ASC,
+    updated_at DESC
+LIMIT $1
+`
+
+type ListRecentBacktestJobsAdminRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	UserID          string             `json:"user_id"`
+	Name            string             `json:"name"`
+	Network         string             `json:"network"`
+	Status          string             `json:"status"`
+	ProgressPct     decimal.Decimal    `json:"progress_pct"`
+	ProcessedEvents int64              `json:"processed_events"`
+	TotalEventsEst  pgtype.Int8        `json:"total_events_est"`
+	OwnerInstanceID pgtype.Text        `json:"owner_instance_id"`
+	LeaseExpiresAt  pgtype.Timestamptz `json:"lease_expires_at"`
+	ErrorMessage    pgtype.Text        `json:"error_message"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListRecentBacktestJobsAdmin(ctx context.Context, limit int32) ([]ListRecentBacktestJobsAdminRow, error) {
+	rows, err := q.db.Query(ctx, listRecentBacktestJobsAdmin, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecentBacktestJobsAdminRow{}
+	for rows.Next() {
+		var i ListRecentBacktestJobsAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.Network,
+			&i.Status,
+			&i.ProgressPct,
+			&i.ProcessedEvents,
+			&i.TotalEventsEst,
+			&i.OwnerInstanceID,
+			&i.LeaseExpiresAt,
+			&i.ErrorMessage,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRuntimeConfigs = `-- name: ListRuntimeConfigs :many
 SELECT id, namespace, config_digest, apply_mode, value_json, is_active, status, description, approved_proposal_id, updated_by, reason, activated_at, created_at FROM ops.runtime_configs
 WHERE ($1::text = '' OR namespace = $1)
+  AND ($2::boolean = FALSE OR is_active = TRUE)
 ORDER BY created_at DESC
-LIMIT $2 OFFSET $3
+LIMIT $3 OFFSET $4
 `
 
 type ListRuntimeConfigsParams struct {
 	Column1 string `json:"column_1"`
+	Column2 bool   `json:"column_2"`
 	Limit   int32  `json:"limit"`
 	Offset  int32  `json:"offset"`
 }
 
 func (q *Queries) ListRuntimeConfigs(ctx context.Context, arg ListRuntimeConfigsParams) ([]OpsRuntimeConfig, error) {
-	rows, err := q.db.Query(ctx, listRuntimeConfigs, arg.Column1, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listRuntimeConfigs,
+		arg.Column1,
+		arg.Column2,
+		arg.Limit,
+		arg.Offset,
+	)
 	if err != nil {
 		return nil, err
 	}

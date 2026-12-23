@@ -45,6 +45,15 @@ const (
 	// RadarAdminServiceTriggerRadarRescoreProcedure is the fully-qualified name of the
 	// RadarAdminService's TriggerRadarRescore RPC.
 	RadarAdminServiceTriggerRadarRescoreProcedure = "/echelon.admin.RadarAdminService/TriggerRadarRescore"
+	// RadarAdminServiceGetRadarFunnelProcedure is the fully-qualified name of the RadarAdminService's
+	// GetRadarFunnel RPC.
+	RadarAdminServiceGetRadarFunnelProcedure = "/echelon.admin.RadarAdminService/GetRadarFunnel"
+	// RadarAdminServiceListRadarCandidatesProcedure is the fully-qualified name of the
+	// RadarAdminService's ListRadarCandidates RPC.
+	RadarAdminServiceListRadarCandidatesProcedure = "/echelon.admin.RadarAdminService/ListRadarCandidates"
+	// RadarAdminServiceListRadarPoolEventsProcedure is the fully-qualified name of the
+	// RadarAdminService's ListRadarPoolEvents RPC.
+	RadarAdminServiceListRadarPoolEventsProcedure = "/echelon.admin.RadarAdminService/ListRadarPoolEvents"
 )
 
 // RadarAdminServiceClient is a client for the echelon.admin.RadarAdminService service.
@@ -57,6 +66,12 @@ type RadarAdminServiceClient interface {
 	ActivateFilterRuleset(context.Context, *connect.Request[admin.ActivateFilterRulesetRequest]) (*connect.Response[admin.ActivateFilterRulesetResponse], error)
 	// 投递异步雷达重算任务。
 	TriggerRadarRescore(context.Context, *connect.Request[admin.TriggerRadarRescoreRequest]) (*connect.Response[admin.TriggerRadarRescoreResponse], error)
+	// 查询 L0 至 L5 实时雷达漏斗计数、源头拆解与淘汰原因分布。
+	GetRadarFunnel(context.Context, *connect.Request[admin.GetRadarFunnelRequest]) (*connect.Response[admin.GetRadarFunnelResponse], error)
+	// 分页查询雷达候选交易者列表与淘汰原因。
+	ListRadarCandidates(context.Context, *connect.Request[admin.ListRadarCandidatesRequest]) (*connect.Response[admin.ListRadarCandidatesResponse], error)
+	// 分页查询锦鲤/明灯池内状态转移流水。
+	ListRadarPoolEvents(context.Context, *connect.Request[admin.ListRadarPoolEventsRequest]) (*connect.Response[admin.ListRadarPoolEventsResponse], error)
 }
 
 // NewRadarAdminServiceClient constructs a client for the echelon.admin.RadarAdminService service.
@@ -94,6 +109,24 @@ func NewRadarAdminServiceClient(httpClient connect.HTTPClient, baseURL string, o
 			connect.WithSchema(radarAdminServiceMethods.ByName("TriggerRadarRescore")),
 			connect.WithClientOptions(opts...),
 		),
+		getRadarFunnel: connect.NewClient[admin.GetRadarFunnelRequest, admin.GetRadarFunnelResponse](
+			httpClient,
+			baseURL+RadarAdminServiceGetRadarFunnelProcedure,
+			connect.WithSchema(radarAdminServiceMethods.ByName("GetRadarFunnel")),
+			connect.WithClientOptions(opts...),
+		),
+		listRadarCandidates: connect.NewClient[admin.ListRadarCandidatesRequest, admin.ListRadarCandidatesResponse](
+			httpClient,
+			baseURL+RadarAdminServiceListRadarCandidatesProcedure,
+			connect.WithSchema(radarAdminServiceMethods.ByName("ListRadarCandidates")),
+			connect.WithClientOptions(opts...),
+		),
+		listRadarPoolEvents: connect.NewClient[admin.ListRadarPoolEventsRequest, admin.ListRadarPoolEventsResponse](
+			httpClient,
+			baseURL+RadarAdminServiceListRadarPoolEventsProcedure,
+			connect.WithSchema(radarAdminServiceMethods.ByName("ListRadarPoolEvents")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -103,6 +136,9 @@ type radarAdminServiceClient struct {
 	createFilterRuleset   *connect.Client[admin.CreateFilterRulesetRequest, admin.CreateFilterRulesetResponse]
 	activateFilterRuleset *connect.Client[admin.ActivateFilterRulesetRequest, admin.ActivateFilterRulesetResponse]
 	triggerRadarRescore   *connect.Client[admin.TriggerRadarRescoreRequest, admin.TriggerRadarRescoreResponse]
+	getRadarFunnel        *connect.Client[admin.GetRadarFunnelRequest, admin.GetRadarFunnelResponse]
+	listRadarCandidates   *connect.Client[admin.ListRadarCandidatesRequest, admin.ListRadarCandidatesResponse]
+	listRadarPoolEvents   *connect.Client[admin.ListRadarPoolEventsRequest, admin.ListRadarPoolEventsResponse]
 }
 
 // ListFilterRulesets calls echelon.admin.RadarAdminService.ListFilterRulesets.
@@ -125,6 +161,21 @@ func (c *radarAdminServiceClient) TriggerRadarRescore(ctx context.Context, req *
 	return c.triggerRadarRescore.CallUnary(ctx, req)
 }
 
+// GetRadarFunnel calls echelon.admin.RadarAdminService.GetRadarFunnel.
+func (c *radarAdminServiceClient) GetRadarFunnel(ctx context.Context, req *connect.Request[admin.GetRadarFunnelRequest]) (*connect.Response[admin.GetRadarFunnelResponse], error) {
+	return c.getRadarFunnel.CallUnary(ctx, req)
+}
+
+// ListRadarCandidates calls echelon.admin.RadarAdminService.ListRadarCandidates.
+func (c *radarAdminServiceClient) ListRadarCandidates(ctx context.Context, req *connect.Request[admin.ListRadarCandidatesRequest]) (*connect.Response[admin.ListRadarCandidatesResponse], error) {
+	return c.listRadarCandidates.CallUnary(ctx, req)
+}
+
+// ListRadarPoolEvents calls echelon.admin.RadarAdminService.ListRadarPoolEvents.
+func (c *radarAdminServiceClient) ListRadarPoolEvents(ctx context.Context, req *connect.Request[admin.ListRadarPoolEventsRequest]) (*connect.Response[admin.ListRadarPoolEventsResponse], error) {
+	return c.listRadarPoolEvents.CallUnary(ctx, req)
+}
+
 // RadarAdminServiceHandler is an implementation of the echelon.admin.RadarAdminService service.
 type RadarAdminServiceHandler interface {
 	// 分页查询筛选规则集历史与当前激活规则。
@@ -135,6 +186,12 @@ type RadarAdminServiceHandler interface {
 	ActivateFilterRuleset(context.Context, *connect.Request[admin.ActivateFilterRulesetRequest]) (*connect.Response[admin.ActivateFilterRulesetResponse], error)
 	// 投递异步雷达重算任务。
 	TriggerRadarRescore(context.Context, *connect.Request[admin.TriggerRadarRescoreRequest]) (*connect.Response[admin.TriggerRadarRescoreResponse], error)
+	// 查询 L0 至 L5 实时雷达漏斗计数、源头拆解与淘汰原因分布。
+	GetRadarFunnel(context.Context, *connect.Request[admin.GetRadarFunnelRequest]) (*connect.Response[admin.GetRadarFunnelResponse], error)
+	// 分页查询雷达候选交易者列表与淘汰原因。
+	ListRadarCandidates(context.Context, *connect.Request[admin.ListRadarCandidatesRequest]) (*connect.Response[admin.ListRadarCandidatesResponse], error)
+	// 分页查询锦鲤/明灯池内状态转移流水。
+	ListRadarPoolEvents(context.Context, *connect.Request[admin.ListRadarPoolEventsRequest]) (*connect.Response[admin.ListRadarPoolEventsResponse], error)
 }
 
 // NewRadarAdminServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -168,6 +225,24 @@ func NewRadarAdminServiceHandler(svc RadarAdminServiceHandler, opts ...connect.H
 		connect.WithSchema(radarAdminServiceMethods.ByName("TriggerRadarRescore")),
 		connect.WithHandlerOptions(opts...),
 	)
+	radarAdminServiceGetRadarFunnelHandler := connect.NewUnaryHandler(
+		RadarAdminServiceGetRadarFunnelProcedure,
+		svc.GetRadarFunnel,
+		connect.WithSchema(radarAdminServiceMethods.ByName("GetRadarFunnel")),
+		connect.WithHandlerOptions(opts...),
+	)
+	radarAdminServiceListRadarCandidatesHandler := connect.NewUnaryHandler(
+		RadarAdminServiceListRadarCandidatesProcedure,
+		svc.ListRadarCandidates,
+		connect.WithSchema(radarAdminServiceMethods.ByName("ListRadarCandidates")),
+		connect.WithHandlerOptions(opts...),
+	)
+	radarAdminServiceListRadarPoolEventsHandler := connect.NewUnaryHandler(
+		RadarAdminServiceListRadarPoolEventsProcedure,
+		svc.ListRadarPoolEvents,
+		connect.WithSchema(radarAdminServiceMethods.ByName("ListRadarPoolEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/echelon.admin.RadarAdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case RadarAdminServiceListFilterRulesetsProcedure:
@@ -178,6 +253,12 @@ func NewRadarAdminServiceHandler(svc RadarAdminServiceHandler, opts ...connect.H
 			radarAdminServiceActivateFilterRulesetHandler.ServeHTTP(w, r)
 		case RadarAdminServiceTriggerRadarRescoreProcedure:
 			radarAdminServiceTriggerRadarRescoreHandler.ServeHTTP(w, r)
+		case RadarAdminServiceGetRadarFunnelProcedure:
+			radarAdminServiceGetRadarFunnelHandler.ServeHTTP(w, r)
+		case RadarAdminServiceListRadarCandidatesProcedure:
+			radarAdminServiceListRadarCandidatesHandler.ServeHTTP(w, r)
+		case RadarAdminServiceListRadarPoolEventsProcedure:
+			radarAdminServiceListRadarPoolEventsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -201,4 +282,16 @@ func (UnimplementedRadarAdminServiceHandler) ActivateFilterRuleset(context.Conte
 
 func (UnimplementedRadarAdminServiceHandler) TriggerRadarRescore(context.Context, *connect.Request[admin.TriggerRadarRescoreRequest]) (*connect.Response[admin.TriggerRadarRescoreResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.RadarAdminService.TriggerRadarRescore is not implemented"))
+}
+
+func (UnimplementedRadarAdminServiceHandler) GetRadarFunnel(context.Context, *connect.Request[admin.GetRadarFunnelRequest]) (*connect.Response[admin.GetRadarFunnelResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.RadarAdminService.GetRadarFunnel is not implemented"))
+}
+
+func (UnimplementedRadarAdminServiceHandler) ListRadarCandidates(context.Context, *connect.Request[admin.ListRadarCandidatesRequest]) (*connect.Response[admin.ListRadarCandidatesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.RadarAdminService.ListRadarCandidates is not implemented"))
+}
+
+func (UnimplementedRadarAdminServiceHandler) ListRadarPoolEvents(context.Context, *connect.Request[admin.ListRadarPoolEventsRequest]) (*connect.Response[admin.ListRadarPoolEventsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.RadarAdminService.ListRadarPoolEvents is not implemented"))
 }

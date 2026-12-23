@@ -102,6 +102,26 @@ type CollectorIntelSourceRegistry struct {
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
 }
 
+type CollectorPipelineProgress struct {
+	PipelineKey     string             `json:"pipeline_key"`
+	ServiceName     string             `json:"service_name"`
+	Network         string             `json:"network"`
+	Status          string             `json:"status"`
+	Unit            string             `json:"unit"`
+	Completed       int64              `json:"completed"`
+	Denominator     pgtype.Int8        `json:"denominator"`
+	TruncatedCount  int64              `json:"truncated_count"`
+	FailedCount     int64              `json:"failed_count"`
+	RatePerMin      float64            `json:"rate_per_min"`
+	EtaSeconds      pgtype.Int8        `json:"eta_seconds"`
+	RateLimitReason pgtype.Text        `json:"rate_limit_reason"`
+	BackoffUntil    pgtype.Timestamptz `json:"backoff_until"`
+	LastError       pgtype.Text        `json:"last_error"`
+	LastCycleAt     pgtype.Timestamptz `json:"last_cycle_at"`
+	MetaJson        []byte             `json:"meta_json"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type CollectorShardLease struct {
 	ShardID        string             `json:"shard_id"`
 	ServiceName    string             `json:"service_name"`
@@ -152,6 +172,10 @@ type CollectorSyncWatermark struct {
 	MetaJson              []byte             `json:"meta_json"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+	IsTruncated           bool               `json:"is_truncated"`
+	ReachedGenesis        bool               `json:"reached_genesis"`
+	NextRetryAt           pgtype.Timestamptz `json:"next_retry_at"`
+	TargetEarliestMs      pgtype.Int8        `json:"target_earliest_ms"`
 }
 
 type DecisionPromptCache struct {
@@ -357,6 +381,16 @@ type EngineSubscription struct {
 	FollowDirection      string              `json:"follow_direction"`
 }
 
+type EngineUserBuilderApproval struct {
+	ExecutionNetwork string             `json:"execution_network"`
+	AccountAddr      string             `json:"account_addr"`
+	BuilderAddress   string             `json:"builder_address"`
+	ApprovedMaxFee   int64              `json:"approved_max_fee"`
+	RequiredFee      int64              `json:"required_fee"`
+	Status           string             `json:"status"`
+	CheckedAt        pgtype.Timestamptz `json:"checked_at"`
+}
+
 type OpsAlertEvent struct {
 	ID              pgtype.UUID        `json:"id"`
 	DedupKey        string             `json:"dedup_key"`
@@ -524,6 +558,22 @@ type RadarFilterRuleset struct {
 	ActivatedAt           pgtype.Timestamptz `json:"activated_at"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+}
+
+type RadarPoolEvent struct {
+	EventID        pgtype.UUID        `json:"event_id"`
+	Network        string             `json:"network"`
+	Address        string             `json:"address"`
+	EventType      string             `json:"event_type"`
+	FromStatus     string             `json:"from_status"`
+	ToStatus       string             `json:"to_status"`
+	FromDirection  string             `json:"from_direction"`
+	ToDirection    string             `json:"to_direction"`
+	Tier           string             `json:"tier"`
+	PrimaryReason  string             `json:"primary_reason"`
+	ReasonsJson    []byte             `json:"reasons_json"`
+	KeyMetricsJson []byte             `json:"key_metrics_json"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
 type RadarTraderCandidate struct {

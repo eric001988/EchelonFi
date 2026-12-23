@@ -231,6 +231,80 @@ export async function submitApproveAgentViaWallet(params: {
 }
 
 /**
+ * 纯非托管：唤起用户主钱包签署 Hyperliquid 官方 ApproveBuilderFee（允许平台按上限收取跟单服务费，无提币权）。
+ * 签名直发 Hyperliquid 官方 /exchange，后端绝不接触主钱包私钥。
+ */
+export async function submitApproveBuilderFeeViaWallet(params: {
+  provider: Eip1193Provider;
+  accountAddress: string;
+  network: ExecutionNetwork;
+  builderAddress: string;
+  maxFeeRate: string;
+}): Promise<HlActionResult> {
+  const builder = params.builderAddress.trim().toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(builder) || /^0x0{40}$/.test(builder)) {
+    throw new Error("无效的 Builder 收款地址");
+  }
+  const maxFeeRate = params.maxFeeRate.trim();
+  if (!/^\d+(?:\.\d+)?%$/.test(maxFeeRate)) {
+    throw new Error("maxFeeRate 格式须为百分比字符串（如 0.05%）");
+  }
+  await assertConnectedWalletMatches(params.provider, params.accountAddress);
+  const chainId = await ensureEvmChainForHyperliquid(params.provider, params.network);
+  const signatureChainId = toHexChainId(chainId);
+  const hyperliquidChain = getHlChainLabel(params.network);
+  const nonce = nextMonotonicNonce();
+
+  const typedData = {
+    domain: {
+      name: "HyperliquidSignTransaction",
+      version: "1",
+      chainId,
+      verifyingContract: "0x0000000000000000000000000000000000000000",
+    },
+    primaryType: "HyperliquidTransaction:ApproveBuilderFee",
+    types: {
+      EIP712Domain: [
+        { name: "name", type: "string" },
+        { name: "version", type: "string" },
+        { name: "chainId", type: "uint256" },
+        { name: "verifyingContract", type: "address" },
+      ],
+      "HyperliquidTransaction:ApproveBuilderFee": [
+        { name: "hyperliquidChain", type: "string" },
+        { name: "maxFeeRate", type: "string" },
+        { name: "builder", type: "address" },
+        { name: "nonce", type: "uint64" },
+      ],
+    },
+    message: {
+      hyperliquidChain,
+      maxFeeRate,
+      builder,
+      nonce,
+    },
+  };
+
+  const sigHex = (await params.provider.request({
+    method: "eth_signTypedData_v4",
+    params: [params.accountAddress, JSON.stringify(typedData)],
+  })) as string;
+
+  return postHlExchange(params.network, {
+    action: {
+      type: "approveBuilderFee",
+      hyperliquidChain,
+      signatureChainId,
+      maxFeeRate,
+      builder,
+      nonce,
+    },
+    nonce,
+    signature: splitSignature(sigHex),
+  });
+}
+
+/**
  * 纯非托管：唤起用户主钱包亲签 Hyperliquid 官方 Withdraw (withdraw3) 并直发官方桥。
  * 平台后端完全不经手资金与签名。
  */

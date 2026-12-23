@@ -150,6 +150,7 @@ func main() {
 			{Addr: metricsAddr, Handler: metricsMux, ReadHeaderTimeout: 5 * time.Second},
 		},
 		OnStart: func(workCtx context.Context) error {
+			gw.StartBuilderFeeReconcileLoop(workCtx)
 			if mqCli == nil {
 				return nil
 			}

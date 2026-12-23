@@ -121,3 +121,51 @@ SELECT * FROM engine.executions
 WHERE subscription_id = $1
 ORDER BY executed_at DESC
 LIMIT $2 OFFSET $3;
+
+-- name: GetBusinessRevenueByNetwork :one
+SELECT
+    COUNT(*)::bigint AS execution_count,
+    COALESCE(SUM(px * sz), 0)::numeric(28, 10) AS total_volume_usdc,
+    COALESCE(SUM(fee_usdc), 0)::numeric(28, 10) AS total_fee_usdc,
+    COALESCE(SUM(builder_fee_usdc), 0)::numeric(28, 10) AS total_builder_fee_usdc
+FROM engine.executions
+WHERE execution_network = $1
+  AND executed_at >= $2;
+
+-- name: GetActiveSubscriptionSummaryByNetwork :one
+SELECT
+    COUNT(*)::bigint AS active_subscriptions,
+    COUNT(DISTINCT copy_account_address)::bigint AS unique_active_accounts,
+    COALESCE(SUM(fixed_margin_usdc), 0)::numeric(28, 10) AS configured_margin_usdc
+FROM engine.subscriptions
+WHERE execution_network = $1
+  AND status = 'active';
+
+-- name: ListActiveSubscriptionAccountsByNetwork :many
+SELECT DISTINCT LOWER(copy_account_address)::text AS account_addr
+FROM engine.subscriptions
+WHERE execution_network = $1
+  AND status = 'active'
+ORDER BY account_addr ASC
+LIMIT 500;
+
+-- name: UpsertUserBuilderApproval :exec
+INSERT INTO engine.user_builder_approvals (
+    execution_network, account_addr, builder_address,
+    approved_max_fee, required_fee, status, checked_at
+)
+VALUES ($1, LOWER($2), LOWER($3), $4, $5, $6, NOW())
+ON CONFLICT (execution_network, account_addr, builder_address) DO UPDATE
+SET approved_max_fee = EXCLUDED.approved_max_fee,
+    required_fee = EXCLUDED.required_fee,
+    status = EXCLUDED.status,
+    checked_at = NOW();
+
+-- name: GetBuilderApprovalCoverage :one
+SELECT
+    COUNT(*) FILTER (WHERE status = 'approved_current')::bigint AS approved_current,
+    COUNT(*) FILTER (WHERE status = 'approved_legacy')::bigint AS approved_legacy,
+    COUNT(*) FILTER (WHERE status IN ('missing', 'insufficient_rate'))::bigint AS unapproved
+FROM engine.user_builder_approvals
+WHERE execution_network = $1
+  AND builder_address = LOWER($2);

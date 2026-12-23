@@ -51,7 +51,12 @@ import {
   formatUsd,
   protoBandToLocal,
 } from "./lib/format.js";
-import { submitApproveAgentViaWallet, submitWithdrawViaWallet } from "./lib/hlActions.js";
+import type { BuilderFeeProfile } from "./lib/api.js";
+import {
+  submitApproveAgentViaWallet,
+  submitApproveBuilderFeeViaWallet,
+  submitWithdrawViaWallet,
+} from "./lib/hlActions.js";
 import { fetchHlAccountStates, networkToProtoEnum, protoEnumToNetwork } from "./lib/hlInfo.js";
 import {
   DEMO_COPY_OPERATIONS,
@@ -230,6 +235,13 @@ export function TerminalWorkspace({
   const [profileAccounts, setProfileAccounts] = useState<readonly FundingAccountState[]>(() =>
     initialFundingAccount ? [initialFundingAccount] : [],
   );
+  const [builderFees, setBuilderFees] = useState<{
+    mainnet: BuilderFeeProfile;
+    testnet: BuilderFeeProfile;
+  }>({
+    mainnet: { enabled: false, address: "", feeTenthsBps: 0, approved: false, approvedMaxFee: 0 },
+    testnet: { enabled: false, address: "", feeTenthsBps: 0, approved: false, approvedMaxFee: 0 },
+  });
   const [agentMeta, setAgentMeta] = useState<{
     agentAddress?: string;
     agentValidUntilMs?: number;
@@ -416,6 +428,10 @@ export function TerminalWorkspace({
       if (profileRes.status === "fulfilled") {
         const accounts = profileRes.value.accounts;
         setProfileAccounts(accounts);
+        setBuilderFees({
+          mainnet: profileRes.value.mainnetBuilderFee,
+          testnet: profileRes.value.testnetBuilderFee,
+        });
         const netMatches = accounts.filter((acc) => {
           const accNet = protoEnumToNetwork(acc.executionNetwork);
           return accNet === null || accNet === targetNetwork;
@@ -766,6 +782,35 @@ export function TerminalWorkspace({
       showToast(`无提币权交易授权已在 HL ${network.toUpperCase()} 链上生效`);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : "签署 ApproveAgent 授权失败");
+    } finally {
+      setWalletBusy(false);
+    }
+  };
+
+  const handleAuthorizeBuilderFee = async () => {
+    if (!session || session.mode !== "live") return;
+    const bf = builderFees[network];
+    if (!bf.enabled || !bf.address || bf.feeTenthsBps <= 0) return;
+    const provider = getActiveWalletProvider();
+    if (!provider) {
+      setWalletError("未检测到当前连接的钱包插件，请重新连接钱包后再签署费率授权。");
+      return;
+    }
+    const maxFeeRate = `${(bf.feeTenthsBps / 1000).toString()}%`;
+    setWalletBusy(true);
+    setWalletError(null);
+    try {
+      await submitApproveBuilderFeeViaWallet({
+        provider,
+        accountAddress: session.walletAddress,
+        network,
+        builderAddress: bf.address,
+        maxFeeRate,
+      });
+      await loadAuthenticatedData(session, network);
+      showToast(`跟单费率授权 (${maxFeeRate}) 已在 HL ${network.toUpperCase()} 链上生效`);
+    } catch (err) {
+      setWalletError(err instanceof Error ? err.message : "签署 ApproveBuilderFee 授权失败");
     } finally {
       setWalletBusy(false);
     }
@@ -1249,6 +1294,8 @@ export function TerminalWorkspace({
         onConnectInjectedWallet={handleConnectInjectedWallet}
         onEnterDemoSession={handleEnterDemoSession}
         onAuthorizeAgent={handleAuthorizeAgent}
+        builderFee={builderFees[network]}
+        onAuthorizeBuilderFee={handleAuthorizeBuilderFee}
         onRotateAgent={handleRotateAgent}
         onDirectWithdraw={handleDirectWithdraw}
         onLogout={handleLogout}

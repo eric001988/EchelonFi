@@ -127,6 +127,9 @@ func (a *RadarPGAdapter) ListTraderCandidates(ctx context.Context, network strin
 }
 
 func (a *RadarPGAdapter) UpsertWhale(ctx context.Context, w radar_worker.WhaleRecord) error {
+	addr := strings.ToLower(w.Address)
+	prev, prevErr := a.Store.GetWhale(ctx, addr)
+	hasPrev := prevErr == nil
 	score := w.Score
 	winRate := w.WinRate
 	retRate := w.RetentionRate60s
@@ -135,7 +138,7 @@ func (a *RadarPGAdapter) UpsertWhale(ctx context.Context, w radar_worker.WhaleRe
 	copyScore := w.CopyabilityScore
 	pnl := w.PnL90dUSDC
 	if _, err := a.Store.UpsertWhale(ctx, pg.UpsertWhaleParams{
-		Address:          strings.ToLower(w.Address),
+		Address:          addr,
 		Source:           w.Source,
 		Status:           w.Status,
 		Tier:             w.Tier,
@@ -155,6 +158,38 @@ func (a *RadarPGAdapter) UpsertWhale(ctx context.Context, w radar_worker.WhaleRe
 	}); err != nil {
 		return fmt.Errorf("upsert whale: %w", err)
 	}
+	// 仅在首次进入池或状态/方向发生实质变化时写入不可变流水，防止周期复算刷爆表。
+	eventType := ""
+	fromStatus, fromDir := "", ""
+	if hasPrev {
+		fromStatus, fromDir = prev.Status, prev.FollowDirection
+		switch {
+		case prev.Status != "whitelisted" && w.Status == "whitelisted":
+			eventType = "reinstated"
+		case prev.Status == "whitelisted" && w.Status == "demoted":
+			eventType = "demoted"
+		case prev.Status == "whitelisted" && w.Status == "eliminated":
+			eventType = "eliminated"
+		case prev.Status == "whitelisted" && w.Status == "whitelisted" && prev.FollowDirection != w.FollowDirection:
+			eventType = "direction_switched"
+		}
+	} else if w.Status == "whitelisted" {
+		eventType = "promoted"
+	}
+	if eventType != "" {
+		_ = a.Store.InsertRadarPoolEvent(ctx, pg.RadarPoolEventRecord{
+			Network:        "mainnet",
+			Address:        addr,
+			EventType:      eventType,
+			FromStatus:     fromStatus,
+			ToStatus:       w.Status,
+			FromDirection:  fromDir,
+			ToDirection:    w.FollowDirection,
+			Tier:           w.Tier,
+			PrimaryReason:  w.DemotionReason,
+			KeyMetricsJSON: w.MetricsSnapshot,
+		})
+	}
 	return nil
 }
 
@@ -171,6 +206,7 @@ func (a *RadarPGAdapter) UpsertTraderCandidate(ctx context.Context, c radar_work
 		all15 := c.NetCopyExpectancy15sAllBps
 		raw30 := c.NetCopyExpectancy30sRawBps
 		all30 := c.NetCopyExpectancy30sAllBps
+		fillsTrunc := c.FillsTruncated
 		antiCheat := c.AntiCheatStatus
 		if antiCheat == "" {
 			antiCheat = "pending"
@@ -192,6 +228,7 @@ func (a *RadarPGAdapter) UpsertTraderCandidate(ctx context.Context, c radar_work
 			StyleTag:                     c.StyleTag,
 			RulesetHash:                  c.RulesetHash,
 			MetricsSnapshot:              c.MetricsSnapshot,
+			FillsTruncated:               &fillsTrunc,
 		}
 		_, err := a.Store.UpdateTraderCandidateEvaluation(ctx, evalParams)
 		if err == nil {

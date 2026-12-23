@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { BuilderFeeProfile } from "../lib/api.js";
 import { formatUsd, isFullEthAddress, shortenAddress } from "../lib/format.js";
 import {
   type DiscoveredWallet,
@@ -38,6 +39,8 @@ export interface WalletModalProps {
   readonly onConnectInjectedWallet: (wallet?: DiscoveredWallet) => Promise<void>;
   readonly onEnterDemoSession: () => void;
   readonly onAuthorizeAgent: () => Promise<void>;
+  readonly builderFee?: BuilderFeeProfile;
+  readonly onAuthorizeBuilderFee?: () => Promise<void>;
   readonly onRotateAgent: () => Promise<void>;
   readonly onDirectWithdraw: (destinationAddress: string, amountUsdc: string) => Promise<void>;
   readonly onLogout: () => Promise<void>;
@@ -56,6 +59,8 @@ export function WalletModal({
   onConnectInjectedWallet,
   onEnterDemoSession,
   onAuthorizeAgent,
+  builderFee,
+  onAuthorizeBuilderFee,
   onRotateAgent,
   onDirectWithdraw,
   onLogout,
@@ -362,6 +367,30 @@ export function WalletModal({
                       >
                         <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                         轮换
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {session.mode === "live" && builderFee?.enabled && builderFee.address ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-terminal-border/80 bg-terminal-canvas/60 px-2.5 py-2 text-[11px]">
+                    <div className="min-w-0">
+                      <div className="font-medium text-terminal-text">
+                        跟单服务费率授权（{(builderFee.feeTenthsBps / 1000).toString()}%）
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-terminal-muted">
+                        收款地址：{builderFee.address.slice(0, 8)}...{builderFee.address.slice(-6)}
+                        {builderFee.approved ? " · 已授权" : " · 未授权（不影响平仓与止损）"}
+                      </div>
+                    </div>
+                    {!builderFee.approved && onAuthorizeBuilderFee ? (
+                      <Button
+                        variant="secondary"
+                        className="shrink-0 px-2.5 py-1 text-[11px]"
+                        disabled={busy}
+                        onClick={() => void onAuthorizeBuilderFee()}
+                      >
+                        签署费率授权
                       </Button>
                     ) : null}
                   </div>

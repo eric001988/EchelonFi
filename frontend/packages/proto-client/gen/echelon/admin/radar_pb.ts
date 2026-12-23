@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file echelon/admin/radar.proto.
  */
 export const file_echelon_admin_radar: GenFile = /*@__PURE__*/
-  fileDesc("ChllY2hlbG9uL2FkbWluL3JhZGFyLnByb3RvEg1lY2hlbG9uLmFkbWluItICChFGaWx0ZXJSdWxlc2V0SXRlbRIUCgxydWxlc2V0X2hhc2gYASABKAkSDAoEbmFtZRgCIAEoCRITCgtkZXNjcmlwdGlvbhgDIAEoCRIOCgZzdGF0dXMYBCABKAkSHgoWcHJlX2ZpbHRlcl9jb25maWdfanNvbhgFIAEoCRIiChphbnRpX2NoZWF0X3RocmVzaG9sZHNfanNvbhgGIAEoCRIgChhjb3B5YWJpbGl0eV93ZWlnaHRzX2pzb24YByABKAkSJAocc3R5bGVfY2xhc3NpZmllcl9jb25maWdfanNvbhgIIAEoCRIjChtvb3NfdmFsaWRhdGlvbl9zdW1tYXJ5X2pzb24YCSABKAkSEwoLcGFyZW50X2hhc2gYCiABKAkSFwoPYWN0aXZhdGVkX2F0X21zGAsgASgDEhUKDWNyZWF0ZWRfYXRfbXMYDCABKAMicgoZTGlzdEZpbHRlclJ1bGVzZXRzUmVxdWVzdBIeCg1zdGF0dXNfZmlsdGVyGAEgASgJQge6SARyAhggEjUKCnBhZ2luYXRpb24YAiABKAsyIS5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uUmVxdWVzdCKEAQoaTGlzdEZpbHRlclJ1bGVzZXRzUmVzcG9uc2USMgoIcnVsZXNldHMYASADKAsyIC5lY2hlbG9uLmFkbWluLkZpbHRlclJ1bGVzZXRJdGVtEjIKCnBhZ2luYXRpb24YAiABKAsyHi5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uTWV0YSKNAgoaQ3JlYXRlRmlsdGVyUnVsZXNldFJlcXVlc3QSFQoEbmFtZRgBIAEoCUIHukgEcgIQARITCgtkZXNjcmlwdGlvbhgCIAEoCRInChZwcmVfZmlsdGVyX2NvbmZpZ19qc29uGAMgASgJQge6SARyAhACEisKGmFudGlfY2hlYXRfdGhyZXNob2xkc19qc29uGAQgASgJQge6SARyAhACEikKGGNvcHlhYmlsaXR5X3dlaWdodHNfanNvbhgFIAEoCUIHukgEcgIQAhItChxzdHlsZV9jbGFzc2lmaWVyX2NvbmZpZ19qc29uGAYgASgJQge6SARyAhACEhMKC3BhcmVudF9oYXNoGAcgASgJIlAKG0NyZWF0ZUZpbHRlclJ1bGVzZXRSZXNwb25zZRIxCgdydWxlc2V0GAEgASgLMiAuZWNoZWxvbi5hZG1pbi5GaWx0ZXJSdWxlc2V0SXRlbSJXChxBY3RpdmF0ZUZpbHRlclJ1bGVzZXRSZXF1ZXN0Eh4KDHJ1bGVzZXRfaGFzaBgBIAEoCUIIukgFcgOYAUASFwoGcmVhc29uGAIgASgJQge6SARyAhABIoUBCh1BY3RpdmF0ZUZpbHRlclJ1bGVzZXRSZXNwb25zZRIxCgdydWxlc2V0GAEgASgLMiAuZWNoZWxvbi5hZG1pbi5GaWx0ZXJSdWxlc2V0SXRlbRIxCgdyZWNlaXB0GAIgASgLMiAuZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrUmVjZWlwdCKlAQoaVHJpZ2dlclJhZGFyUmVzY29yZVJlcXVlc3QSPwoOc2lnbmFsX25ldHdvcmsYASABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIKukgHggEEEAEgABIUCgxydWxlc2V0X2hhc2gYAiABKAkSDgoGcmVhc29uGAMgASgJEiAKD2lkZW1wb3RlbmN5X2tleRgEIAEoCUIHukgEcgIQASJQChtUcmlnZ2VyUmFkYXJSZXNjb3JlUmVzcG9uc2USMQoHcmVjZWlwdBgBIAEoCzIgLmVjaGVsb24uY29tbW9uLkFzeW5jVGFza1JlY2VpcHQyzgMKEVJhZGFyQWRtaW5TZXJ2aWNlEmkKEkxpc3RGaWx0ZXJSdWxlc2V0cxIoLmVjaGVsb24uYWRtaW4uTGlzdEZpbHRlclJ1bGVzZXRzUmVxdWVzdBopLmVjaGVsb24uYWRtaW4uTGlzdEZpbHRlclJ1bGVzZXRzUmVzcG9uc2USbAoTQ3JlYXRlRmlsdGVyUnVsZXNldBIpLmVjaGVsb24uYWRtaW4uQ3JlYXRlRmlsdGVyUnVsZXNldFJlcXVlc3QaKi5lY2hlbG9uLmFkbWluLkNyZWF0ZUZpbHRlclJ1bGVzZXRSZXNwb25zZRJyChVBY3RpdmF0ZUZpbHRlclJ1bGVzZXQSKy5lY2hlbG9uLmFkbWluLkFjdGl2YXRlRmlsdGVyUnVsZXNldFJlcXVlc3QaLC5lY2hlbG9uLmFkbWluLkFjdGl2YXRlRmlsdGVyUnVsZXNldFJlc3BvbnNlEmwKE1RyaWdnZXJSYWRhclJlc2NvcmUSKS5lY2hlbG9uLmFkbWluLlRyaWdnZXJSYWRhclJlc2NvcmVSZXF1ZXN0GiouZWNoZWxvbi5hZG1pbi5UcmlnZ2VyUmFkYXJSZXNjb3JlUmVzcG9uc2VCkQEKEWNvbS5lY2hlbG9uLmFkbWluQgpSYWRhclByb3RvUAFaG2VjaGVsb25maS9nZW4vZWNoZWxvbi9hZG1pbqICA0VBWKoCDUVjaGVsb24uQWRtaW7KAg1FY2hlbG9uXEFkbWlu4gIZRWNoZWxvblxBZG1pblxHUEJNZXRhZGF0YeoCDkVjaGVsb246OkFkbWluYgZwcm90bzM", [file_buf_validate_validate, file_echelon_common_types]);
+  fileDesc("ChllY2hlbG9uL2FkbWluL3JhZGFyLnByb3RvEg1lY2hlbG9uLmFkbWluItICChFGaWx0ZXJSdWxlc2V0SXRlbRIUCgxydWxlc2V0X2hhc2gYASABKAkSDAoEbmFtZRgCIAEoCRITCgtkZXNjcmlwdGlvbhgDIAEoCRIOCgZzdGF0dXMYBCABKAkSHgoWcHJlX2ZpbHRlcl9jb25maWdfanNvbhgFIAEoCRIiChphbnRpX2NoZWF0X3RocmVzaG9sZHNfanNvbhgGIAEoCRIgChhjb3B5YWJpbGl0eV93ZWlnaHRzX2pzb24YByABKAkSJAocc3R5bGVfY2xhc3NpZmllcl9jb25maWdfanNvbhgIIAEoCRIjChtvb3NfdmFsaWRhdGlvbl9zdW1tYXJ5X2pzb24YCSABKAkSEwoLcGFyZW50X2hhc2gYCiABKAkSFwoPYWN0aXZhdGVkX2F0X21zGAsgASgDEhUKDWNyZWF0ZWRfYXRfbXMYDCABKAMicgoZTGlzdEZpbHRlclJ1bGVzZXRzUmVxdWVzdBIeCg1zdGF0dXNfZmlsdGVyGAEgASgJQge6SARyAhggEjUKCnBhZ2luYXRpb24YAiABKAsyIS5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uUmVxdWVzdCKEAQoaTGlzdEZpbHRlclJ1bGVzZXRzUmVzcG9uc2USMgoIcnVsZXNldHMYASADKAsyIC5lY2hlbG9uLmFkbWluLkZpbHRlclJ1bGVzZXRJdGVtEjIKCnBhZ2luYXRpb24YAiABKAsyHi5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uTWV0YSKNAgoaQ3JlYXRlRmlsdGVyUnVsZXNldFJlcXVlc3QSFQoEbmFtZRgBIAEoCUIHukgEcgIQARITCgtkZXNjcmlwdGlvbhgCIAEoCRInChZwcmVfZmlsdGVyX2NvbmZpZ19qc29uGAMgASgJQge6SARyAhACEisKGmFudGlfY2hlYXRfdGhyZXNob2xkc19qc29uGAQgASgJQge6SARyAhACEikKGGNvcHlhYmlsaXR5X3dlaWdodHNfanNvbhgFIAEoCUIHukgEcgIQAhItChxzdHlsZV9jbGFzc2lmaWVyX2NvbmZpZ19qc29uGAYgASgJQge6SARyAhACEhMKC3BhcmVudF9oYXNoGAcgASgJIlAKG0NyZWF0ZUZpbHRlclJ1bGVzZXRSZXNwb25zZRIxCgdydWxlc2V0GAEgASgLMiAuZWNoZWxvbi5hZG1pbi5GaWx0ZXJSdWxlc2V0SXRlbSJXChxBY3RpdmF0ZUZpbHRlclJ1bGVzZXRSZXF1ZXN0Eh4KDHJ1bGVzZXRfaGFzaBgBIAEoCUIIukgFcgOYAUASFwoGcmVhc29uGAIgASgJQge6SARyAhABIoUBCh1BY3RpdmF0ZUZpbHRlclJ1bGVzZXRSZXNwb25zZRIxCgdydWxlc2V0GAEgASgLMiAuZWNoZWxvbi5hZG1pbi5GaWx0ZXJSdWxlc2V0SXRlbRIxCgdyZWNlaXB0GAIgASgLMiAuZWNoZWxvbi5jb21tb24uQXN5bmNUYXNrUmVjZWlwdCKlAQoaVHJpZ2dlclJhZGFyUmVzY29yZVJlcXVlc3QSPwoOc2lnbmFsX25ldHdvcmsYASABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIKukgHggEEEAEgABIUCgxydWxlc2V0X2hhc2gYAiABKAkSDgoGcmVhc29uGAMgASgJEiAKD2lkZW1wb3RlbmN5X2tleRgEIAEoCUIHukgEcgIQASJQChtUcmlnZ2VyUmFkYXJSZXNjb3JlUmVzcG9uc2USMQoHcmVjZWlwdBgBIAEoCzIgLmVjaGVsb24uY29tbW9uLkFzeW5jVGFza1JlY2VpcHQiNQoUUmFkYXJTb3VyY2VDb3VudEl0ZW0SDgoGc291cmNlGAEgASgJEg0KBWNvdW50GAIgASgEIkUKFVJhZGFyUmVqZWN0UmVhc29uSXRlbRIOCgZyZWFzb24YASABKAkSDQoFc3RhZ2UYAiABKAkSDQoFY291bnQYAyABKAQiVgoVR2V0UmFkYXJGdW5uZWxSZXF1ZXN0Ej0KDnNpZ25hbF9uZXR3b3JrGAEgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCLpIBYIBAhABIo0FChZHZXRSYWRhckZ1bm5lbFJlc3BvbnNlEhgKEHRvdGFsX2NhbmRpZGF0ZXMYASABKAQSEgoKZGlzY292ZXJlZBgCIAEoBBIRCglsMl9wcnVuZWQYAyABKAQSEQoJbDJfcGFzc2VkGAQgASgEEhIKCmJhY2tmaWxsZWQYBSABKAQSFAoMcGVuZGluZ19ldmFsGAYgASgEEhMKC2wzX3JlamVjdGVkGAcgASgEEhYKDmw0XzFoX3JlamVjdGVkGAggASgEEhcKD2w0XzE1bV9yZWplY3RlZBgJIAEoBBIZChF3aGl0ZWxpc3RlZF90b3RhbBgKIAEoBBITCgtmb3J3YXJkX2tvaRgLIAEoBBIWCg5yZXZlcnNlX2JlYWNvbhgMIAEoBBIYChBmb3J3YXJkX3JldGFpbmVkGA0gASgEEhgKEHJldmVyc2VfcmV0YWluZWQYDiABKAQSFQoNZGVtb3RlZF90b3RhbBgPIAEoBBIYChBlbGltaW5hdGVkX3RvdGFsGBAgASgEEjQKB3NvdXJjZXMYESADKAsyIy5lY2hlbG9uLmFkbWluLlJhZGFyU291cmNlQ291bnRJdGVtEkAKEnRvcF9yZWplY3RfcmVhc29ucxgSIAMoCzIkLmVjaGVsb24uYWRtaW4uUmFkYXJSZWplY3RSZWFzb25JdGVtEh0KFXJlc2NvcmVfcHJvZ3Jlc3NfZG9uZRgTIAEoAxIeChZyZXNjb3JlX3Byb2dyZXNzX3RvdGFsGBQgASgDEhUKDXJlc2NvcmVfc3RhdGUYFSABKAkSHAoUcmVzY29yZV9yYXRlX3Blcl9taW4YFiABKAESFgoOb2JzZXJ2ZWRfYXRfbXMYFyABKAMisQMKF1JhZGFyQ2FuZGlkYXRlQWRtaW5JdGVtEg8KB25ldHdvcmsYASABKAkSDwoHYWRkcmVzcxgCIAEoCRIYChBkaXNjb3Zlcnlfc291cmNlGAMgASgJEhcKD2JhY2tmaWxsX3N0YXR1cxgEIAEoCRIZChFhbnRpX2NoZWF0X3N0YXR1cxgFIAEoCRIWCg5wcmltYXJ5X3JlYXNvbhgGIAEoCRIXCg9maWxsc19jb3VudF85MGQYByABKA0SFwoPZmlsbHNfdHJ1bmNhdGVkGAggASgIEhYKDnByaW9yaXR5X3Njb3JlGAkgASgBEhkKEWNvcHlhYmlsaXR5X3Njb3JlGAogASgBEhEKCXN0eWxlX3RhZxgLIAEoCRIUCgx3aGFsZV9zdGF0dXMYDCABKAkSGAoQZm9sbG93X2RpcmVjdGlvbhgNIAEoCRISCgp3aGFsZV90aWVyGA4gASgJEh0KFW1ldHJpY3Nfc25hcHNob3RfanNvbhgPIAEoCRIcChRsYXN0X2V2YWx1YXRlZF9hdF9tcxgQIAEoAxIVCg11cGRhdGVkX2F0X21zGBEgASgDIqYCChpMaXN0UmFkYXJDYW5kaWRhdGVzUmVxdWVzdBI9Cg5zaWduYWxfbmV0d29yaxgBIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlQgi6SAWCAQIQARInChZiYWNrZmlsbF9zdGF0dXNfZmlsdGVyGAIgASgJQge6SARyAhhAEikKGGFudGlfY2hlYXRfc3RhdHVzX2ZpbHRlchgDIAEoCUIHukgEcgIYQBIeCg1zb3VyY2VfZmlsdGVyGAQgASgJQge6SARyAhhAEh4KDWFkZHJlc3NfcXVlcnkYBSABKAlCB7pIBHICGEASNQoKcGFnaW5hdGlvbhgGIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0Io0BChtMaXN0UmFkYXJDYW5kaWRhdGVzUmVzcG9uc2USOgoKY2FuZGlkYXRlcxgBIAMoCzImLmVjaGVsb24uYWRtaW4uUmFkYXJDYW5kaWRhdGVBZG1pbkl0ZW0SMgoKcGFnaW5hdGlvbhgCIAEoCzIeLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25NZXRhIokCChJSYWRhclBvb2xFdmVudEl0ZW0SEAoIZXZlbnRfaWQYASABKAkSDwoHbmV0d29yaxgCIAEoCRIPCgdhZGRyZXNzGAMgASgJEhIKCmV2ZW50X3R5cGUYBCABKAkSEwoLZnJvbV9zdGF0dXMYBSABKAkSEQoJdG9fc3RhdHVzGAYgASgJEhYKDmZyb21fZGlyZWN0aW9uGAcgASgJEhQKDHRvX2RpcmVjdGlvbhgIIAEoCRIMCgR0aWVyGAkgASgJEhYKDnByaW1hcnlfcmVhc29uGAogASgJEhgKEGtleV9tZXRyaWNzX2pzb24YCyABKAkSFQoNY3JlYXRlZF9hdF9tcxgMIAEoAyLWAQoaTGlzdFJhZGFyUG9vbEV2ZW50c1JlcXVlc3QSPQoOc2lnbmFsX25ldHdvcmsYASABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIIukgFggECEAESIgoRZXZlbnRfdHlwZV9maWx0ZXIYAiABKAlCB7pIBHICGEASHgoNYWRkcmVzc19xdWVyeRgDIAEoCUIHukgEcgIYQBI1CgpwYWdpbmF0aW9uGAQgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QihAEKG0xpc3RSYWRhclBvb2xFdmVudHNSZXNwb25zZRIxCgZldmVudHMYASADKAsyIS5lY2hlbG9uLmFkbWluLlJhZGFyUG9vbEV2ZW50SXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEyiQYKEVJhZGFyQWRtaW5TZXJ2aWNlEmkKEkxpc3RGaWx0ZXJSdWxlc2V0cxIoLmVjaGVsb24uYWRtaW4uTGlzdEZpbHRlclJ1bGVzZXRzUmVxdWVzdBopLmVjaGVsb24uYWRtaW4uTGlzdEZpbHRlclJ1bGVzZXRzUmVzcG9uc2USbAoTQ3JlYXRlRmlsdGVyUnVsZXNldBIpLmVjaGVsb24uYWRtaW4uQ3JlYXRlRmlsdGVyUnVsZXNldFJlcXVlc3QaKi5lY2hlbG9uLmFkbWluLkNyZWF0ZUZpbHRlclJ1bGVzZXRSZXNwb25zZRJyChVBY3RpdmF0ZUZpbHRlclJ1bGVzZXQSKy5lY2hlbG9uLmFkbWluLkFjdGl2YXRlRmlsdGVyUnVsZXNldFJlcXVlc3QaLC5lY2hlbG9uLmFkbWluLkFjdGl2YXRlRmlsdGVyUnVsZXNldFJlc3BvbnNlEmwKE1RyaWdnZXJSYWRhclJlc2NvcmUSKS5lY2hlbG9uLmFkbWluLlRyaWdnZXJSYWRhclJlc2NvcmVSZXF1ZXN0GiouZWNoZWxvbi5hZG1pbi5UcmlnZ2VyUmFkYXJSZXNjb3JlUmVzcG9uc2USXQoOR2V0UmFkYXJGdW5uZWwSJC5lY2hlbG9uLmFkbWluLkdldFJhZGFyRnVubmVsUmVxdWVzdBolLmVjaGVsb24uYWRtaW4uR2V0UmFkYXJGdW5uZWxSZXNwb25zZRJsChNMaXN0UmFkYXJDYW5kaWRhdGVzEikuZWNoZWxvbi5hZG1pbi5MaXN0UmFkYXJDYW5kaWRhdGVzUmVxdWVzdBoqLmVjaGVsb24uYWRtaW4uTGlzdFJhZGFyQ2FuZGlkYXRlc1Jlc3BvbnNlEmwKE0xpc3RSYWRhclBvb2xFdmVudHMSKS5lY2hlbG9uLmFkbWluLkxpc3RSYWRhclBvb2xFdmVudHNSZXF1ZXN0GiouZWNoZWxvbi5hZG1pbi5MaXN0UmFkYXJQb29sRXZlbnRzUmVzcG9uc2VCkQEKEWNvbS5lY2hlbG9uLmFkbWluQgpSYWRhclByb3RvUAFaG2VjaGVsb25maS9nZW4vZWNoZWxvbi9hZG1pbqICA0VBWKoCDUVjaGVsb24uQWRtaW7KAg1FY2hlbG9uXEFkbWlu4gIZRWNoZWxvblxBZG1pblxHUEJNZXRhZGF0YeoCDkVjaGVsb246OkFkbWluYgZwcm90bzM", [file_buf_validate_validate, file_echelon_common_types]);
 
 /**
  * 雷达筛选规则集详情。
@@ -307,6 +307,506 @@ export const TriggerRadarRescoreResponseSchema: GenMessage<TriggerRadarRescoreRe
   messageDesc(file_echelon_admin_radar, 8);
 
 /**
+ * 源头数量拆解条目。
+ *
+ * @generated from message echelon.admin.RadarSourceCountItem
+ */
+export type RadarSourceCountItem = Message<"echelon.admin.RadarSourceCountItem"> & {
+  /**
+   * @generated from field: string source = 1;
+   */
+  source: string;
+
+  /**
+   * @generated from field: uint64 count = 2;
+   */
+  count: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.RadarSourceCountItem.
+ * Use `create(RadarSourceCountItemSchema)` to create a new message.
+ */
+export const RadarSourceCountItemSchema: GenMessage<RadarSourceCountItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 9);
+
+/**
+ * 淘汰原因 Top N 条目。
+ *
+ * @generated from message echelon.admin.RadarRejectReasonItem
+ */
+export type RadarRejectReasonItem = Message<"echelon.admin.RadarRejectReasonItem"> & {
+  /**
+   * @generated from field: string reason = 1;
+   */
+  reason: string;
+
+  /**
+   * @generated from field: string stage = 2;
+   */
+  stage: string;
+
+  /**
+   * @generated from field: uint64 count = 3;
+   */
+  count: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.RadarRejectReasonItem.
+ * Use `create(RadarRejectReasonItemSchema)` to create a new message.
+ */
+export const RadarRejectReasonItemSchema: GenMessage<RadarRejectReasonItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 10);
+
+/**
+ * 查询锦鲤雷达实时漏斗请求。
+ *
+ * @generated from message echelon.admin.GetRadarFunnelRequest
+ */
+export type GetRadarFunnelRequest = Message<"echelon.admin.GetRadarFunnelRequest"> & {
+  /**
+   * @generated from field: echelon.common.NetworkMode signal_network = 1;
+   */
+  signalNetwork: NetworkMode;
+};
+
+/**
+ * Describes the message echelon.admin.GetRadarFunnelRequest.
+ * Use `create(GetRadarFunnelRequestSchema)` to create a new message.
+ */
+export const GetRadarFunnelRequestSchema: GenMessage<GetRadarFunnelRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 11);
+
+/**
+ * 查询锦鲤雷达实时漏斗响应。
+ *
+ * @generated from message echelon.admin.GetRadarFunnelResponse
+ */
+export type GetRadarFunnelResponse = Message<"echelon.admin.GetRadarFunnelResponse"> & {
+  /**
+   * @generated from field: uint64 total_candidates = 1;
+   */
+  totalCandidates: bigint;
+
+  /**
+   * @generated from field: uint64 discovered = 2;
+   */
+  discovered: bigint;
+
+  /**
+   * @generated from field: uint64 l2_pruned = 3;
+   */
+  l2Pruned: bigint;
+
+  /**
+   * @generated from field: uint64 l2_passed = 4;
+   */
+  l2Passed: bigint;
+
+  /**
+   * @generated from field: uint64 backfilled = 5;
+   */
+  backfilled: bigint;
+
+  /**
+   * @generated from field: uint64 pending_eval = 6;
+   */
+  pendingEval: bigint;
+
+  /**
+   * @generated from field: uint64 l3_rejected = 7;
+   */
+  l3Rejected: bigint;
+
+  /**
+   * @generated from field: uint64 l4_1h_rejected = 8;
+   */
+  l41hRejected: bigint;
+
+  /**
+   * @generated from field: uint64 l4_15m_rejected = 9;
+   */
+  l415mRejected: bigint;
+
+  /**
+   * @generated from field: uint64 whitelisted_total = 10;
+   */
+  whitelistedTotal: bigint;
+
+  /**
+   * @generated from field: uint64 forward_koi = 11;
+   */
+  forwardKoi: bigint;
+
+  /**
+   * @generated from field: uint64 reverse_beacon = 12;
+   */
+  reverseBeacon: bigint;
+
+  /**
+   * @generated from field: uint64 forward_retained = 13;
+   */
+  forwardRetained: bigint;
+
+  /**
+   * @generated from field: uint64 reverse_retained = 14;
+   */
+  reverseRetained: bigint;
+
+  /**
+   * @generated from field: uint64 demoted_total = 15;
+   */
+  demotedTotal: bigint;
+
+  /**
+   * @generated from field: uint64 eliminated_total = 16;
+   */
+  eliminatedTotal: bigint;
+
+  /**
+   * @generated from field: repeated echelon.admin.RadarSourceCountItem sources = 17;
+   */
+  sources: RadarSourceCountItem[];
+
+  /**
+   * @generated from field: repeated echelon.admin.RadarRejectReasonItem top_reject_reasons = 18;
+   */
+  topRejectReasons: RadarRejectReasonItem[];
+
+  /**
+   * @generated from field: int64 rescore_progress_done = 19;
+   */
+  rescoreProgressDone: bigint;
+
+  /**
+   * @generated from field: int64 rescore_progress_total = 20;
+   */
+  rescoreProgressTotal: bigint;
+
+  /**
+   * @generated from field: string rescore_state = 21;
+   */
+  rescoreState: string;
+
+  /**
+   * @generated from field: double rescore_rate_per_min = 22;
+   */
+  rescoreRatePerMin: number;
+
+  /**
+   * @generated from field: int64 observed_at_ms = 23;
+   */
+  observedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.GetRadarFunnelResponse.
+ * Use `create(GetRadarFunnelResponseSchema)` to create a new message.
+ */
+export const GetRadarFunnelResponseSchema: GenMessage<GetRadarFunnelResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 12);
+
+/**
+ * 雷达候选交易者视图。
+ *
+ * @generated from message echelon.admin.RadarCandidateAdminItem
+ */
+export type RadarCandidateAdminItem = Message<"echelon.admin.RadarCandidateAdminItem"> & {
+  /**
+   * @generated from field: string network = 1;
+   */
+  network: string;
+
+  /**
+   * @generated from field: string address = 2;
+   */
+  address: string;
+
+  /**
+   * @generated from field: string discovery_source = 3;
+   */
+  discoverySource: string;
+
+  /**
+   * @generated from field: string backfill_status = 4;
+   */
+  backfillStatus: string;
+
+  /**
+   * @generated from field: string anti_cheat_status = 5;
+   */
+  antiCheatStatus: string;
+
+  /**
+   * @generated from field: string primary_reason = 6;
+   */
+  primaryReason: string;
+
+  /**
+   * @generated from field: uint32 fills_count_90d = 7;
+   */
+  fillsCount90d: number;
+
+  /**
+   * @generated from field: bool fills_truncated = 8;
+   */
+  fillsTruncated: boolean;
+
+  /**
+   * @generated from field: double priority_score = 9;
+   */
+  priorityScore: number;
+
+  /**
+   * @generated from field: double copyability_score = 10;
+   */
+  copyabilityScore: number;
+
+  /**
+   * @generated from field: string style_tag = 11;
+   */
+  styleTag: string;
+
+  /**
+   * @generated from field: string whale_status = 12;
+   */
+  whaleStatus: string;
+
+  /**
+   * @generated from field: string follow_direction = 13;
+   */
+  followDirection: string;
+
+  /**
+   * @generated from field: string whale_tier = 14;
+   */
+  whaleTier: string;
+
+  /**
+   * @generated from field: string metrics_snapshot_json = 15;
+   */
+  metricsSnapshotJson: string;
+
+  /**
+   * @generated from field: int64 last_evaluated_at_ms = 16;
+   */
+  lastEvaluatedAtMs: bigint;
+
+  /**
+   * @generated from field: int64 updated_at_ms = 17;
+   */
+  updatedAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.RadarCandidateAdminItem.
+ * Use `create(RadarCandidateAdminItemSchema)` to create a new message.
+ */
+export const RadarCandidateAdminItemSchema: GenMessage<RadarCandidateAdminItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 13);
+
+/**
+ * 分页查询雷达候选列表请求。
+ *
+ * @generated from message echelon.admin.ListRadarCandidatesRequest
+ */
+export type ListRadarCandidatesRequest = Message<"echelon.admin.ListRadarCandidatesRequest"> & {
+  /**
+   * @generated from field: echelon.common.NetworkMode signal_network = 1;
+   */
+  signalNetwork: NetworkMode;
+
+  /**
+   * @generated from field: string backfill_status_filter = 2;
+   */
+  backfillStatusFilter: string;
+
+  /**
+   * @generated from field: string anti_cheat_status_filter = 3;
+   */
+  antiCheatStatusFilter: string;
+
+  /**
+   * @generated from field: string source_filter = 4;
+   */
+  sourceFilter: string;
+
+  /**
+   * @generated from field: string address_query = 5;
+   */
+  addressQuery: string;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 6;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListRadarCandidatesRequest.
+ * Use `create(ListRadarCandidatesRequestSchema)` to create a new message.
+ */
+export const ListRadarCandidatesRequestSchema: GenMessage<ListRadarCandidatesRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 14);
+
+/**
+ * 分页查询雷达候选列表响应。
+ *
+ * @generated from message echelon.admin.ListRadarCandidatesResponse
+ */
+export type ListRadarCandidatesResponse = Message<"echelon.admin.ListRadarCandidatesResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.RadarCandidateAdminItem candidates = 1;
+   */
+  candidates: RadarCandidateAdminItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListRadarCandidatesResponse.
+ * Use `create(ListRadarCandidatesResponseSchema)` to create a new message.
+ */
+export const ListRadarCandidatesResponseSchema: GenMessage<ListRadarCandidatesResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 15);
+
+/**
+ * 锦鲤池状态转移流水条目。
+ *
+ * @generated from message echelon.admin.RadarPoolEventItem
+ */
+export type RadarPoolEventItem = Message<"echelon.admin.RadarPoolEventItem"> & {
+  /**
+   * @generated from field: string event_id = 1;
+   */
+  eventId: string;
+
+  /**
+   * @generated from field: string network = 2;
+   */
+  network: string;
+
+  /**
+   * @generated from field: string address = 3;
+   */
+  address: string;
+
+  /**
+   * @generated from field: string event_type = 4;
+   */
+  eventType: string;
+
+  /**
+   * @generated from field: string from_status = 5;
+   */
+  fromStatus: string;
+
+  /**
+   * @generated from field: string to_status = 6;
+   */
+  toStatus: string;
+
+  /**
+   * @generated from field: string from_direction = 7;
+   */
+  fromDirection: string;
+
+  /**
+   * @generated from field: string to_direction = 8;
+   */
+  toDirection: string;
+
+  /**
+   * @generated from field: string tier = 9;
+   */
+  tier: string;
+
+  /**
+   * @generated from field: string primary_reason = 10;
+   */
+  primaryReason: string;
+
+  /**
+   * @generated from field: string key_metrics_json = 11;
+   */
+  keyMetricsJson: string;
+
+  /**
+   * @generated from field: int64 created_at_ms = 12;
+   */
+  createdAtMs: bigint;
+};
+
+/**
+ * Describes the message echelon.admin.RadarPoolEventItem.
+ * Use `create(RadarPoolEventItemSchema)` to create a new message.
+ */
+export const RadarPoolEventItemSchema: GenMessage<RadarPoolEventItem> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 16);
+
+/**
+ * 分页查询锦鲤池状态转移流水请求。
+ *
+ * @generated from message echelon.admin.ListRadarPoolEventsRequest
+ */
+export type ListRadarPoolEventsRequest = Message<"echelon.admin.ListRadarPoolEventsRequest"> & {
+  /**
+   * @generated from field: echelon.common.NetworkMode signal_network = 1;
+   */
+  signalNetwork: NetworkMode;
+
+  /**
+   * @generated from field: string event_type_filter = 2;
+   */
+  eventTypeFilter: string;
+
+  /**
+   * @generated from field: string address_query = 3;
+   */
+  addressQuery: string;
+
+  /**
+   * @generated from field: echelon.common.PaginationRequest pagination = 4;
+   */
+  pagination?: PaginationRequest;
+};
+
+/**
+ * Describes the message echelon.admin.ListRadarPoolEventsRequest.
+ * Use `create(ListRadarPoolEventsRequestSchema)` to create a new message.
+ */
+export const ListRadarPoolEventsRequestSchema: GenMessage<ListRadarPoolEventsRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 17);
+
+/**
+ * 分页查询锦鲤池状态转移流水响应。
+ *
+ * @generated from message echelon.admin.ListRadarPoolEventsResponse
+ */
+export type ListRadarPoolEventsResponse = Message<"echelon.admin.ListRadarPoolEventsResponse"> & {
+  /**
+   * @generated from field: repeated echelon.admin.RadarPoolEventItem events = 1;
+   */
+  events: RadarPoolEventItem[];
+
+  /**
+   * @generated from field: echelon.common.PaginationMeta pagination = 2;
+   */
+  pagination?: PaginationMeta;
+};
+
+/**
+ * Describes the message echelon.admin.ListRadarPoolEventsResponse.
+ * Use `create(ListRadarPoolEventsResponseSchema)` to create a new message.
+ */
+export const ListRadarPoolEventsResponseSchema: GenMessage<ListRadarPoolEventsResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_admin_radar, 18);
+
+/**
  * 管理后台雷达规则与重算服务（仅限管理员 RBAC 角色）。
  *
  * @generated from service echelon.admin.RadarAdminService
@@ -351,6 +851,36 @@ export const RadarAdminService: GenService<{
     methodKind: "unary";
     input: typeof TriggerRadarRescoreRequestSchema;
     output: typeof TriggerRadarRescoreResponseSchema;
+  },
+  /**
+   * 查询 L0 至 L5 实时雷达漏斗计数、源头拆解与淘汰原因分布。
+   *
+   * @generated from rpc echelon.admin.RadarAdminService.GetRadarFunnel
+   */
+  getRadarFunnel: {
+    methodKind: "unary";
+    input: typeof GetRadarFunnelRequestSchema;
+    output: typeof GetRadarFunnelResponseSchema;
+  },
+  /**
+   * 分页查询雷达候选交易者列表与淘汰原因。
+   *
+   * @generated from rpc echelon.admin.RadarAdminService.ListRadarCandidates
+   */
+  listRadarCandidates: {
+    methodKind: "unary";
+    input: typeof ListRadarCandidatesRequestSchema;
+    output: typeof ListRadarCandidatesResponseSchema;
+  },
+  /**
+   * 分页查询锦鲤/明灯池内状态转移流水。
+   *
+   * @generated from rpc echelon.admin.RadarAdminService.ListRadarPoolEvents
+   */
+  listRadarPoolEvents: {
+    methodKind: "unary";
+    input: typeof ListRadarPoolEventsRequestSchema;
+    output: typeof ListRadarPoolEventsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_echelon_admin_radar, 0);

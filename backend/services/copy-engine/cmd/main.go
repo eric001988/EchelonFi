@@ -20,6 +20,7 @@ import (
 	"echelonfi/internal/model/envelope"
 	"echelonfi/internal/model/mq"
 	"echelonfi/internal/model/pg"
+	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
@@ -37,6 +38,11 @@ func main() {
 	logger := logging.NewLogger(service, cfg.LogLevel)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
+	valkey.StartHeartbeatLoop(hbCtx, service, "dual_lane_exec", 15*time.Second, func() valkey.TaskHeartbeat {
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "快慢双轨监听 (urgent:16 / open:8) 与止损自愈"}
+	})
 
 	instanceID := config.String("COPY_ENGINE_INSTANCE_ID", service+"-1")
 	configDigest := config.String("CONFIG_DIGEST", "")
@@ -139,6 +145,7 @@ func main() {
 		ConfigDigest: configDigest,
 		DrainTimeout: cfg.DrainTimeout,
 	}
+	builderFeeProvider := newPGBuilderFeeProvider(pgStore, hlCfg.MainnetAPIURL, hlCfg.TestnetAPIURL)
 	engDeps := copy_engine.Dependencies{
 		UoW:            pgStore,
 		Epochs:         adapters,
@@ -150,6 +157,8 @@ func main() {
 		Outbox:         adapters,
 		Signer:         signer,
 		Prices:         prices,
+		BuilderFee:     builderFeeProvider,
+		Executions:     adapters,
 		UrgentConsumer: urgentConsumer,
 		OpenConsumer:   openConsumer,
 		Metrics:        reg,

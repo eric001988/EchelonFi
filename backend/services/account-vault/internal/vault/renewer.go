@@ -36,7 +36,7 @@ var defaultBackoffSchedule = []time.Duration{
 	1 * time.Hour,
 }
 
-// RenewerConfig 配置 30d Agent 自动续签调度器。
+// RenewerConfig 配置 180d Agent 自动续签调度器。
 type RenewerConfig struct {
 	OwnerID      string
 	ScanInterval time.Duration

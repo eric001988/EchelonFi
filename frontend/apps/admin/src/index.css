@@ -49,3 +49,25 @@
 .ops-tabular {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes ops-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.ops-shimmer-bar {
+  animation: ops-shimmer 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ops-shimmer-bar {
+    animation: none;
+    transform: translateX(0);
+    width: 100%;
+    opacity: 0.45;
+  }
+}

@@ -274,7 +274,15 @@ func (w *Worker) PersistFill(ctx context.Context, fill NormalizedWhaleFill) erro
 		return err
 	}
 	key := WhaleKey{SignalNetwork: fill.SignalNetwork, WhaleAddress: fill.WhaleAddress}
-	if advErr := w.store.AdvanceWatermark(ctx, key, fill.SignalTimeMs); advErr != nil {
+	var advErr error
+	if ext, ok := w.store.(interface {
+		AdvanceWatermarkWithDelta(ctx context.Context, key WhaleKey, syncedTimeMs, delta int64) error
+	}); ok {
+		advErr = ext.AdvanceWatermarkWithDelta(ctx, key, fill.SignalTimeMs, 1)
+	} else {
+		advErr = w.store.AdvanceWatermark(ctx, key, fill.SignalTimeMs)
+	}
+	if advErr != nil {
 		w.logger.Warn("advance whale watermark failed",
 			slog.String("whale", fill.WhaleAddress),
 			slog.String("error", advErr.Error()),

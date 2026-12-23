@@ -96,6 +96,23 @@ func (r *PGRepository) GetUserByID(ctx context.Context, userID string) (User, er
 	return fromPGUser(row), nil
 }
 
+// UpdateUserRole 更新用户角色。
+func (r *PGRepository) UpdateUserRole(ctx context.Context, userID, role string) (User, error) {
+	row, err := r.store.UpdateUserRole(ctx, userID, role)
+	if err != nil {
+		return User{}, fmt.Errorf("update vault user role: %w", err)
+	}
+	return fromPGUser(row), nil
+}
+
+// SyncAdminWallets 按声明式管理员钱包列表同步 vault.users 角色。
+func (r *PGRepository) SyncAdminWallets(ctx context.Context, lowerAddresses []string) error {
+	if err := r.store.SyncAdminWallets(ctx, lowerAddresses); err != nil {
+		return fmt.Errorf("sync admin wallets: %w", err)
+	}
+	return nil
+}
+
 // GetAccountsByUserAndNetwork 查询用户在指定网络下的全部账户。
 func (r *PGRepository) GetAccountsByUserAndNetwork(ctx context.Context, userID, network string) ([]Account, error) {
 	rows, err := r.store.ListAccountsByUser(ctx, userID, network)

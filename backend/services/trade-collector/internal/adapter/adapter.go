@@ -125,6 +125,11 @@ func (a *TradeCollectorPGAdapter) MarkCandidateBackfilled(ctx context.Context, n
 	return a.Store.MarkTraderCandidateBackfilled(ctx, network, address, earliestMs, latestMs, fillsCount)
 }
 
+// MarkCandidateBackfilledWithTruncated 推进候选交易者状态并透传 fills_truncated 标记。
+func (a *TradeCollectorPGAdapter) MarkCandidateBackfilledWithTruncated(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32, fillsTruncated bool) error {
+	return a.Store.MarkTraderCandidateBackfilledWithTruncated(ctx, network, address, earliestMs, latestMs, fillsCount, fillsTruncated)
+}
+
 // GetActiveRuntimeConfigJSON 读取 ops.runtime_configs 当前激活热调配置 JSON。
 func (a *TradeCollectorPGAdapter) GetActiveRuntimeConfigJSON(ctx context.Context, namespace string) ([]byte, error) {
 	row, err := a.Store.GetActiveRuntimeConfig(ctx, namespace)
@@ -197,6 +202,10 @@ func (a *TradeCollectorPGAdapter) GetSyncWatermark(ctx context.Context, taskType
 	if row.EarliestCoveredTimeMs != nil {
 		earliestMs = *row.EarliestCoveredTimeMs
 	}
+	var nextRetry time.Time
+	if row.NextRetryAt != nil {
+		nextRetry = *row.NextRetryAt
+	}
 	return trade_collector.SyncWatermark{
 		TaskType:              row.TaskType,
 		Network:               row.Network,
@@ -206,10 +215,18 @@ func (a *TradeCollectorPGAdapter) GetSyncWatermark(ctx context.Context, taskType
 		Status:                row.Status,
 		ConsecutiveFailures:   row.ConsecutiveFailures,
 		RecordsSyncedTotal:    row.RecordsSyncedTotal,
+		IsTruncated:           row.IsTruncated,
+		ReachedGenesis:        row.ReachedGenesis,
+		NextRetryAt:           nextRetry,
 	}, true, nil
 }
 
 func (a *TradeCollectorPGAdapter) AdvanceSyncWatermarkMonotonic(ctx context.Context, taskType, network, scopeKey string, lastSyncedMs, earliestMs, recordsAdded int64) error {
+	return a.AdvanceSyncWatermarkWithFlags(ctx, taskType, network, scopeKey, lastSyncedMs, earliestMs, recordsAdded, false, false)
+}
+
+// AdvanceSyncWatermarkWithFlags 单调推进同步水位并透传截断/创世触达标记。
+func (a *TradeCollectorPGAdapter) AdvanceSyncWatermarkWithFlags(ctx context.Context, taskType, network, scopeKey string, lastSyncedMs, earliestMs, recordsAdded int64, isTruncated, reachedGenesis bool) error {
 	var lPtr, ePtr *int64
 	if lastSyncedMs > 0 {
 		lPtr = &lastSyncedMs
@@ -224,6 +241,8 @@ func (a *TradeCollectorPGAdapter) AdvanceSyncWatermarkMonotonic(ctx context.Cont
 		LastSyncedTimeMs:      lPtr,
 		EarliestCoveredTimeMs: ePtr,
 		RecordsSyncedDelta:    recordsAdded,
+		IsTruncated:           isTruncated,
+		ReachedGenesis:        reachedGenesis,
 	}); err != nil {
 		return fmt.Errorf("advance sync watermark: %w", err)
 	}

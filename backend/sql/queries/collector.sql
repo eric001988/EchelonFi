@@ -58,9 +58,14 @@ WHERE task_type = $1 AND network = $2 AND scope_key = $3;
 INSERT INTO collector.sync_watermarks (
     task_type, network, scope_key, last_synced_time_ms,
     earliest_covered_time_ms, status, records_synced_total,
+    is_truncated, reached_genesis, next_retry_at,
     last_run_finished_at, updated_at
 )
-VALUES ($1, $2, $3, $4, sqlc.narg('earliest_covered_time_ms'), 'ok', $5, NOW(), NOW())
+VALUES (
+    $1, $2, $3, $4, sqlc.narg('earliest_covered_time_ms'), 'ok', $5,
+    $6::boolean, $7::boolean, NULL,
+    NOW(), NOW()
+)
 ON CONFLICT (task_type, network, scope_key) DO UPDATE
 SET last_synced_time_ms = GREATEST(
         COALESCE(collector.sync_watermarks.last_synced_time_ms, 0),
@@ -73,6 +78,9 @@ SET last_synced_time_ms = GREATEST(
     END,
     status = 'ok',
     consecutive_failures = 0,
+    is_truncated = EXCLUDED.is_truncated,
+    reached_genesis = collector.sync_watermarks.reached_genesis OR EXCLUDED.reached_genesis,
+    next_retry_at = NULL,
     records_synced_total = collector.sync_watermarks.records_synced_total + EXCLUDED.records_synced_total,
     last_run_finished_at = NOW(),
     last_error = NULL,
@@ -80,13 +88,29 @@ SET last_synced_time_ms = GREATEST(
 RETURNING *;
 
 -- name: MarkSyncWatermarkFailed :exec
-UPDATE collector.sync_watermarks
+INSERT INTO collector.sync_watermarks (
+    task_type, network, scope_key, status, consecutive_failures,
+    last_error, next_retry_at, last_run_finished_at, updated_at
+)
+VALUES (
+    $1, $2, $3, 'failed', 1,
+    $4, NOW() + INTERVAL '30 seconds', NOW(), NOW()
+)
+ON CONFLICT (task_type, network, scope_key) DO UPDATE
 SET status = 'failed',
-    consecutive_failures = consecutive_failures + 1,
-    last_error = $4,
+    consecutive_failures = collector.sync_watermarks.consecutive_failures + 1,
+    last_error = EXCLUDED.last_error,
+    next_retry_at = NOW() + make_interval(secs => LEAST(3600, 30 * (1 << LEAST(collector.sync_watermarks.consecutive_failures, 7)))::int),
     last_run_finished_at = NOW(),
-    updated_at = NOW()
-WHERE task_type = $1 AND network = $2 AND scope_key = $3;
+    updated_at = NOW();
+
+-- name: ListSyncWatermarks :many
+SELECT * FROM collector.sync_watermarks
+WHERE ($1::text = '' OR task_type = $1)
+  AND ($2::text = '' OR network = $2)
+  AND ($3::text = '' OR status = $3)
+ORDER BY updated_at DESC
+LIMIT $4 OFFSET $5;
 
 -- name: UpsertUniverseCoin :one
 INSERT INTO collector.slice_universe_coins (
@@ -137,3 +161,67 @@ ORDER BY event_category ASC;
 SELECT * FROM collector.intel_asset_aliases
 WHERE network = $1 AND is_active = TRUE
 ORDER BY lang ASC, priority ASC, alias_normalized ASC;
+
+-- name: UpsertPipelineProgress :exec
+INSERT INTO collector.pipeline_progress (
+    pipeline_key, service_name, network, status, unit,
+    completed, denominator, truncated_count, failed_count,
+    rate_per_min, eta_seconds, rate_limit_reason, backoff_until,
+    last_error, last_cycle_at, meta_json, updated_at
+)
+VALUES (
+    $1, $2, $3, $4, $5,
+    $6, sqlc.narg('denominator'), $7, $8,
+    $9, sqlc.narg('eta_seconds'), sqlc.narg('rate_limit_reason'), sqlc.narg('backoff_until'),
+    sqlc.narg('last_error'), sqlc.narg('last_cycle_at'), $10, NOW()
+)
+ON CONFLICT (pipeline_key) DO UPDATE
+SET service_name = EXCLUDED.service_name,
+    network = EXCLUDED.network,
+    status = EXCLUDED.status,
+    unit = EXCLUDED.unit,
+    completed = EXCLUDED.completed,
+    denominator = EXCLUDED.denominator,
+    truncated_count = EXCLUDED.truncated_count,
+    failed_count = EXCLUDED.failed_count,
+    rate_per_min = EXCLUDED.rate_per_min,
+    eta_seconds = EXCLUDED.eta_seconds,
+    rate_limit_reason = EXCLUDED.rate_limit_reason,
+    backoff_until = EXCLUDED.backoff_until,
+    last_error = EXCLUDED.last_error,
+    last_cycle_at = COALESCE(EXCLUDED.last_cycle_at, collector.pipeline_progress.last_cycle_at),
+    meta_json = EXCLUDED.meta_json,
+    updated_at = NOW();
+
+-- name: ListPipelineProgress :many
+SELECT * FROM collector.pipeline_progress
+ORDER BY pipeline_key ASC;
+
+-- name: CountActiveUniverseCoins :one
+SELECT COUNT(*)::bigint FROM collector.slice_universe_coins
+WHERE network = $1 AND is_active = TRUE AND is_delisted = FALSE;
+
+-- name: GetSyncWatermarkAggregates :many
+SELECT
+    task_type,
+    COUNT(*) FILTER (WHERE status = 'ok')::bigint AS ok_count,
+    COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed_count,
+    COUNT(*) FILTER (WHERE is_truncated = TRUE)::bigint AS truncated_count,
+    COUNT(*) FILTER (WHERE next_retry_at IS NOT NULL AND next_retry_at > NOW())::bigint AS backoff_count,
+    COALESCE(SUM(records_synced_total), 0)::bigint AS total_records,
+    MAX(updated_at) AS last_updated_at,
+    COALESCE(MAX(last_error) FILTER (WHERE status = 'failed'), '')::text AS sample_error
+FROM collector.sync_watermarks
+WHERE network = $1
+GROUP BY task_type
+ORDER BY task_type ASC;
+
+-- name: GetIntelSourceAggregates :one
+SELECT
+    COUNT(*) FILTER (WHERE enabled = TRUE)::bigint AS enabled_count,
+    COUNT(*) FILTER (WHERE enabled = TRUE AND consecutive_failures = 0 AND last_success_at IS NOT NULL)::bigint AS healthy_count,
+    COUNT(*) FILTER (WHERE enabled = TRUE AND consecutive_failures > 0)::bigint AS failed_count,
+    COALESCE(SUM(total_items_synced), 0)::bigint AS total_items,
+    COALESCE(MAX(last_error) FILTER (WHERE enabled = TRUE AND consecutive_failures > 0), '')::text AS sample_error,
+    MAX(last_success_at) AS last_success_at
+FROM collector.intel_source_registry;

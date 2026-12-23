@@ -38,6 +38,10 @@ type CollectorSyncWatermark struct {
 	Status                string
 	ConsecutiveFailures   int32
 	RecordsSyncedTotal    int64
+	IsTruncated           bool
+	ReachedGenesis        bool
+	NextRetryAt           *time.Time
+	TargetEarliestMs      *int64
 	LastRunStartedAt      *time.Time
 	LastRunFinishedAt     *time.Time
 	LastError             string
@@ -292,6 +296,8 @@ type AdvanceSyncWatermarkParams struct {
 	LastSyncedTimeMs      *int64
 	EarliestCoveredTimeMs *int64
 	RecordsSyncedDelta    int64
+	IsTruncated           bool
+	ReachedGenesis        bool
 }
 
 // UpsertUniverseCoinParams 更新采集币种宇宙参数。
@@ -488,6 +494,8 @@ func (s *Store) AdvanceSyncWatermarkMonotonic(ctx context.Context, arg AdvanceSy
 		LastSyncedTimeMs:      int8FromPtr(arg.LastSyncedTimeMs),
 		RecordsSyncedTotal:    arg.RecordsSyncedDelta,
 		EarliestCoveredTimeMs: int8FromPtr(arg.EarliestCoveredTimeMs),
+		Column6:               arg.IsTruncated,
+		Column7:               arg.ReachedGenesis,
 	})
 	if err != nil {
 		return CollectorSyncWatermark{}, fmt.Errorf("advance sync watermark: %w", err)
@@ -506,6 +514,25 @@ func (s *Store) GetSyncWatermark(ctx context.Context, taskType, network, scopeKe
 		return CollectorSyncWatermark{}, fmt.Errorf("get sync watermark: %w", err)
 	}
 	return toCollectorSyncWatermark(row), nil
+}
+
+// ListSyncWatermarks 分页查询采集器同步水位（自动感知 txCtx）。
+func (s *Store) ListSyncWatermarks(ctx context.Context, taskType, network, status string, limit, offset int32) ([]CollectorSyncWatermark, error) {
+	rows, err := s.Queries(ctx).ListSyncWatermarks(ctx, sqlcdb.ListSyncWatermarksParams{
+		Column1: taskType,
+		Column2: network,
+		Column3: status,
+		Limit:   limit,
+		Offset:  offset,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list sync watermarks: %w", err)
+	}
+	out := make([]CollectorSyncWatermark, len(rows))
+	for i := range rows {
+		out[i] = toCollectorSyncWatermark(rows[i])
+	}
+	return out, nil
 }
 
 // MarkSyncWatermarkFailed 标记同步水位失败并递增失败计数（自动感知 txCtx）。
@@ -786,9 +813,15 @@ func (s *Store) GetUserAsyncTaskByIdempotency(ctx context.Context, scope, userID
 
 // ListAsyncTasks 按可选 scope 与 status 分页列出异步任务（自动感知 txCtx）。
 func (s *Store) ListAsyncTasks(ctx context.Context, scope, status string, limit, offset int32) ([]OpsAsyncTask, error) {
+	return s.ListAsyncTasksFiltered(ctx, scope, status, "", limit, offset)
+}
+
+// ListAsyncTasksFiltered 按可选 scope、status 与 user_id 分页列出异步任务（自动感知 txCtx）。
+func (s *Store) ListAsyncTasksFiltered(ctx context.Context, scope, status, userID string, limit, offset int32) ([]OpsAsyncTask, error) {
 	rows, err := s.Queries(ctx).ListAsyncTasks(ctx, sqlcdb.ListAsyncTasksParams{
 		Column1: scope,
 		Column2: status,
+		Column3: userID,
 		Limit:   limit,
 		Offset:  offset,
 	})
@@ -800,6 +833,19 @@ func (s *Store) ListAsyncTasks(ctx context.Context, scope, status string, limit,
 		out[i] = toOpsAsyncTask(rows[i])
 	}
 	return out, nil
+}
+
+// CountAsyncTasks 统计匹配过滤条件的异步任务总数（自动感知 txCtx）。
+func (s *Store) CountAsyncTasks(ctx context.Context, scope, status, userID string) (int64, error) {
+	n, err := s.Queries(ctx).CountAsyncTasks(ctx, sqlcdb.CountAsyncTasksParams{
+		Column1: scope,
+		Column2: status,
+		Column3: userID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count async tasks: %w", err)
+	}
+	return n, nil
 }
 
 // UpdateAsyncTaskProgress 更新异步任务运行进度（自动感知 txCtx）。
@@ -885,8 +931,14 @@ func (s *Store) GetRuntimeConfigByDigest(ctx context.Context, namespace, configD
 
 // ListRuntimeConfigs 分页列出运行时配置历史（自动感知 txCtx）。
 func (s *Store) ListRuntimeConfigs(ctx context.Context, namespace string, limit, offset int32) ([]OpsRuntimeConfig, error) {
+	return s.ListRuntimeConfigsFiltered(ctx, namespace, false, limit, offset)
+}
+
+// ListRuntimeConfigsFiltered 按可选 namespace 与 activeOnly 分页列出运行时配置（自动感知 txCtx）。
+func (s *Store) ListRuntimeConfigsFiltered(ctx context.Context, namespace string, activeOnly bool, limit, offset int32) ([]OpsRuntimeConfig, error) {
 	rows, err := s.Queries(ctx).ListRuntimeConfigs(ctx, sqlcdb.ListRuntimeConfigsParams{
 		Column1: namespace,
+		Column2: activeOnly,
 		Limit:   limit,
 		Offset:  offset,
 	})
@@ -898,6 +950,18 @@ func (s *Store) ListRuntimeConfigs(ctx context.Context, namespace string, limit,
 		out[i] = toOpsRuntimeConfig(rows[i])
 	}
 	return out, nil
+}
+
+// CountRuntimeConfigs 统计匹配过滤条件的运行时配置总数（自动感知 txCtx）。
+func (s *Store) CountRuntimeConfigs(ctx context.Context, namespace string, activeOnly bool) (int64, error) {
+	n, err := s.Queries(ctx).CountRuntimeConfigs(ctx, sqlcdb.CountRuntimeConfigsParams{
+		Column1: namespace,
+		Column2: activeOnly,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count runtime configs: %w", err)
+	}
+	return n, nil
 }
 
 // RetireActiveHotRuntimeConfig 退役命名空间当前热重载激活配置（自动感知 txCtx）。
@@ -976,8 +1040,14 @@ func (s *Store) ResolveAlertEvent(ctx context.Context, dedupKey string) (OpsAler
 
 // ListAlertEvents 分页列出告警事件（自动感知 txCtx）。
 func (s *Store) ListAlertEvents(ctx context.Context, status string, limit, offset int32) ([]OpsAlertEvent, error) {
+	return s.ListAlertEventsFiltered(ctx, status, "", limit, offset)
+}
+
+// ListAlertEventsFiltered 按可选 status 与 severity 分页列出告警事件（自动感知 txCtx）。
+func (s *Store) ListAlertEventsFiltered(ctx context.Context, status, severity string, limit, offset int32) ([]OpsAlertEvent, error) {
 	rows, err := s.Queries(ctx).ListAlertEvents(ctx, sqlcdb.ListAlertEventsParams{
 		Column1: status,
+		Column2: severity,
 		Limit:   limit,
 		Offset:  offset,
 	})
@@ -989,6 +1059,18 @@ func (s *Store) ListAlertEvents(ctx context.Context, status string, limit, offse
 		out[i] = toOpsAlertEvent(rows[i])
 	}
 	return out, nil
+}
+
+// CountAlertEvents 统计匹配过滤条件的告警事件总数（自动感知 txCtx）。
+func (s *Store) CountAlertEvents(ctx context.Context, status, severity string) (int64, error) {
+	n, err := s.Queries(ctx).CountAlertEvents(ctx, sqlcdb.CountAlertEventsParams{
+		Column1: status,
+		Column2: severity,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count alert events: %w", err)
+	}
+	return n, nil
 }
 
 // InsertDeadLetterEvent 幂等写入死信事件（冲突返回 IsNotFound）（自动感知 txCtx）。
@@ -1017,8 +1099,14 @@ func (s *Store) InsertDeadLetterEvent(ctx context.Context, arg InsertDeadLetterE
 
 // ListDeadLetterEvents 分页列出死信事件（自动感知 txCtx）。
 func (s *Store) ListDeadLetterEvents(ctx context.Context, status string, limit, offset int32) ([]OpsDeadLetterEvent, error) {
+	return s.ListDeadLetterEventsFiltered(ctx, status, "", limit, offset)
+}
+
+// ListDeadLetterEventsFiltered 按可选 status 与 original_stream 分页列出死信事件（自动感知 txCtx）。
+func (s *Store) ListDeadLetterEventsFiltered(ctx context.Context, status, stream string, limit, offset int32) ([]OpsDeadLetterEvent, error) {
 	rows, err := s.Queries(ctx).ListDeadLetterEvents(ctx, sqlcdb.ListDeadLetterEventsParams{
 		Column1: status,
+		Column2: stream,
 		Limit:   limit,
 		Offset:  offset,
 	})
@@ -1030,6 +1118,18 @@ func (s *Store) ListDeadLetterEvents(ctx context.Context, status string, limit, 
 		out[i] = toOpsDeadLetterEvent(rows[i])
 	}
 	return out, nil
+}
+
+// CountDeadLetterEvents 统计匹配过滤条件的死信事件总数（自动感知 txCtx）。
+func (s *Store) CountDeadLetterEvents(ctx context.Context, status, stream string) (int64, error) {
+	n, err := s.Queries(ctx).CountDeadLetterEvents(ctx, sqlcdb.CountDeadLetterEventsParams{
+		Column1: status,
+		Column2: stream,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count dead letter events: %w", err)
+	}
+	return n, nil
 }
 
 // MarkDeadLetterReplayed 将死信标记为已重放（自动感知 txCtx）。
@@ -1180,6 +1280,10 @@ func toCollectorSyncWatermark(r sqlcdb.CollectorSyncWatermark) CollectorSyncWate
 		Status:                r.Status,
 		ConsecutiveFailures:   r.ConsecutiveFailures,
 		RecordsSyncedTotal:    r.RecordsSyncedTotal,
+		IsTruncated:           r.IsTruncated,
+		ReachedGenesis:        r.ReachedGenesis,
+		NextRetryAt:           timeToPtr(r.NextRetryAt),
+		TargetEarliestMs:      int8ToPtr(r.TargetEarliestMs),
 		LastRunStartedAt:      timeToPtr(r.LastRunStartedAt),
 		LastRunFinishedAt:     timeToPtr(r.LastRunFinishedAt),
 		LastError:             textToString(r.LastError),

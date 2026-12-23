@@ -486,6 +486,176 @@ message WatchJobLogsResponse {
   echelon.stream.StreamEnvelope envelope = 1;
 }
 
+// Builder Fee 运行时配置视图。
+message BuilderFeeConfigItem {
+  echelon.common.NetworkMode execution_network = 1;
+  bool enabled = 2;
+  string active_address = 3;
+  repeated string previous_addresses = 4;
+  uint32 fee_tenths_bps = 5;
+  uint32 grace_days = 6;
+  string config_digest = 7;
+  string updated_by = 8;
+  int64 activated_at_ms = 9;
+}
+
+// 单网络平台盈利与 Builder Fee 对账总览。
+message NetworkBusinessSummary {
+  echelon.common.NetworkMode execution_network = 1;
+  bool executions_sync_ready = 2;
+  uint64 execution_count = 3;
+  string total_volume_usdc = 4;
+  string total_fee_usdc = 5;
+  string total_builder_fee_usdc = 6;
+  uint64 active_subscriptions = 7;
+  uint64 unique_active_accounts = 8;
+  string configured_margin_usdc = 9;
+  BuilderFeeConfigItem builder_fee_config = 10;
+  string chain_claimed_rewards_usdc = 11;
+  string chain_unclaimed_rewards_usdc = 12;
+  string chain_builder_rewards_usdc = 13;
+  string builder_account_value_usdc = 14;
+  string builder_abstraction = 15;
+  bool builder_account_healthy = 16;
+  string reconcile_error = 17;
+  uint64 approval_approved_current = 18;
+  uint64 approval_approved_legacy = 19;
+  uint64 approval_unapproved = 20;
+  uint64 total_order_count = 21;
+}
+
+// 查询平台盈利与 Builder Fee 总览请求。
+message GetBusinessOverviewRequest {
+  uint32 window_hours = 1;
+}
+
+// 查询平台盈利与 Builder Fee 总览响应。
+message GetBusinessOverviewResponse {
+  NetworkBusinessSummary mainnet = 1;
+  NetworkBusinessSummary testnet = 2;
+  int64 observed_at_ms = 3;
+}
+
+// 高危修改 Builder Fee 收款地址与费率请求（需管理员钱包二次亲签）。
+message UpdateBuilderFeeConfigRequest {
+  echelon.common.NetworkMode execution_network = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  bool enabled = 2;
+  string active_address = 3;
+  uint32 fee_tenths_bps = 4 [(buf.validate.field).uint32.lte = 100];
+  uint32 grace_days = 5 [(buf.validate.field).uint32.lte = 365];
+  bool force_revoke_previous = 6;
+  string expected_config_digest = 7 [(buf.validate.field).string.min_len = 1];
+  string reason = 8 [(buf.validate.field).string.min_len = 10];
+  string admin_sign_message = 9 [(buf.validate.field).string.min_len = 1];
+  string admin_signature = 10 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]+$"];
+  string idempotency_key = 11 [(buf.validate.field).string.min_len = 1];
+}
+
+// 高危修改 Builder Fee 收款地址与费率响应。
+message UpdateBuilderFeeConfigResponse {
+  BuilderFeeConfigItem config = 1;
+  string audit_event_id = 2;
+  bool alert_fired = 3;
+  int64 updated_at_ms = 4;
+}
+
+// 采集管线统一进度条目。
+message PipelineProgressItem {
+  string pipeline_key = 1;
+  string label = 2;
+  string service_name = 3;
+  string network = 4;
+  string status = 5;
+  string unit = 6;
+  uint64 completed = 7;
+  uint64 denominator = 8;
+  bool has_denominator = 9;
+  uint64 truncated_count = 10;
+  uint64 failed_count = 11;
+  double rate_per_min = 12;
+  int64 eta_seconds = 13;
+  bool has_eta = 14;
+  string rate_limit_reason = 15;
+  int64 backoff_until_ms = 16;
+  string last_error = 17;
+  int64 last_cycle_at_ms = 18;
+  int64 updated_at_ms = 19;
+  string meta_json = 20;
+}
+
+// 常驻微服务秒级心跳任务条目（源自 Valkey）。
+message LiveTaskItem {
+  string service = 1;
+  string task_key = 2;
+  string state = 3;
+  string current_batch = 4;
+  int64 progress_done = 5;
+  int64 progress_total = 6;
+  bool has_total = 7;
+  double rate_per_min = 8;
+  int64 backlog = 9;
+  int64 last_heartbeat_ms = 10;
+  int64 last_success_ms = 11;
+  string last_error = 12;
+  int64 retry_backoff_until_ms = 13;
+}
+
+// NATS 消费者监控条目。
+message NatsConsumerItem {
+  string name = 1;
+  uint64 num_pending = 2;
+  uint64 num_ack_pending = 3;
+  uint64 num_redelivered = 4;
+  uint64 num_waiting = 5;
+  bool is_orphan = 6;
+}
+
+// NATS 流监控条目。
+message NatsStreamItem {
+  string name = 1;
+  uint64 messages = 2;
+  uint64 bytes = 3;
+  repeated NatsConsumerItem consumers = 4;
+}
+
+// Outbox 积压汇总。
+message OutboxSummaryItem {
+  uint64 pending_count = 1;
+  uint64 sending_count = 2;
+  uint64 dead_count = 3;
+  int64 oldest_pending_sec = 4;
+}
+
+// 回测任务进度摘要条目。
+message BacktestJobProgressItem {
+  string job_id = 1;
+  string name = 2;
+  string network = 3;
+  string status = 4;
+  string progress_pct = 5;
+  uint64 processed_events = 6;
+  uint64 total_events_est = 7;
+  string owner_instance_id = 8;
+  string error_message = 9;
+  int64 updated_at_ms = 10;
+}
+
+// 查询系统实时活动、采集进度与队列全景请求。
+message GetRuntimeActivityRequest {}
+
+// 查询系统实时活动、采集进度与队列全景响应。
+message GetRuntimeActivityResponse {
+  repeated PipelineProgressItem pipelines = 1;
+  repeated LiveTaskItem live_tasks = 2;
+  repeated NatsStreamItem nats_streams = 3;
+  OutboxSummaryItem outbox_summary = 4;
+  repeated BacktestJobProgressItem backtest_jobs = 5;
+  int64 observed_at_ms = 6;
+}
+
 // 管理后台运维服务（仅限管理员 RBAC 角色调用，严禁暴露给普通用户端）。
 service OpsAdminService {
   // 查询研究实验轮次列表。
@@ -524,10 +694,16 @@ service OpsAdminService {
   rpc ListAlertEvents(ListAlertEventsRequest) returns (ListAlertEventsResponse);
   // 人工确认指定告警事件。
   rpc AckAlertEvent(AckAlertEventRequest) returns (AckAlertEventResponse);
-  // 强制触发指定账户 30d Agent 安全续签。
+  // 强制触发指定账户 180d Agent 安全续签。
   rpc ForceRotateAgent(ForceRotateAgentRequest) returns (ForceRotateAgentResponse);
   // 查询各层级服务实例健康态、构建 SHA 与配置摘要。
   rpc GetSystemStatus(GetSystemStatusRequest) returns (GetSystemStatusResponse);
   // 订阅异步任务或运维作业实时日志流（支持 last_event_id 无损补帧）。
   rpc WatchJobLogs(WatchJobLogsRequest) returns (stream WatchJobLogsResponse);
+  // 查询双网络平台盈利总览、Builder Fee 链上实收对账与用户授权覆盖率。
+  rpc GetBusinessOverview(GetBusinessOverviewRequest) returns (GetBusinessOverviewResponse);
+  // 高危更新指定网络 Builder Fee 收款地址与费率（EIP-55/链上体检/亲签/审计/P0告警）。
+  rpc UpdateBuilderFeeConfig(UpdateBuilderFeeConfigRequest) returns (UpdateBuilderFeeConfigResponse);
+  // 查询全部采集管线进度、Valkey 常驻心跳、NATS 积压、Outbox 与回测任务进度。
+  rpc GetRuntimeActivity(GetRuntimeActivityRequest) returns (GetRuntimeActivityResponse);
 }

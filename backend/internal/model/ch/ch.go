@@ -226,9 +226,9 @@ const queryTableRowCountsSQL = `
 SELECT
     table,
     sum(rows) AS approx_rows,
-    sum(bytes_on_disk) AS bytes_on_disk,
-    sum(data_uncompressed_bytes) AS bytes_uncompressed,
-    coalesce(round(sum(data_uncompressed_bytes) / nullIf(sum(bytes_on_disk), 0), 2), 0.0) AS compress_ratio,
+    sum(bytes_on_disk) AS total_bytes_on_disk,
+    sum(data_uncompressed_bytes) AS total_bytes_uncompressed,
+    coalesce(round(total_bytes_uncompressed / nullIf(total_bytes_on_disk, 0), 2), 0.0) AS compress_ratio,
     count() AS active_parts,
     min(min_time) AS min_partition_time,
     max(max_time) AS max_partition_time,
@@ -237,7 +237,7 @@ FROM system.parts
 WHERE active = 1
   AND database = @database
 GROUP BY table
-ORDER BY bytes_on_disk DESC`
+ORDER BY total_bytes_on_disk DESC`
 
 // GetTableRowCounts 通过 system.parts 毫秒级获取指定库各表近似行数与磁盘占用（零全表扫）。
 func (c *Client) GetTableRowCounts(ctx context.Context, database string) (result []TableRowCount, retErr error) {

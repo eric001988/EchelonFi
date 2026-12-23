@@ -42,6 +42,11 @@ func main() {
 	)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
+	valkey.StartHeartbeatLoop(hbCtx, service, "eval_loop", 15*time.Second, func() valkey.TaskHeartbeat {
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "PIT 特征组装与快速决策评估"}
+	})
 	workerMetrics := decision_worker.NewMetrics(reg)
 
 	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)

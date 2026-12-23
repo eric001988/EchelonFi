@@ -274,10 +274,22 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 
 	// 1. 交易者成交明细 (trader_fills)
 	fillsFrom := defaultFromMs
-	if wm, found, err := w.store.GetSyncWatermark(ctx, TaskTraderFills, w.cfg.Network, trader); err == nil && found && wm.LastSyncedTimeMs > 0 {
-		fillsFrom = max(wm.LastSyncedTimeMs-60*1000, 0)
+	var fillsWM SyncWatermark
+	var hasFillsWM bool
+	if wm, found, err := w.store.GetSyncWatermark(ctx, TaskTraderFills, w.cfg.Network, trader); err == nil && found {
+		fillsWM = wm
+		hasFillsWM = true
+		if wm.LastSyncedTimeMs > 0 {
+			fillsFrom = max(wm.LastSyncedTimeMs-60*1000, 0)
+		}
+	}
+	// 处于 429/错误指数退避窗口内的地址本轮直接跳过，避免队头阻塞。
+	if hasFillsWM && !fillsWM.NextRetryAt.IsZero() && fillsWM.NextRetryAt.After(time.UnixMilli(nowMs)) {
+		return res
 	}
 	if fills, err := w.extSource.UserFillsPaginated(ctx, trader, fillsFrom, nowMs, 2000); err == nil {
+		isTruncated := len(fills) >= 2000
+		reachedGenesis := len(fills) == 0 && !hasFillsWM
 		rows := make([]ch.TraderFillRow, 0, len(fills))
 		var minTS, maxTS int64
 		for _, f := range fills {
@@ -348,12 +360,30 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 			res.fills += e - s
 		}
 		if writeOK {
-			advTS := max(maxTS, nowMs-60*1000)
-			if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskTraderFills, w.cfg.Network, trader, advTS, minTS, int64(len(rows))); advErr != nil {
+			advTS := maxTS
+			if !isTruncated && !reachedGenesis {
+				advTS = max(maxTS, nowMs-60*1000)
+			}
+			var advErr error
+			if ext, ok := w.store.(SyncWatermarkFlagsStore); ok {
+				advErr = ext.AdvanceSyncWatermarkWithFlags(ctx, TaskTraderFills, w.cfg.Network, trader, advTS, minTS, int64(len(rows)), isTruncated, reachedGenesis)
+			} else {
+				advErr = w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskTraderFills, w.cfg.Network, trader, advTS, minTS, int64(len(rows)))
+			}
+			if advErr != nil {
 				w.logger.Warn("advance trader_fills watermark failed", slog.String("trader", trader), slog.String("error", advErr.Error()))
 			}
 			if w.traderReg != nil {
-				if mErr := w.traderReg.MarkCandidateBackfilled(ctx, w.cfg.Network, trader, minTS, maxTS, int32(len(rows))); mErr != nil { //nolint:gosec // <= 2000
+				type truncatedMarker interface {
+					MarkCandidateBackfilledWithTruncated(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32, fillsTruncated bool) error
+				}
+				var mErr error
+				if tm, ok := w.traderReg.(truncatedMarker); ok {
+					mErr = tm.MarkCandidateBackfilledWithTruncated(ctx, w.cfg.Network, trader, minTS, maxTS, int32(len(rows)), isTruncated) //nolint:gosec // <= 2000
+				} else {
+					mErr = w.traderReg.MarkCandidateBackfilled(ctx, w.cfg.Network, trader, minTS, maxTS, int32(len(rows))) //nolint:gosec // <= 2000
+				}
+				if mErr != nil {
 					w.logger.Warn("mark candidate backfilled failed", slog.String("trader", trader), slog.String("error", mErr.Error()))
 				}
 			}

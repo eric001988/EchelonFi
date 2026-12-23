@@ -15,6 +15,7 @@ import (
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
+	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/metrics"
 	"echelonfi/services/backtest-service/internal/backtest"
 )
@@ -57,6 +58,12 @@ func main() {
 	logger := logging.NewLogger(service, cfg.LogLevel)
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
+	reg.Gauge("backtest_service_jobs_active", "当前活跃回测任务槽位").Set(0)
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	defer hbCancel()
+	valkey.StartHeartbeatLoop(hbCtx, service, "job_runner", 15*time.Second, func() valkey.TaskHeartbeat {
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "回测任务租约认领与事件回放"}
+	})
 
 	initCtx, cancelInit := context.WithTimeout(context.Background(), 10*time.Second)
 	rt, rtErr := backtest.BuildRuntimeFromEnv(initCtx, logger)

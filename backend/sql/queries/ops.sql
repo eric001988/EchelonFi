@@ -25,8 +25,15 @@ WHERE scope = $1 AND user_id IS NULL AND idempotency_key = $2;
 SELECT * FROM ops.async_tasks
 WHERE ($1::text = '' OR scope = $1)
   AND ($2::text = '' OR status = $2)
+  AND ($3::text = '' OR user_id::text = $3)
 ORDER BY created_at DESC
-LIMIT $3 OFFSET $4;
+LIMIT $4 OFFSET $5;
+
+-- name: CountAsyncTasks :one
+SELECT COUNT(*)::bigint FROM ops.async_tasks
+WHERE ($1::text = '' OR scope = $1)
+  AND ($2::text = '' OR status = $2)
+  AND ($3::text = '' OR user_id::text = $3);
 
 -- name: UpdateAsyncTaskProgress :one
 UPDATE ops.async_tasks
@@ -160,8 +167,14 @@ RETURNING *;
 -- name: ListDeadLetterEvents :many
 SELECT * FROM ops.dead_letter_events
 WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR original_stream = $2)
 ORDER BY created_at DESC
-LIMIT $2 OFFSET $3;
+LIMIT $3 OFFSET $4;
+
+-- name: CountDeadLetterEvents :one
+SELECT COUNT(*)::bigint FROM ops.dead_letter_events
+WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR original_stream = $2);
 
 -- name: MarkDeadLetterReplayed :one
 UPDATE ops.dead_letter_events
@@ -213,8 +226,14 @@ RETURNING *;
 -- name: ListRuntimeConfigs :many
 SELECT * FROM ops.runtime_configs
 WHERE ($1::text = '' OR namespace = $1)
+  AND ($2::boolean = FALSE OR is_active = TRUE)
 ORDER BY created_at DESC
-LIMIT $2 OFFSET $3;
+LIMIT $3 OFFSET $4;
+
+-- name: CountRuntimeConfigs :one
+SELECT COUNT(*)::bigint FROM ops.runtime_configs
+WHERE ($1::text = '' OR namespace = $1)
+  AND ($2::boolean = FALSE OR is_active = TRUE);
 
 -- name: UpsertAlertEvent :one
 INSERT INTO ops.alert_events (
@@ -235,8 +254,14 @@ RETURNING *;
 -- name: ListAlertEvents :many
 SELECT * FROM ops.alert_events
 WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR severity = $2)
 ORDER BY last_seen_at DESC
-LIMIT $2 OFFSET $3;
+LIMIT $3 OFFSET $4;
+
+-- name: CountAlertEvents :one
+SELECT COUNT(*)::bigint FROM ops.alert_events
+WHERE ($1::text = '' OR status = $1)
+  AND ($2::text = '' OR severity = $2);
 
 -- name: AckAlertEvent :one
 UPDATE ops.alert_events
@@ -273,3 +298,26 @@ SET ch_partition_dropped = TRUE,
     dropped_at = NOW()
 WHERE ch_database = $1 AND table_name = $2 AND partition_key = $3
 RETURNING *;
+
+-- name: GetOutboxStatusSummary :one
+SELECT
+    COUNT(*) FILTER (WHERE status = 'pending')::bigint AS pending_count,
+    COUNT(*) FILTER (WHERE status = 'sending')::bigint AS sending_count,
+    COUNT(*) FILTER (WHERE status = 'dead')::bigint AS dead_count,
+    COALESCE(
+        EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status IN ('pending', 'sending'))))::bigint,
+        0
+    )::bigint AS oldest_pending_sec
+FROM ops.msg_outbox
+WHERE status IN ('pending', 'sending', 'dead');
+
+-- name: ListRecentBacktestJobsAdmin :many
+SELECT
+    id, user_id, name, network, status, progress_pct,
+    processed_events, total_events_est, owner_instance_id,
+    lease_expires_at, error_message, started_at, completed_at, updated_at
+FROM backtest.jobs
+ORDER BY
+    CASE WHEN status = 'running' THEN 0 WHEN status = 'created' THEN 1 WHEN status = 'paused' THEN 2 ELSE 3 END ASC,
+    updated_at DESC
+LIMIT $1;

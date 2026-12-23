@@ -78,8 +78,20 @@ func BuildRuntimeFromEnv(logger *slog.Logger, repo VaultRepository) (*Runtime, e
 		OwnerID: "account-vault",
 		Logger:  logger,
 	})
+	adminRaw, adminSet := os.LookupEnv("ADMIN_WALLETS")
+	adminWallets := make(map[string]struct{})
+	if adminSet {
+		for _, part := range strings.Split(adminRaw, ",") {
+			addr := strings.ToLower(strings.TrimSpace(part))
+			if len(addr) == 42 && strings.HasPrefix(addr, "0x") {
+				adminWallets[addr] = struct{}{}
+			}
+		}
+	}
 	svc, err := NewService(core, repo, renewer, ServiceConfig{
-		Logger: logger,
+		AdminWalletsSet: adminSet,
+		AdminWallets:    adminWallets,
+		Logger:          logger,
 	})
 	if err != nil {
 		clear(hmacSecret)

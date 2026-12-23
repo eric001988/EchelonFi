@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"echelonfi/internal/model/pg"
+	"echelonfi/pkg/hlsdk"
 	"echelonfi/services/copy-engine/internal/copy_engine"
 	"github.com/shopspring/decimal"
 )
@@ -30,6 +33,7 @@ var (
 	_ copy_engine.StopLossRepairStore = (*pgEngineAdapters)(nil)
 	_ copy_engine.ReclaimStore        = (*pgEngineAdapters)(nil)
 	_ copy_engine.OutboxEmitter       = (*pgEngineAdapters)(nil)
+	_ copy_engine.ExecutionRecorder   = (*pgEngineAdapters)(nil)
 )
 
 func newPGEngineAdapters(store *pg.Store, contractDigest, schemaFP string) *pgEngineAdapters {
@@ -683,4 +687,163 @@ func fromPGReclaimTask(r pg.EngineReclaimTask) copy_engine.ReclaimTask {
 		LastError:            r.LastError,
 		NextRetryAt:          r.NextRetryAt,
 	}
+}
+
+func (a *pgEngineAdapters) RecordExecution(ctx context.Context, rec copy_engine.ExecutionRecord) error {
+	_, err := a.store.InsertExecutionOnConflictDoNothing(ctx, pg.InsertExecutionParams{
+		OrderID:          rec.OrderID,
+		SubscriptionID:   rec.SubscriptionID,
+		ExecutionNetwork: string(rec.ExecutionNetwork),
+		AccountAddr:      strings.ToLower(strings.TrimSpace(rec.AccountAddr)),
+		Coin:             rec.Coin,
+		Side:             rec.Side,
+		Px:               rec.Px,
+		Sz:               rec.Sz,
+		FeeUsdc:          rec.FeeUSDC,
+		BuilderFeeUsdc:   rec.BuilderFeeUSDC,
+		HlTid:            rec.HLTid,
+		ExecutedAt:       rec.ExecutedAt.UTC(),
+	})
+	if err != nil && !pg.IsNotFound(err) {
+		return fmt.Errorf("insert execution: %w", err)
+	}
+	return nil
+}
+
+type builderFeeRuntimeConfig struct {
+	Enabled           bool     `json:"enabled"`
+	ActiveAddress     string   `json:"active_address"`
+	PreviousAddresses []string `json:"previous_addresses"`
+	FeeTenthsBps      uint64   `json:"fee_tenths_bps"`
+}
+
+type builderFeeCacheEntry struct {
+	cfg      builderFeeRuntimeConfig
+	loadedAt time.Time
+}
+
+type builderApprovalCacheEntry struct {
+	maxFee   uint64
+	loadedAt time.Time
+}
+
+// pgBuilderFeeProvider 从 ops.runtime_configs 热读双网络 Builder Fee 配置，并通过 MaxBuilderFee 缓存校验授权。
+type pgBuilderFeeProvider struct {
+	store     *pg.Store
+	mainnet   *hlsdk.InfoClient
+	testnet   *hlsdk.InfoClient
+	mu        sync.Mutex
+	cfgCache  map[string]builderFeeCacheEntry
+	apprCache map[string]builderApprovalCacheEntry
+}
+
+var _ copy_engine.BuilderFeeProvider = (*pgBuilderFeeProvider)(nil)
+
+func newPGBuilderFeeProvider(store *pg.Store, mainnetURL, testnetURL string) *pgBuilderFeeProvider {
+	hc := &http.Client{Timeout: 2 * time.Second}
+	var mn, tn *hlsdk.InfoClient
+	if u := strings.TrimSpace(mainnetURL); u != "" {
+		mn = hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: u, HTTPClient: hc})
+	} else {
+		mn = hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: hlsdk.MainnetAPIURL, HTTPClient: hc})
+	}
+	if u := strings.TrimSpace(testnetURL); u != "" {
+		tn = hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: u, HTTPClient: hc})
+	} else {
+		tn = hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: hlsdk.TestnetAPIURL, HTTPClient: hc})
+	}
+	return &pgBuilderFeeProvider{
+		store:     store,
+		mainnet:   mn,
+		testnet:   tn,
+		cfgCache:  make(map[string]builderFeeCacheEntry),
+		apprCache: make(map[string]builderApprovalCacheEntry),
+	}
+}
+
+func (p *pgBuilderFeeProvider) loadConfig(ctx context.Context, execNet copy_engine.Network) (builderFeeRuntimeConfig, error) {
+	ns := "engine.builder_fee." + string(execNet)
+	p.mu.Lock()
+	if cached, ok := p.cfgCache[ns]; ok && time.Since(cached.loadedAt) < 30*time.Second {
+		p.mu.Unlock()
+		return cached.cfg, nil
+	}
+	p.mu.Unlock()
+
+	row, err := p.store.GetActiveRuntimeConfig(ctx, ns)
+	if err != nil {
+		if pg.IsNotFound(err) {
+			return builderFeeRuntimeConfig{}, nil
+		}
+		return builderFeeRuntimeConfig{}, err
+	}
+	var cfg builderFeeRuntimeConfig
+	if err := json.Unmarshal(row.ValueJSON, &cfg); err != nil {
+		return builderFeeRuntimeConfig{}, fmt.Errorf("parse %s: %w", ns, err)
+	}
+	p.mu.Lock()
+	p.cfgCache[ns] = builderFeeCacheEntry{cfg: cfg, loadedAt: time.Now()}
+	p.mu.Unlock()
+	return cfg, nil
+}
+
+func (p *pgBuilderFeeProvider) queryMaxFee(ctx context.Context, execNet copy_engine.Network, user, builder string) (uint64, error) {
+	key := string(execNet) + "|" + user + "|" + builder
+	p.mu.Lock()
+	if cached, ok := p.apprCache[key]; ok && time.Since(cached.loadedAt) < 60*time.Second {
+		p.mu.Unlock()
+		return cached.maxFee, nil
+	}
+	p.mu.Unlock()
+
+	client := p.mainnet
+	if execNet == copy_engine.NetworkTestnet {
+		client = p.testnet
+	}
+	if client == nil {
+		return 0, nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	maxFee, err := client.MaxBuilderFee(qCtx, user, builder)
+	if err != nil {
+		return 0, err
+	}
+	p.mu.Lock()
+	p.apprCache[key] = builderApprovalCacheEntry{maxFee: maxFee, loadedAt: time.Now()}
+	p.mu.Unlock()
+	return maxFee, nil
+}
+
+func (p *pgBuilderFeeProvider) ResolveOpenBuilderFee(ctx context.Context, execNet copy_engine.Network, accountAddr string) (*hlsdk.BuilderFee, error) {
+	cfg, err := p.loadConfig(ctx, execNet)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Enabled || cfg.FeeTenthsBps == 0 || cfg.FeeTenthsBps > 100 {
+		return nil, nil
+	}
+	user := strings.ToLower(strings.TrimSpace(accountAddr))
+	candidates := make([]string, 0, 1+len(cfg.PreviousAddresses))
+	if active := strings.ToLower(strings.TrimSpace(cfg.ActiveAddress)); active != "" {
+		candidates = append(candidates, active)
+	}
+	for _, prev := range cfg.PreviousAddresses {
+		if addr := strings.ToLower(strings.TrimSpace(prev)); addr != "" {
+			candidates = append(candidates, addr)
+		}
+	}
+	for _, builder := range candidates {
+		maxFee, qErr := p.queryMaxFee(ctx, execNet, user, builder)
+		if qErr != nil {
+			continue
+		}
+		if maxFee >= cfg.FeeTenthsBps {
+			return &hlsdk.BuilderFee{
+				Address: builder,
+				Fee:     cfg.FeeTenthsBps,
+			}, nil
+		}
+	}
+	return nil, nil
 }

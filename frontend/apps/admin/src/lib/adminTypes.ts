@@ -1,4 +1,4 @@
-export type AdminModuleId = "overview" | "radar" | "intel" | "decision" | "research" | "ops";
+export type AdminModuleId = "overview" | "revenue" | "pipeline" | "radar" | "ops";
 
 export type ServiceHealthCode = "healthy" | "degraded" | "draining" | "unavailable" | "unspecified";
 
@@ -214,7 +214,7 @@ export interface AlertEventView {
   readonly category: string;
   readonly title: string;
   readonly summary: string;
-  readonly status: "open" | "acknowledged" | "resolved";
+  readonly status: "firing" | "acknowledged" | "resolved";
   readonly occurrenceCount: number;
   readonly suppressedCount: number;
   readonly acknowledgedBy: string;
@@ -232,7 +232,7 @@ export interface DeadLetterView {
   readonly schemaFingerprint: string;
   readonly failureReason: string;
   readonly deliverCount: number;
-  readonly status: "pending" | "replayed" | "discarded";
+  readonly status: "pending" | "replayed" | "ignored" | "open";
   readonly replayedBy: string;
   readonly createdAtMs: number;
   readonly replayedAtMs: number;
@@ -267,6 +267,211 @@ export const FORBIDDEN_AGENT_FIELDS = [
   "rawSecret",
 ] as const;
 
+export interface BuilderFeeConfigView {
+  readonly executionNetwork: NetworkModeLabel;
+  readonly enabled: boolean;
+  readonly activeAddress: string;
+  readonly previousAddresses: readonly string[];
+  readonly feeTenthsBps: number;
+  readonly graceDays: number;
+  readonly configDigest: string;
+  readonly updatedBy: string;
+  readonly activatedAtMs: number;
+}
+
+export interface NetworkBusinessSummaryView {
+  readonly executionNetwork: NetworkModeLabel;
+  readonly executionsSyncReady: boolean;
+  readonly executionCount: number;
+  readonly totalVolumeUsdc: string;
+  readonly totalFeeUsdc: string;
+  readonly totalBuilderFeeUsdc: string;
+  readonly activeSubscriptions: number;
+  readonly uniqueActiveAccounts: number;
+  readonly configuredMarginUsdc: string;
+  readonly builderFeeConfig: BuilderFeeConfigView | null;
+  readonly chainClaimedRewardsUsdc: string;
+  readonly chainUnclaimedRewardsUsdc: string;
+  readonly chainBuilderRewardsUsdc: string;
+  readonly builderAccountValueUsdc: string;
+  readonly builderAbstraction: string;
+  readonly builderAccountHealthy: boolean;
+  readonly reconcileError: string;
+  readonly approvalApprovedCurrent: number;
+  readonly approvalApprovedLegacy: number;
+  readonly approvalUnapproved: number;
+  readonly totalOrderCount: number;
+}
+
+export interface BusinessOverviewView {
+  readonly mainnet: NetworkBusinessSummaryView;
+  readonly testnet: NetworkBusinessSummaryView;
+  readonly observedAtMs: number;
+}
+
+export interface PipelineProgressView {
+  readonly pipelineKey: string;
+  readonly label: string;
+  readonly serviceName: string;
+  readonly network: string;
+  readonly status: string;
+  readonly unit: string;
+  readonly completed: number;
+  readonly denominator: number;
+  readonly hasDenominator: boolean;
+  readonly truncatedCount: number;
+  readonly failedCount: number;
+  readonly ratePerMin: number;
+  readonly etaSeconds: number;
+  readonly hasEta: boolean;
+  readonly rateLimitReason: string;
+  readonly backoffUntilMs: number;
+  readonly lastError: string;
+  readonly lastCycleAtMs: number;
+  readonly updatedAtMs: number;
+  readonly metaJson: string;
+}
+
+export interface LiveTaskView {
+  readonly service: string;
+  readonly taskKey: string;
+  readonly state: string;
+  readonly currentBatch: string;
+  readonly progressDone: number;
+  readonly progressTotal: number;
+  readonly hasTotal: boolean;
+  readonly ratePerMin: number;
+  readonly backlog: number;
+  readonly lastHeartbeatMs: number;
+  readonly lastSuccessMs: number;
+  readonly lastError: string;
+  readonly retryBackoffUntilMs: number;
+}
+
+export interface NatsConsumerView {
+  readonly name: string;
+  readonly numPending: number;
+  readonly numAckPending: number;
+  readonly numRedelivered: number;
+  readonly numWaiting: number;
+  readonly isOrphan: boolean;
+}
+
+export interface NatsStreamView {
+  readonly name: string;
+  readonly messages: number;
+  readonly bytes: number;
+  readonly consumers: readonly NatsConsumerView[];
+}
+
+export interface OutboxSummaryView {
+  readonly pendingCount: number;
+  readonly sendingCount: number;
+  readonly deadCount: number;
+  readonly oldestPendingSec: number;
+}
+
+export interface BacktestJobProgressView {
+  readonly jobId: string;
+  readonly name: string;
+  readonly network: string;
+  readonly status: string;
+  readonly progressPct: string;
+  readonly processedEvents: number;
+  readonly totalEventsEst: number;
+  readonly ownerInstanceId: string;
+  readonly errorMessage: string;
+  readonly updatedAtMs: number;
+}
+
+export interface RuntimeActivityView {
+  readonly pipelines: readonly PipelineProgressView[];
+  readonly liveTasks: readonly LiveTaskView[];
+  readonly natsStreams: readonly NatsStreamView[];
+  readonly outboxSummary: OutboxSummaryView | null;
+  readonly backtestJobs: readonly BacktestJobProgressView[];
+  readonly observedAtMs: number;
+}
+
+export interface RadarSourceCountView {
+  readonly source: string;
+  readonly count: number;
+}
+
+export interface RadarRejectReasonView {
+  readonly reason: string;
+  readonly stage: string;
+  readonly count: number;
+}
+
+export interface RadarFunnelView {
+  readonly totalCandidates: number;
+  readonly discovered: number;
+  readonly l2Pruned: number;
+  readonly l2Passed: number;
+  readonly backfilled: number;
+  readonly pendingEval: number;
+  readonly l3Rejected: number;
+  readonly l41hRejected: number;
+  readonly l415mRejected: number;
+  readonly whitelistedTotal: number;
+  readonly forwardKoi: number;
+  readonly reverseBeacon: number;
+  readonly forwardRetained: number;
+  readonly reverseRetained: number;
+  readonly demotedTotal: number;
+  readonly eliminatedTotal: number;
+  readonly sources: readonly RadarSourceCountView[];
+  readonly topRejectReasons: readonly RadarRejectReasonView[];
+  readonly rescoreProgressDone: number;
+  readonly rescoreProgressTotal: number;
+  readonly rescoreState: string;
+  readonly rescoreRatePerMin: number;
+  readonly observedAtMs: number;
+}
+
+export interface RadarCandidateAdminView {
+  readonly network: string;
+  readonly address: string;
+  readonly discoverySource: string;
+  readonly backfillStatus: string;
+  readonly antiCheatStatus: string;
+  readonly primaryReason: string;
+  readonly fillsCount90d: number;
+  readonly fillsTruncated: boolean;
+  readonly priorityScore: number;
+  readonly copyabilityScore: number;
+  readonly styleTag: string;
+  readonly whaleStatus: string;
+  readonly followDirection: string;
+  readonly whaleTier: string;
+  readonly metricsSnapshotJson: string;
+  readonly lastEvaluatedAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface RadarPoolEventView {
+  readonly eventId: string;
+  readonly network: string;
+  readonly address: string;
+  readonly eventType: string;
+  readonly fromStatus: string;
+  readonly toStatus: string;
+  readonly fromDirection: string;
+  readonly toDirection: string;
+  readonly tier: string;
+  readonly primaryReason: string;
+  readonly keyMetricsJson: string;
+  readonly createdAtMs: number;
+}
+
+export interface PagedResult<T> {
+  readonly items: readonly T[];
+  readonly totalCount: number;
+  readonly hasMore: boolean;
+  readonly nextCursor: string;
+}
+
 export interface AdminSnapshot {
   readonly services: readonly ServiceStatusView[];
   readonly disks: readonly DiskWatermarkView[];
@@ -286,6 +491,11 @@ export interface AdminSnapshot {
   readonly alerts: readonly AlertEventView[];
   readonly deadLetters: readonly DeadLetterView[];
   readonly agents: readonly AgentHealthView[];
+  readonly businessOverview?: BusinessOverviewView | null;
+  readonly runtimeActivity?: RuntimeActivityView | null;
+  readonly radarFunnel?: RadarFunnelView | null;
+  readonly radarCandidatesPage?: PagedResult<RadarCandidateAdminView>;
+  readonly radarPoolEventsPage?: PagedResult<RadarPoolEventView>;
   readonly observedAtMs: number;
 }
 

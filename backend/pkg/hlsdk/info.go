@@ -1021,6 +1021,32 @@ func (c *InfoClient) MaxBuilderFee(ctx context.Context, user, builder string) (u
 	return out, nil
 }
 
+// ApprovedBuilders 查询用户当前已授权的全部 Builder 地址列表（Hyperliquid 上限 10 个）。
+func (c *InfoClient) ApprovedBuilders(ctx context.Context, user string) ([]string, error) {
+	var out []string
+	if err := c.postInfo(ctx, map[string]any{"type": "approvedBuilders", "user": user}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ReferralSummary 描述 Hyperliquid referral 接口返回的推荐与 Builder 收益汇总。
+type ReferralSummary struct {
+	ClaimedRewards   string `json:"claimedRewards"`
+	UnclaimedRewards string `json:"unclaimedRewards"`
+	BuilderRewards   string `json:"builderRewards"`
+	CumVlm           string `json:"cumVlm"`
+}
+
+// Referral 查询指定地址的推荐及 Builder 收益对账汇总。
+func (c *InfoClient) Referral(ctx context.Context, user string) (ReferralSummary, error) {
+	var out ReferralSummary
+	if err := c.postInfo(ctx, map[string]any{"type": "referral", "user": user}, &out); err != nil {
+		return ReferralSummary{}, err
+	}
+	return out, nil
+}
+
 // OrderStatus 按 oid（uint64）或 cloid（0x 开头 hex 字符串）查询订单状态。
 func (c *InfoClient) OrderStatus(ctx context.Context, user string, oidOrCloid any) (OrderStatusResponse, error) {
 	var out OrderStatusResponse

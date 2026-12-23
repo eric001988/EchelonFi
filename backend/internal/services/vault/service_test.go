@@ -323,7 +323,7 @@ func TestServiceHMACAndProbesAndAllRPCs(t *testing.T) {
 		Reason:           "user rotate",
 		IdempotencyKey:   "rot-nc-1",
 	}))
-	if err != nil || ncRot.Msg.GetRenewState() != "pending_user_signature" {
-		t.Fatalf("non-custodial rotate failed: resp=%v err=%v", ncRot, err)
+	if err != nil || ncRot.Msg.GetRenewState() != "active_agent_preserved_pending_signature" {
+		t.Fatalf("non-custodial rotate should preserve active on-chain agent: resp=%v err=%v", ncRot, err)
 	}
 }

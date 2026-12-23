@@ -24,6 +24,7 @@ import {
   DEMO_RAW_WHALE_POOL,
   DEMO_STREAM_NOTIFICATIONS,
 } from "./lib/mockData.js";
+import { listBacktestOperations } from "./lib/api.js";
 import { buildCleanWsUrl } from "./lib/ws.js";
 
 describe("web 格式化与过滤规则", () => {
@@ -72,9 +73,9 @@ describe("web 顶栏与极简三步引导", () => {
     const html = renderToStaticMarkup(<TerminalWorkspace />);
     expect(html).toContain("EchelonFi");
     expect(html).toContain("连接钱包");
-    expect(html).toContain("1. 登录(SIWE)");
-    expect(html).toContain("2. 授权交易(无提币权)");
-    expect(html).toContain("3. 一键跟单");
+    expect(html).toContain("登录(SIWE)");
+    expect(html).toContain("授权交易(无提币权)");
+    expect(html).toContain("一键跟单");
     expect(html).toContain("纯非托管架构");
     expect(html).toContain("Testnet");
     expect(html).toContain("Mainnet");
@@ -306,6 +307,77 @@ describe("web 市场情报与 WS 安全地址", () => {
         value: origWindow,
         configurable: true,
       });
+    }
+  });
+});
+
+describe("web listBacktestOperations 真实字段映射与过滤", () => {
+  it("正确分离盲跟与模型权益/盈亏，过滤非交易事件，并使用真实历史时间戳与买卖方向", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          operations: [
+            {
+              seq: 1,
+              eventType: "state_changed",
+              payloadJson: JSON.stringify({ from: "", to: "created" }),
+              createdAtMs: 1797931680000,
+            },
+            {
+              seq: 2,
+              eventType: "trade_simulated",
+              coin: "BTC",
+              action: "skip",
+              px: "0",
+              sz: "0",
+              realizedPnlUsdc: "12.5",
+              payloadJson: JSON.stringify({
+                signal_id: "sig-1",
+                timestamp_ms: 1797361097000,
+                trader_address: "0x33433b869303070b3f8ac600e268ce134ca90a36",
+                coin: "BTC",
+                side: "A",
+                signal_px: "95000",
+                model_action: "skip",
+                model_slippage_band: "reject",
+                model_degraded: false,
+                model_trade_pnl_usdc: "0",
+                model_equity_usdc: "10000",
+                blind_trade_pnl_usdc: "250.5",
+                blind_equity_usdc: "10250.5",
+                blind_position_size: "0.2",
+              }),
+              createdAtMs: 1797931681000,
+            },
+            {
+              seq: 3,
+              eventType: "completed",
+              payloadJson: JSON.stringify({ processed_events: 1 }),
+              createdAtMs: 1797931682000,
+            },
+          ],
+          pagination: { hasMore: false },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      const trades = await listBacktestOperations("tok", "job-1", 10000);
+      expect(trades).toHaveLength(1);
+      const t = trades[0];
+      expect(t?.coin).toBe("BTC");
+      expect(t?.side).toBe("SELL");
+      expect(t?.action).toBe("skip");
+      expect(t?.price).toBe(95000);
+      expect(t?.executedAtMs).toBe(1797361097000);
+      expect(t?.equityBlindUsd).toBe(10250.5);
+      expect(t?.equityModelUsd).toBe(10000);
+      expect(t?.pnlWithoutModelUsd).toBe(250.5);
+      expect(t?.pnlWithModelUsd).toBe(0);
+      expect(t?.decision.slippageBand).toBe("reject");
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

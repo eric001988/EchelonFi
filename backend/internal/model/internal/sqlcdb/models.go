@@ -354,6 +354,7 @@ type EngineSubscription struct {
 	ConfigDigest         string              `json:"config_digest"`
 	CreatedAt            pgtype.Timestamptz  `json:"created_at"`
 	UpdatedAt            pgtype.Timestamptz  `json:"updated_at"`
+	FollowDirection      string              `json:"follow_direction"`
 }
 
 type OpsAlertEvent struct {
@@ -578,6 +579,7 @@ type RadarWhale struct {
 	MetricsSnapshot  []byte              `json:"metrics_snapshot"`
 	CreatedAt        pgtype.Timestamptz  `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz  `json:"updated_at"`
+	FollowDirection  string              `json:"follow_direction"`
 }
 
 type ResearchAgentRun struct {

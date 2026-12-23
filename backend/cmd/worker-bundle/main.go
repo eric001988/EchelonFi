@@ -184,8 +184,16 @@ func buildBundleTasks(
 		return nil, fmt.Errorf("create radar cmd consumer: %w", err)
 	}
 
-	tcCfg := trade_collector.DefaultConfig()
-	wiCfg := whale_ingest.DefaultConfig()
+	tcCfg, tcErr := trade_collector.LoadConfigFromEnv()
+	if tcErr != nil {
+		logger.Warn("trade-collector env config invalid, using defaults", slog.String("error", tcErr.Error()))
+		tcCfg = trade_collector.DefaultConfig()
+	}
+	wiCfg, wiErr := whale_ingest.LoadConfigFromEnv()
+	if wiErr != nil {
+		logger.Warn("whale-ingest env config invalid, using defaults", slog.String("error", wiErr.Error()))
+		wiCfg = whale_ingest.DefaultConfig()
+	}
 	orCfg := outbox_relay.DefaultConfig()
 	alCfg := audit_logger.DefaultConfig()
 	decCfg, decErr := decision_worker.LoadConfigFromEnv()
@@ -257,7 +265,9 @@ func buildBundleTasks(
 		{
 			name: "radar-worker",
 			run: func(wCtx context.Context, l *slog.Logger) error {
-				return radar_worker.Run(wCtx, radar_worker.Config{}, radar_worker.Deps{
+				return radar_worker.Run(wCtx, radar_worker.Config{
+					Network: config.String("SIGNAL_NETWORK", config.String("ECHELON_NETWORK", radar_worker.DefaultNetwork)),
+				}, radar_worker.Deps{
 					CHReader:    &adapters.RadarCHAdapter{Client: chClient},
 					Store:       radarPG,
 					UnitOfWork:  pgStore,

@@ -14,6 +14,9 @@ docs/legacy-data-ref/
 # 运行时日志、临时二进制与缓存
 .tmp-logs/
 .tmp-bin/
+.tmp-backups/
+artifacts/
+backend/.tmp-backtest-artifacts/
 .cache/
 *.log
 *.pid

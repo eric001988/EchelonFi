@@ -273,38 +273,38 @@ export function ResearchModule({
         <Card
           title="提案审批队列"
           action={
-            <div className="flex flex-wrap items-center gap-1">
-              {onSubmitReleaseProposal && (
-                <Button
-                  variant="primary"
-                  disabled={!canMutate}
-                  onClick={() => {
-                    setSubmitError(null);
-                    setReleaseOpen((v) => !v);
-                  }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {canMutate ? "提交版本迭代申请" : "登录后可提交申请"}
-                </Button>
-              )}
-              {PROPOSAL_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setStatusFilter(f.id)}
-                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    statusFilter === f.id
-                      ? "border border-ops-teal/40 bg-ops-teal/15 text-ops-teal"
-                      : "border border-ops-border bg-ops-canvas text-terminal-muted hover:text-terminal-text"
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+            onSubmitReleaseProposal ? (
+              <Button
+                variant="primary"
+                disabled={!canMutate}
+                onClick={() => {
+                  setSubmitError(null);
+                  setReleaseOpen((v) => !v);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {canMutate ? "提交版本迭代申请" : "登录后可提交申请"}
+              </Button>
+            ) : undefined
           }
           className="xl:col-span-2 border-ops-border bg-ops-panel"
         >
+          <div className="mb-3 flex flex-wrap items-center gap-1">
+            {PROPOSAL_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setStatusFilter(f.id)}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  statusFilter === f.id
+                    ? "border border-ops-teal/40 bg-ops-teal/15 text-ops-teal"
+                    : "border border-ops-border bg-ops-canvas text-terminal-muted hover:text-terminal-text"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
           <div className="space-y-2">
             {filtered.map((p) => {
               const meta = proposalStatusMeta(p.status);

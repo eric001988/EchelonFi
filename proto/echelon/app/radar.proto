@@ -22,6 +22,18 @@ message RadarCandidateItem {
   string ruleset_hash = 11;
   bool watched = 12;
   int64 updated_at_ms = 13;
+  uint64 trades_7d = 14;
+  uint64 trades_90d = 15;
+  uint64 sample_trades = 16;
+  uint32 distinct_coins = 17;
+  string net_pnl_usdc = 18;
+  string account_value_usdc = 19;
+  bool roi_reliable = 20;
+  bool fills_truncated = 21;
+  // 跟单方向（forward / reverse）。
+  string follow_direction = 22;
+  // 活跃交易币种 Top 5。
+  repeated string active_coins = 23;
 }
 
 // 查询关注列表与候选池请求。
@@ -29,6 +41,8 @@ message ListWatchedTradersRequest {
   echelon.common.NetworkMode signal_network = 1 [(buf.validate.field).enum.defined_only = true];
   bool watched_only = 2;
   echelon.common.PaginationRequest pagination = 3;
+  // 可选跟单方向筛选（forward / reverse）。
+  string direction_filter = 4 [(buf.validate.field).string.max_len = 16];
 }
 
 // 查询关注列表与候选池响应。

@@ -192,7 +192,7 @@ func (w wireSignalPayload) effectiveDecision() *wireDecisionPayload {
 	action := strings.ToLower(strings.TrimSpace(w.FinalAction))
 	if action == "" {
 		action = "follow"
-	} else if action == "follow_reduced" || action == "follow_normal" {
+	} else if action == "follow_reduced" || action == "follow_normal" || action == "reduce" {
 		action = "follow"
 	}
 	var factor string
@@ -493,6 +493,7 @@ type SubscriptionView struct {
 	ExecutionNetwork     Network
 	Status               string
 	CopyMode             string
+	FollowDirection      string
 	FixedMarginUSDC      decimal.Decimal
 	ProportionalRatio    decimal.Decimal
 	MaxLeverage          int32
@@ -515,6 +516,19 @@ type SubscriptionView struct {
 type IsolatedAccountRoute struct {
 	AccountID   string
 	AccountAddr string
+}
+
+// EffectiveOrderSide 根据订阅跟单方向（forward 正向 / reverse 反向）计算实际下单方向。
+func EffectiveOrderSide(whaleSide SignalSide, followDirection string) SignalSide {
+	if strings.EqualFold(strings.TrimSpace(followDirection), "reverse") {
+		if whaleSide == SideBuy {
+			return SideSell
+		}
+		if whaleSide == SideSell {
+			return SideBuy
+		}
+	}
+	return whaleSide
 }
 
 // ResolveExecutionAccount 根据币种冲突路由决定本次下单账户。

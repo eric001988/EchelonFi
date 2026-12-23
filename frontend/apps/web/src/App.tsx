@@ -25,6 +25,7 @@ import {
   fetchDecisionDetail,
   fetchIntelEvents,
   fetchMacroIndices,
+  fetchMarketCandles,
   fetchMyOrders,
   fetchMyProfile,
   fetchMySubscriptions,
@@ -34,6 +35,7 @@ import {
   getBacktestJob,
   issueSiweNonce,
   issueStreamTicket,
+  listBacktestJobs,
   listBacktestOperations,
   logoutSession,
   pauseCopySubscription,
@@ -84,7 +86,6 @@ import type {
 } from "./types/terminal.js";
 
 const queryClient = new QueryClient();
-const MAX_WHALE_SELECTION = 8;
 const PUBLIC_POLL_INTERVAL_MS = 30_000;
 const ARBITRUM_CHAIN_ID = 42161;
 const NETWORK_STORAGE_KEY = "echelonfi_network";
@@ -139,14 +140,21 @@ const EMPTY_PORTFOLIO: HlPortfolioState = {
 };
 
 function readInitialNetwork(): ExecutionNetwork {
+  const envDefault =
+    String(import.meta.env.VITE_DEFAULT_EXECUTION_NETWORK ?? "").toLowerCase() === "mainnet"
+      ? "mainnet"
+      : "testnet";
   if (typeof window === "undefined") {
-    return "mainnet";
+    return envDefault;
   }
   try {
     const saved = window.localStorage.getItem(NETWORK_STORAGE_KEY);
-    return saved === "testnet" ? "testnet" : "mainnet";
+    if (saved === "mainnet" || saved === "testnet") {
+      return saved;
+    }
+    return envDefault;
   } catch {
-    return "mainnet";
+    return envDefault;
   }
 }
 
@@ -263,7 +271,7 @@ export function TerminalWorkspace({
     }, 3200);
   }, []);
 
-  // 按当前全局网络筛选托管账户（同时支持未标注网络的初始测试对象）
+  // 按当前全局网络筛选非托管账户（同时支持未标注网络的初始测试对象）
   const { fundingAccount, primaryCopyAccount } = useMemo(() => {
     const matched = profileAccounts.filter((acc) => {
       const accNet = protoEnumToNetwork(acc.executionNetwork);
@@ -292,12 +300,16 @@ export function TerminalWorkspace({
   const handleNetworkChange = useCallback(
     (next: ExecutionNetwork) => {
       setNetwork(next);
+      // 防止主网/测试网 Agent 授权状态串网污染
+      setAgentMeta({});
       try {
         window.localStorage.setItem(NETWORK_STORAGE_KEY, next);
       } catch {
         // 忽略无存储权限环境
       }
-      showToast(`已切换至 Hyperliquid ${next.toUpperCase()}，正在刷新余额与账户状态`);
+      showToast(
+        `下单执行网已切换至 HL ${next.toUpperCase()}（行情、锦鲤信号与历史回测统一来自 MAINNET）`,
+      );
     },
     [showToast],
   );
@@ -492,18 +504,28 @@ export function TerminalWorkspace({
     );
   }, [network, session, fundingAccount?.address, primaryCopyAccount?.address, refreshPortfolio]);
 
-  // 刷新页面从 localStorage 恢复真实登录态后，自动 0 次签名拉取后端档案与订阅数据
-  const hydratedSessionTokenRef = useRef<string | null>(null);
+  // 刷新页面从 localStorage 恢复真实登录态后，自动 0 次签名拉取后端档案与订阅数据（仅绑定地址/模式/网络，续期不重拉）
+  const hydratedSessionKeyRef = useRef<string | null>(null);
+  const sessionTokenRef = useRef<string>("");
+  sessionTokenRef.current = session?.accessToken ?? "";
   useEffect(() => {
     if (session?.mode !== "live" || !gatewayOnline) {
       return;
     }
-    if (hydratedSessionTokenRef.current === session.accessToken) {
+    const key = `${session.walletAddress.toLowerCase()}:${network}`;
+    if (hydratedSessionKeyRef.current === key) {
       return;
     }
-    hydratedSessionTokenRef.current = session.accessToken;
+    hydratedSessionKeyRef.current = key;
     void loadAuthenticatedData(session, network);
-  }, [session, gatewayOnline, network, loadAuthenticatedData]);
+  }, [
+    session?.walletAddress,
+    session?.mode,
+    gatewayOnline,
+    network,
+    loadAuthenticatedData,
+    session,
+  ]);
 
   // 注册统一 401 处理器：优先尝试 RefreshSession，失败则提示并退登清理状态
   useEffect(() => {
@@ -526,7 +548,7 @@ export function TerminalWorkspace({
         })
         .catch(() => {
           persistSession(null);
-          hydratedSessionTokenRef.current = null;
+          hydratedSessionKeyRef.current = null;
           setActiveWalletProvider(null);
           setSession(null);
           setProfileAccounts([]);
@@ -547,15 +569,17 @@ export function TerminalWorkspace({
     };
   }, [session, showToast]);
 
-  // 仅真实网关会话下签发一次性 Ticket 并通过 createEchelonStreamClient 连接 /ws/stream
+  // 仅真实网关会话下签发一次性 Ticket 并连接 /ws/stream（依赖地址/模式/网络，Token 续期不断链）
+  const sessionWalletAddr = session?.walletAddress ?? "";
+  const sessionMode = session?.mode ?? "";
   useEffect(() => {
-    if (session?.mode !== "live" || !gatewayOnline) {
+    if (sessionMode !== "live" || !gatewayOnline || !sessionWalletAddr) {
       return;
     }
-    const topics = ["copy.fill", "decision.eval", "account.events"];
+    const topics = ["copy.fill", "order.user", "backtest.progress", "public.intel"];
     const disconnect = connectStreamSocket({
       getTicket: async () => {
-        const resp = await issueStreamTicket(session.accessToken, topics);
+        const resp = await issueStreamTicket(sessionTokenRef.current, topics);
         return resp.ticket;
       },
       topics,
@@ -564,21 +588,46 @@ export function TerminalWorkspace({
         setNotifications((prev) => [note, ...prev].slice(0, 40));
       },
       onBusinessEvent: () => {
-        void loadAuthenticatedData(session, network);
+        if (session) {
+          void loadAuthenticatedData(session, network);
+        }
       },
     });
     return disconnect;
-  }, [session, gatewayOnline, network, loadAuthenticatedData]);
+  }, [sessionWalletAddr, sessionMode, gatewayOnline, network, loadAuthenticatedData]);
 
   const handleToggleSelectWhale = (address: string) => {
     setSelectedAddresses((prev) => {
       if (prev.includes(address)) {
         return prev.filter((item) => item !== address);
       }
-      if (prev.length >= MAX_WHALE_SELECTION) {
-        return prev;
+      // 源头硬护栏：锦鲤（forward）与明灯（reverse）严禁混选入同一组
+      if (prev.length > 0 && prev[0]) {
+        const dirOf = (a: string) => {
+          const found = rawWhales.find((w) => w.address === a);
+          return found?.followDirection === "reverse" ? "reverse" : "forward";
+        };
+        const existingDir = dirOf(prev[0]);
+        if (dirOf(address) !== existingDir) {
+          showToast("锦鲤与明灯不可混在同一组，请先清空当前选择后再切换");
+          return prev;
+        }
       }
       return [...prev, address];
+    });
+  };
+
+  const handleSelectAllWhales = (addresses: readonly string[]) => {
+    setSelectedAddresses((prev) => {
+      const dirOf = (a: string) => {
+        const found = rawWhales.find((w) => w.address === a);
+        return found?.followDirection === "reverse" ? "reverse" : "forward";
+      };
+      const seed = prev[0] ?? addresses[0];
+      if (!seed) return prev;
+      const baseDir = dirOf(seed);
+      const filtered = addresses.filter((a) => dirOf(a) === baseDir);
+      return Array.from(new Set([...prev, ...filtered]));
     });
   };
 
@@ -621,7 +670,7 @@ export function TerminalWorkspace({
       })) as string;
       const newSession = await verifySiweSignature(challenge.message, signature, chainId);
       persistSession(newSession);
-      hydratedSessionTokenRef.current = newSession.accessToken;
+      hydratedSessionKeyRef.current = `${newSession.walletAddress.toLowerCase()}:${network}`;
       setSession(newSession);
       setDataMode("live");
       setCopyOperations([]);
@@ -780,7 +829,7 @@ export function TerminalWorkspace({
         });
       }
       persistSession(null);
-      hydratedSessionTokenRef.current = null;
+      hydratedSessionKeyRef.current = null;
       setActiveWalletProvider(null);
       setSession(null);
       setProfileAccounts([]);
@@ -805,8 +854,15 @@ export function TerminalWorkspace({
   const handleStartSubscription = async (
     config: Omit<ActiveCopySubscription, "subscriptionId" | "status" | "createdAtMs">,
   ) => {
+    if (!session) {
+      setWalletModalOpen(true);
+      throw new Error("请先连接钱包完成 SIWE 登录后再启动智能跟单。");
+    }
+    if (session.mode === "live" && !gatewayOnline) {
+      throw new Error("当前后端网关未连接，无法启动实盘跟单，请稍后重试。");
+    }
     let subscriptionId = createIdempotencyKey("sub-demo");
-    if (session?.mode === "live" && gatewayOnline) {
+    if (session.mode === "live" && gatewayOnline) {
       const execNet = networkToProtoEnum(network);
       // 纯非托管开跟流程：若链上尚未授权无提币权 Agent，按需唤起钱包签 1 次 ApproveAgent；已授权则 0 次签名直接开跟！
       const alreadyAuthorized =
@@ -978,13 +1034,28 @@ export function TerminalWorkspace({
     const { startMs, endMs } = resolveBacktestTimeRange(params);
     const resp = await createBacktestJob(session.accessToken, {
       ...params,
-      network: params.network ?? network,
+      // 用户决策 2：历史回测统一使用主网数据，同时记录执行目标网
+      network: "mainnet",
       name: `组合回测-${params.traders.length}位锦鲤`,
       startMs,
       endMs,
     });
     return resp.jobId;
   };
+
+  const handleListBacktestJobs = useCallback(async () => {
+    if (session?.mode !== "live" || !gatewayOnline) {
+      return [];
+    }
+    return listBacktestJobs(session.accessToken, 30);
+  }, [session, gatewayOnline]);
+
+  const handleFetchCandles = useCallback(
+    async (coin: string, interval: string, startMs: number, endMs: number) => {
+      return fetchMarketCandles({ coin, interval, startMs, endMs, limit: 1000 });
+    },
+    [],
+  );
 
   const handlePollRemoteBacktest = async (jobId: string, initialEquityUsd: number) => {
     if (session?.mode !== "live" || !gatewayOnline) {
@@ -1053,7 +1124,22 @@ export function TerminalWorkspace({
         onOpenWalletModal={() => setWalletModalOpen(true)}
       />
 
-      <main className="mx-auto max-w-[1480px] px-4 py-5 sm:px-6 space-y-4">
+      <main className="mx-auto max-w-[1480px] min-w-0 px-4 py-5 sm:px-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#1f2937] bg-[#0e131b] px-3.5 py-1.5 text-[11px] text-[#8b98a8]">
+          <span>
+            双网分离运行口径：
+            <strong className="ml-1 font-mono text-[#10b981]">
+              行情 / 锦鲤信号 / 历史回测 = MAINNET
+            </strong>
+            <span className="mx-2 text-[#374151]">·</span>
+            <strong className="font-mono text-[#f59e0b]">
+              下单执行目标 = {network.toUpperCase()}
+            </strong>
+          </span>
+          <span className="font-mono text-[10px] text-[#6b7280]">
+            历史回测 100% 基于主网数据 · 开发期仅验证 HL 测试网下单接口连通性
+          </span>
+        </div>
         {dataMode === "demo" ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#38bdf8]/35 bg-[#38bdf8]/[0.08] px-3.5 py-2 text-xs text-[#38bdf8]">
             <span>
@@ -1072,13 +1158,19 @@ export function TerminalWorkspace({
           <RadarPanel
             rawWhales={rawWhales}
             selectedAddresses={selectedAddresses}
-            maxSelection={MAX_WHALE_SELECTION}
             dataMode={dataMode}
             observedAtMs={radarObservedAtMs}
             loading={radarLoading}
             errorMessage={radarError}
-            onRefresh={() => void loadPublicData()}
+            onRefresh={() => {
+              if (session?.mode === "live" && gatewayOnline) {
+                void loadAuthenticatedData(session, network);
+              } else {
+                void loadPublicData();
+              }
+            }}
             onToggleSelect={handleToggleSelectWhale}
+            onSelectAll={handleSelectAllWhales}
             onClearSelection={() => setSelectedAddresses([])}
             onSendToCopy={() => setActiveTab("copy")}
             onSendToBacktest={() => setActiveTab("backtest")}
@@ -1108,7 +1200,6 @@ export function TerminalWorkspace({
           <BacktestPanel
             eligibleWhales={eligibleWhales}
             selectedAddresses={selectedAddresses}
-            maxTraders={MAX_WHALE_SELECTION}
             network={network}
             isLoggedIn={session?.mode === "live"}
             onRequireLogin={() => setWalletModalOpen(true)}
@@ -1116,6 +1207,8 @@ export function TerminalWorkspace({
             onStartRemoteJob={handleStartRemoteBacktest}
             onPollRemoteJob={handlePollRemoteBacktest}
             onControlRemoteJob={handleControlRemoteBacktest}
+            onListRemoteJobs={handleListBacktestJobs}
+            onFetchCandles={handleFetchCandles}
             onViewDecision={(dec) => void handleViewDecision(dec)}
           />
         ) : null}

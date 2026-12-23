@@ -18,6 +18,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0x7fda83e2b19a04c81f62e39a4099c4d180e24316",
     tier: "S",
+    followDirection: "forward",
     style: "balanced",
     trades7d: 48,
     tradesPerDay: 6.9,
@@ -35,6 +36,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0x3bc91a77e45f902d11b8ce228940af12d6c88904",
     tier: "S",
+    followDirection: "forward",
     style: "aggressive",
     trades7d: 96,
     tradesPerDay: 13.7,
@@ -52,6 +54,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0x91e4f05c82aa137e4c51b9d03e7428c619ab5521",
     tier: "A",
+    followDirection: "forward",
     style: "conservative",
     trades7d: 26,
     tradesPerDay: 3.7,
@@ -69,6 +72,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0xa42d6b18f3e90c752b418ad63e190f8c7412e309",
     tier: "A",
+    followDirection: "forward",
     style: "balanced",
     trades7d: 39,
     tradesPerDay: 5.6,
@@ -86,6 +90,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0x55f0c821a7d39b44e0126f983c7b4a2e61d90f11",
     tier: "A",
+    followDirection: "forward",
     style: "aggressive",
     trades7d: 64,
     tradesPerDay: 9.1,
@@ -103,6 +108,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0xc8819e02d4173a55f6b29d401e8c37a95b602488",
     tier: "B",
+    followDirection: "forward",
     style: "conservative",
     trades7d: 22,
     tradesPerDay: 3.1,
@@ -120,6 +126,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0x20d4b716f8e23c90a5417be39d0621fc8a7501c3",
     tier: "B",
+    followDirection: "forward",
     style: "balanced",
     trades7d: 31,
     tradesPerDay: 4.4,
@@ -137,6 +144,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0x67e903a5c28d4f119b7032ae5d148cb290f63472",
     tier: "B",
+    followDirection: "reverse",
     style: "aggressive",
     trades7d: 53,
     tradesPerDay: 7.6,
@@ -154,6 +162,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0xdead000000000000000000000000000000009999",
     tier: "B",
+    followDirection: "forward",
     style: "aggressive",
     trades7d: 88,
     tradesPerDay: 12.5,
@@ -171,6 +180,7 @@ export const DEMO_RAW_WHALE_POOL: readonly WhaleCandidate[] = [
   {
     address: "0x11aa22bb33cc44dd55ee66ff77889900aabbcc12",
     tier: "B",
+    followDirection: "forward",
     style: "conservative",
     trades7d: 9,
     tradesPerDay: 1.3,

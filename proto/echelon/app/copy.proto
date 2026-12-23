@@ -76,6 +76,8 @@ message Subscription {
   string config_digest = 21;
   int64 created_at_ms = 22;
   int64 updated_at_ms = 23;
+  // 跟单方向（forward / reverse）。
+  string follow_direction = 24;
 }
 
 // 巨鲸原始信号条目。
@@ -215,6 +217,8 @@ message CreateSubscriptionRequest {
   string daily_max_loss_pct = 15;
   bool decision_enabled = 16;
   string idempotency_key = 17 [(buf.validate.field).string.min_len = 1];
+  // 跟单方向（forward / reverse，留空默认 forward）。
+  string follow_direction = 18 [(buf.validate.field).string.max_len = 16];
 }
 
 // 创建跟单订阅响应。

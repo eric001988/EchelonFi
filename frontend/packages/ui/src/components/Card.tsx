@@ -14,9 +14,9 @@ export function Card({ title, action, children, className = "", ...rest }: CardP
   return (
     <section className={classes} {...rest}>
       {(title || action) && (
-        <header className="mb-3 flex items-center justify-between gap-3 border-b border-terminal-border pb-2.5">
+        <header className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-terminal-border pb-2.5">
           {title ? (
-            <h2 className="text-xs font-medium tracking-wider text-terminal-muted uppercase">
+            <h2 className="shrink-0 whitespace-nowrap text-xs font-medium tracking-wider text-terminal-muted uppercase">
               {title}
             </h2>
           ) : (

@@ -179,15 +179,13 @@ func RunWorker(ctx context.Context, cfg Config, deps Deps, logger *slog.Logger) 
 	if err != nil {
 		return err
 	}
-	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.DrainTimeout)
-	defer cancel()
-	return w.RunWithDrain(ctx, drainCtx)
+	return w.RunWithDrain(ctx, context.WithoutCancel(ctx))
 }
 
 // RunWithDrain 使用双上下文驱动中继主循环：
 // - fetchCtx 取消后立即停止新的 SKIP LOCKED 抢占；
-// - drainCtx 护航已抢占在途批次完成发布与 sent/retry/dead 状态回写。
-func (w *Worker) RunWithDrain(fetchCtx, drainCtx context.Context) error {
+// - baseDrainCtx 在正常轮询期保持未超时，仅在进入排水阶段时派生存活预算护航在途批次完成回写。
+func (w *Worker) RunWithDrain(fetchCtx, baseDrainCtx context.Context) error {
 	w.logger.Info("worker started",
 		slog.String("worker", "outbox-relay"),
 		slog.String("instance_id", w.cfg.InstanceID),
@@ -199,15 +197,21 @@ func (w *Worker) RunWithDrain(fetchCtx, drainCtx context.Context) error {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
+	enterDrain := func() error {
+		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(baseDrainCtx), w.cfg.DrainTimeout)
+		defer cancel()
+		return w.Drain(drainCtx)
+	}
+
 	for {
 		select {
 		case <-fetchCtx.Done():
-			return w.Drain(drainCtx)
+			return enterDrain()
 		case <-timer.C:
 			if w.draining.Load() {
-				return w.Drain(drainCtx)
+				return enterDrain()
 			}
-			processed, err := w.processOnceWithDrain(fetchCtx, drainCtx)
+			processed, err := w.processOnceWithDrain(fetchCtx, baseDrainCtx)
 			if err != nil && fetchCtx.Err() == nil {
 				w.logger.Error("outbox relay poll cycle failed",
 					slog.String("error", err.Error()),

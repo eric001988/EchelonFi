@@ -79,6 +79,33 @@ message GetIntelSummaryResponse {
   int64 observed_at_ms = 4;
 }
 
+// 公开 K 线柱数据点（仅来自 mainnet v_candles_dedup 已收盘 K 线）。
+message MarketCandlePoint {
+  int64 open_time_ms = 1;
+  int64 close_time_ms = 2;
+  string open = 3;
+  string high = 4;
+  string low = 5;
+  string close = 6;
+  string volume = 7;
+}
+
+// 查询历史已收盘 K 线请求。
+message ListCandlesRequest {
+  string coin = 1 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 32];
+  string interval = 2 [(buf.validate.field).string.min_len = 1, (buf.validate.field).string.max_len = 8];
+  echelon.common.TimeRange time_range = 3;
+  uint32 limit = 4;
+}
+
+// 查询历史已收盘 K 线响应。
+message ListCandlesResponse {
+  string coin = 1;
+  string interval = 2;
+  string network = 3;
+  repeated MarketCandlePoint candles = 4;
+}
+
 // 公开情报服务（免登录只读，严格基于 PIT 脱敏视图）。
 service IntelPublicService {
   // 查询宏观指数 PIT 序列。
@@ -87,4 +114,6 @@ service IntelPublicService {
   rpc ListAssetCategoryEvents(ListAssetCategoryEventsRequest) returns (ListAssetCategoryEventsResponse);
   // 获取情报态势概览与分类统计。
   rpc GetIntelSummary(GetIntelSummaryRequest) returns (GetIntelSummaryResponse);
+  // 查询主网已收盘历史 K 线序列（供回测与复盘图表渲染）。
+  rpc ListCandles(ListCandlesRequest) returns (ListCandlesResponse);
 }

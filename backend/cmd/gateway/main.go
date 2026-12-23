@@ -118,8 +118,10 @@ func main() {
 		AllowedOrigins: allowedOrigins,
 		WebOrigins:     webOrigins,
 		WikiDir:        wikiDir,
-		JWTIssuer:      config.String("VAULT_JWT_ISSUER", "echelonfi-account-vault"),
-		JWTAudience:    config.String("VAULT_JWT_AUDIENCE", "echelonfi-gateway"),
+		JWTIssuer:               config.String("VAULT_JWT_ISSUER", "echelonfi-account-vault"),
+		JWTAudience:             config.String("VAULT_JWT_AUDIENCE", "echelonfi-gateway"),
+		DefaultSignalNetwork:    config.String("SIGNAL_NETWORK", "mainnet"),
+		DefaultExecutionNetwork: config.String("EXECUTION_NETWORK", "testnet"),
 	})
 
 	// 内层 ServeMux 挂载全部 14 个 ConnectRPC Service、/.well-known/jwks.json、/ws/stream。

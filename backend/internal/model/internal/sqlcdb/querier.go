@@ -105,6 +105,7 @@ type Querier interface {
 	ListAsyncTasks(ctx context.Context, arg ListAsyncTasksParams) ([]OpsAsyncTask, error)
 	ListBacktestJobEventsAfter(ctx context.Context, arg ListBacktestJobEventsAfterParams) ([]BacktestJobEvent, error)
 	ListBacktestJobsByUser(ctx context.Context, arg ListBacktestJobsByUserParams) ([]BacktestJob, error)
+	ListCandidatesForL2Check(ctx context.Context, arg ListCandidatesForL2CheckParams) ([]string, error)
 	ListDeadLetterEvents(ctx context.Context, arg ListDeadLetterEventsParams) ([]OpsDeadLetterEvent, error)
 	ListDueAgentRenewLeases(ctx context.Context, limit int32) ([]VaultAgentRenewLease, error)
 	ListExecutionsBySubscription(ctx context.Context, arg ListExecutionsBySubscriptionParams) ([]EngineExecution, error)
@@ -126,6 +127,7 @@ type Querier interface {
 	ListTraderCandidatesByQueue(ctx context.Context, arg ListTraderCandidatesByQueueParams) ([]RadarTraderCandidate, error)
 	ListTransfersByUser(ctx context.Context, arg ListTransfersByUserParams) ([]VaultTransfer, error)
 	ListWhalesByStatusTier(ctx context.Context, arg ListWhalesByStatusTierParams) ([]RadarWhale, error)
+	ListWhalesByStatusesFilter(ctx context.Context, arg ListWhalesByStatusesFilterParams) ([]RadarWhale, error)
 	ListWhalesByStatusesTier(ctx context.Context, arg ListWhalesByStatusesTierParams) ([]RadarWhale, error)
 	MarkArchiveManifestDropped(ctx context.Context, arg MarkArchiveManifestDroppedParams) (OpsArchiveManifest, error)
 	MarkDeadLetterReplayed(ctx context.Context, arg MarkDeadLetterReplayedParams) (OpsDeadLetterEvent, error)
@@ -135,6 +137,7 @@ type Querier interface {
 	MarkRenewFailed(ctx context.Context, arg MarkRenewFailedParams) (VaultAgentRenewLease, error)
 	MarkSyncWatermarkFailed(ctx context.Context, arg MarkSyncWatermarkFailedParams) error
 	MarkTraderCandidateBackfilled(ctx context.Context, arg MarkTraderCandidateBackfilledParams) error
+	MarkTraderCandidateL2Result(ctx context.Context, arg MarkTraderCandidateL2ResultParams) error
 	ReadObservedOpenEpoch(ctx context.Context, arg ReadObservedOpenEpochParams) (ReadObservedOpenEpochRow, error)
 	RecordOrderSubmitting(ctx context.Context, arg RecordOrderSubmittingParams) (EngineOrder, error)
 	RecordPromptCacheHit(ctx context.Context, arg RecordPromptCacheHitParams) error

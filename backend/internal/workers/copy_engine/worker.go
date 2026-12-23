@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -611,6 +612,54 @@ func (e *Engine) executeOpenForSubscription(
 	}
 	observedEpoch := epochRow.OpenEpoch
 
+	// 阶段 1.5（用户需求 #3）：零成本前置硬门禁短路决策模型。
+	// 若币种未上架、账户无可用资金、或已有同币反向冲突仓位（明显无法跟单），直接跳过，绝不调用大模型！
+	if sub.DecisionEnabled && sig.Decision == nil && e.deps.Decision != nil && e.deps.Prices != nil && e.deps.Signer != nil {
+		if _, found, rErr := e.deps.Prices.ResolveAsset(fetchCtx, sub.ExecutionNetwork, sig.Coin); rErr == nil && !found {
+			e.logger.Info("precheck skipped before decision model: coin unlisted on execution network",
+				slog.String("subscription_id", sub.ID), slog.String("coin", sig.Coin))
+			return nil
+		}
+		if liveMid, midFound, mErr := e.deps.Prices.MidPrice(fetchCtx, sub.ExecutionNetwork, sig.Coin); mErr == nil && !midFound {
+			e.logger.Info("precheck skipped before decision model: mid price missing",
+				slog.String("subscription_id", sub.ID), slog.String("coin", sig.Coin))
+			return nil
+		} else if mErr == nil && midFound {
+			if snap, sErr := e.deps.Signer.FetchClearinghouseState(fetchCtx, sub.ExecutionNetwork, execAddr); sErr == nil {
+				avail := snap.Withdrawable
+				if avail.LessThanOrEqual(decimal.Zero) {
+					avail = snap.AccountValue
+				}
+				if avail.LessThanOrEqual(decimal.Zero) {
+					e.logger.Info("precheck skipped before decision model: insufficient balance",
+						slog.String("subscription_id", sub.ID), slog.String("coin", sig.Coin))
+					return nil
+				}
+				effSide := EffectiveOrderSide(sig.WhaleSide, sub.FollowDirection)
+				isBuy := effSide == SideBuy
+				for _, pos := range snap.PositionsByCoin {
+					if !strings.EqualFold(pos.Coin, sig.Coin) || pos.Szi.IsZero() {
+						continue
+					}
+					if (isBuy && pos.Szi.IsNegative()) || (!isBuy && pos.Szi.IsPositive()) {
+						e.logger.Info("precheck skipped before decision model: opposite coin conflict",
+							slog.String("subscription_id", sub.ID), slog.String("coin", sig.Coin))
+						return nil
+					}
+				}
+				if strings.EqualFold(sub.CopyMode, "fixed_margin") {
+					estNotional := sub.FixedMarginUSDC.Mul(decimal.NewFromInt(int64(max(sub.MaxLeverage, 1))))
+					if estNotional.LessThan(decimal.NewFromInt(10)) || sub.FixedMarginUSDC.GreaterThan(avail) {
+						e.logger.Info("precheck skipped before decision model: fixed margin below min notional or exceeds balance",
+							slog.String("subscription_id", sub.ID), slog.String("coin", sig.Coin), slog.String("available", avail.String()), slog.String("fixed_margin", sub.FixedMarginUSDC.String()))
+						return nil
+					}
+				}
+				_ = liveMid
+			}
+		}
+	}
+
 	// 阶段 2：无锁决策评估（受 fetchCtx 控制，收到 SIGTERM 立即中断取消 LLM 并回吐）。
 	userCap, err := copymath.NewValidatedSlippageBps(sub.MaxOpenSlippageBps)
 	if err != nil {
@@ -628,7 +677,9 @@ func (e *Engine) executeOpenForSubscription(
 		if fetchCtx.Err() != nil {
 			return context.Canceled
 		}
-		res, decErr := e.deps.Decision.EvaluateOpen(fetchCtx, sig, bundle, SubRiskProfile{
+		evalSig := sig
+		evalSig.WhaleSide = EffectiveOrderSide(sig.WhaleSide, sub.FollowDirection)
+		res, decErr := e.deps.Decision.EvaluateOpen(fetchCtx, evalSig, bundle, SubRiskProfile{
 			SubscriptionID:     sub.ID,
 			RiskPreference:     sub.RiskPreference,
 			MaxLeverage:        sub.MaxLeverage,

@@ -1,7 +1,7 @@
 -- name: CreateSubscription :one
 INSERT INTO engine.subscriptions (
     user_id, copy_account_id, copy_account_address, whale_address,
-    signal_network, execution_network, status, copy_mode,
+    signal_network, execution_network, status, copy_mode, follow_direction,
     fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio,
     max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct,
     daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce,
@@ -9,7 +9,7 @@ INSERT INTO engine.subscriptions (
 )
 VALUES (
     $1, $2, LOWER($3), LOWER($4),
-    $5, $6, 'active', $7,
+    $5, $6, 'active', $7, $22,
     $8, $9, $10, $11,
     $12, $13, $14, sqlc.narg('take_profit_pct'),
     $15, $16, $17, $18,

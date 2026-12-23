@@ -360,6 +360,7 @@ func (a *pgEngineAdapters) ListActiveSubscriptionsBySignalWhale(ctx context.Cont
 			ExecutionNetwork:     copy_engine.Network(rows[i].ExecutionNetwork),
 			Status:               rows[i].Status,
 			CopyMode:             rows[i].CopyMode,
+			FollowDirection:      rows[i].FollowDirection,
 			FixedMarginUSDC:      rows[i].FixedMarginUsdc,
 			ProportionalRatio:    rows[i].ProportionalRatio,
 			MaxLeverage:          rows[i].MaxLeverage,

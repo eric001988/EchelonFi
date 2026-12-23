@@ -53,8 +53,54 @@ type JobConfig struct {
 	SzDecimals             int32           `json:"sz_decimals,omitempty"`
 	RulesetHash            string          `json:"ruleset_hash,omitempty"`
 	SkillDigests           []string        `json:"skill_digests,omitempty"`
-	UseModel               *bool           `json:"use_model,omitempty"`
-	EnableEnhancedPrompt   bool            `json:"enable_enhanced_prompt,omitempty"`
+	UseModel               *bool             `json:"use_model,omitempty"`
+	EnableEnhancedPrompt   bool              `json:"enable_enhanced_prompt,omitempty"`
+	MaxModelCalls          int               `json:"max_model_calls,omitempty"`
+	FollowDirection        string            `json:"follow_direction,omitempty"`
+	WhaleDirections        map[string]string `json:"whale_directions,omitempty"`
+}
+
+func (c JobConfig) directionFor(trader string) string {
+	a := strings.ToLower(strings.TrimSpace(trader))
+	if c.WhaleDirections != nil {
+		if d := strings.ToLower(strings.TrimSpace(c.WhaleDirections[a])); d == "reverse" || d == "forward" {
+			return d
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(c.FollowDirection), "reverse") {
+		return "reverse"
+	}
+	return "forward"
+}
+
+func flipTraderFill(sig ch.TraderFillRow) ch.TraderFillRow {
+	out := sig
+	switch strings.ToUpper(strings.TrimSpace(out.Side)) {
+	case "B", "BUY":
+		out.Side = "A"
+	case "A", "S", "SELL":
+		out.Side = "B"
+	}
+	d := strings.TrimSpace(out.Dir)
+	switch {
+	case strings.EqualFold(d, "Open Long"):
+		out.Dir = "Open Short"
+	case strings.EqualFold(d, "Open Short"):
+		out.Dir = "Open Long"
+	case strings.EqualFold(d, "Close Long"):
+		out.Dir = "Close Short"
+	case strings.EqualFold(d, "Close Short"):
+		out.Dir = "Close Long"
+	case strings.EqualFold(d, "Long > Short"):
+		out.Dir = "Short > Long"
+	case strings.EqualFold(d, "Short > Long"):
+		out.Dir = "Long > Short"
+	case strings.EqualFold(d, "Buy"):
+		out.Dir = "Sell"
+	case strings.EqualFold(d, "Sell"):
+		out.Dir = "Buy"
+	}
+	return out
 }
 
 // ParseJobConfig 解析并校验冻结的 config_snapshot JSON（入口校验一次，内部直接流转）。
@@ -430,7 +476,13 @@ func (e *Engine) loadWindowDataMulti(
 	windowStartMs, windowEndMs int64,
 	cfg JobConfig,
 ) (signals []ch.TraderFillRow, candles1h []ch.MarketCandleRow, candles15m []ch.MarketCandleRow, intel []ch.AnonymizedIntelRow, backfilledCount int64, err error) {
-	netName := normalizeNetwork(network)
+	// 用户决策 2：全部历史数据（成交/K 线/情报）统一来自主网，严禁误打测试网 REST 污染切片库。
+	netName := "mainnet"
+	if strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		e.logger.Info("backtest forcing mainnet historical signal dataset for testnet execution target",
+			slog.String("requested_network", network),
+		)
+	}
 	signals = make([]ch.TraderFillRow, 0)
 	coinSet := make(map[string]struct{}, len(cfg.Coins))
 	for _, c := range cfg.Coins {
@@ -690,7 +742,8 @@ func dedupMarketCandles(rows []ch.MarketCandleRow) []ch.MarketCandleRow {
 }
 
 func isSpotCoin(coin string) bool {
-	return strings.HasPrefix(strings.TrimSpace(coin), "@")
+	c := strings.TrimSpace(coin)
+	return strings.HasPrefix(c, "@") || strings.HasPrefix(c, "#")
 }
 
 // Run 执行严格 PIT 组合回测并返回双轨对照结果与逐笔事件。
@@ -739,8 +792,11 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 	questionsJSON, questionsHash := decisionproto.CanonicalQuestionsFor(policy.EnableEnhancedLine)
 	healthMon := decisionproto.NewScoreHealthMonitor(100, policy.MaxRiskBalanced)
 
-	// 准备按币种分组的极值扫描 K 线索引（15m 优先，缺失时回退 1h）。
+	// 准备按币种分组的极值扫描 K 线索引（15m 优先，缺失时回退 1h）与二分查询索引（消除 O(N*M)）。
 	scanBarsByCoin := buildScanBarsByCoin(candles15m, candles1h)
+	candles1hByCoin := indexClosedCandlesByCoin(candles1h)
+	candles15mByCoin := indexClosedCandlesByCoin(candles15m)
+	sortedIntel := sortIntelByPublished(intel)
 	lastScanMs := int64(0)
 	if in.Resume != nil && cursorTimeMs > 0 {
 		lastScanMs = cursorTimeMs
@@ -754,6 +810,9 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 	for i := range signals {
 		sig := signals[i]
 		sigTrader := strings.ToLower(strings.TrimSpace(sig.TraderAddress))
+		if in.Config.directionFor(sigTrader) == "reverse" {
+			sig = flipTraderFill(sig)
+		}
 		sigID := makeSignalID(sig)
 		t := sig.FillTimeMs
 
@@ -823,10 +882,10 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 				}
 			}
 
-			// 严格 PIT 匿名特征（仅使用该锦鲤 <= t 且 TID < sig.TID 的历史）。
-			pit1h := filterCandlesPIT(candles1h, sig.Coin, max(t-candle1hLookbackMs, 0), t)
-			pit15m := filterCandlesPIT(candles15m, sig.Coin, max(t-DefaultCandleLookbackMs, 0), t)
-			pitIntel := filterIntelPIT(intel, max(t-DefaultIntelLookbackMs, 0), t)
+			// 严格 PIT 匿名特征（使用二分索引查询 <= t 且 TID < sig.TID 的历史）。
+			pit1h := sliceCandlesPIT(candles1hByCoin[sig.Coin], max(t-candle1hLookbackMs, 0), t)
+			pit15m := sliceCandlesPIT(candles15mByCoin[sig.Coin], max(t-DefaultCandleLookbackMs, 0), t)
+			pitIntel := sliceIntelPIT(sortedIntel, max(t-DefaultIntelLookbackMs, 0), t)
 			features := BuildPITFeaturesMulti(t, netName, sig, priorByTrader[sigTrader], pit1h, pit15m, pitIntel, in.Config.RulesetHash, in.Config.SkillDigests)
 			promptText, promptHash := AssemblePromptWithMode(features, policy.EnableEnhancedLine)
 
@@ -838,15 +897,53 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 				}
 			}
 
+			// 前置硬门禁（用户需求 #3 + 决策 3A）：明显跟不了单的情况直接短路跳过，绝不浪费大模型调用与延迟！
+			precheckSkipReason := ""
 			if cooledDown {
+				precheckSkipReason = "add_cooldown"
+			} else if portfolio.Model.CashUSDC.LessThanOrEqual(decimal.Zero) {
+				precheckSkipReason = "insufficient_balance_precheck"
+			} else {
+				minMarginNeed := decimal.NewFromInt(10).Div(in.Config.Leverage.Abs())
+				if in.Config.Leverage.LessThanOrEqual(decimal.Zero) {
+					minMarginNeed = decimal.NewFromInt(10)
+				}
+				if portfolio.Model.CashUSDC.LessThan(minMarginNeed) {
+					precheckSkipReason = "below_min_notional_precheck"
+				} else if existing, hasPos := findPosition(&portfolio.Model, posKey, sig.Coin); hasPos && !isFlip && existing.IsLong != isBuy {
+					precheckSkipReason = "coin_conflict_precheck"
+				} else if !features.Proto.IsAdd && in.Config.MaxConcurrentPositions > 0 && len(portfolio.Model.Positions) >= in.Config.MaxConcurrentPositions {
+					if _, hasPos := findPosition(&portfolio.Model, posKey, sig.Coin); !hasPos {
+						precheckSkipReason = "max_positions_precheck"
+					}
+				}
+			}
+
+			maxBudget := in.Config.MaxModelCalls
+			if maxBudget <= 0 {
+				maxBudget = 1000
+			}
+
+			if precheckSkipReason != "" {
 				portfolio.Model.SkipCount++
 				evalRes = DecisionEvalResult{
 					PromptText:    promptText,
 					PromptHash:    promptHash,
 					QuestionsHash: questionsHash,
-					Decision:      ParsedDecision{Action: "skip", SlippageBand: slippageBandReject, Reasoning: "add_cooldown"},
+					Decision:      ParsedDecision{Action: "skip", SlippageBand: slippageBandReject, Reasoning: precheckSkipReason},
 				}
-				modelReason = "add_cooldown"
+				modelReason = precheckSkipReason
+			} else if in.Config.modelEnabled() && e.evaluator != nil && metrics.ModelCalls >= int64(maxBudget) {
+				evalRes = DecisionEvalResult{
+					PromptText:    promptText,
+					PromptHash:    promptHash,
+					QuestionsHash: questionsHash,
+					Decision:      ParsedDecision{Action: "follow", SlippageBand: slippageBandNormal100, SizeMultiplier: decimal.NewFromInt(1), Degraded: true, Reasoning: "model_budget_exceeded"},
+				}
+				execSz, execPx, openPnl := executeOpenOrAdd(&portfolio.Model, sig, in.Config, decimal.NewFromInt(1), decimal.Zero, markPx, features.Proto.IsAdd)
+				modelExecSz, modelExecPx, modelPnl = execSz, execPx, modelPnl.Add(openPnl)
+				metrics.DegradedCalls++
+				modelReason = "model_budget_exceeded"
 			} else if in.Config.modelEnabled() && e.evaluator != nil {
 				var evalErr error
 				evalRes, evalErr = e.evaluator.Evaluate(ctx, in.UserID, promptText, promptHash, questionsJSON, questionsHash, in.Config.UserMaxSlippageBps)
@@ -1226,6 +1323,100 @@ func deletePosition(l *LedgerState, posKey, coin string) {
 		return
 	}
 	delete(l.Positions, coin)
+}
+
+func indexClosedCandlesByCoin(all []ch.MarketCandleRow) map[string][]ch.MarketCandleRow {
+	out := make(map[string][]ch.MarketCandleRow)
+	for _, c := range all {
+		if c.IsClosed != 1 {
+			continue
+		}
+		out[c.Coin] = append(out[c.Coin], c)
+	}
+	for coin := range out {
+		rows := out[coin]
+		slices.SortFunc(rows, func(a, b ch.MarketCandleRow) int {
+			if a.OpenTimeMs < b.OpenTimeMs {
+				return -1
+			}
+			if a.OpenTimeMs > b.OpenTimeMs {
+				return 1
+			}
+			return 0
+		})
+		out[coin] = rows
+	}
+	return out
+}
+
+func sliceCandlesPIT(sorted []ch.MarketCandleRow, fromMs, cutoffMs int64) []ch.MarketCandleRow {
+	if len(sorted) == 0 {
+		return nil
+	}
+	startIdx := 0
+	lo, hi := 0, len(sorted)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if sorted[mid].OpenTimeMs < fromMs {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	startIdx = lo
+	var out []ch.MarketCandleRow
+	for i := startIdx; i < len(sorted); i++ {
+		if sorted[i].OpenTimeMs > cutoffMs {
+			break
+		}
+		if sorted[i].CloseTimeMs <= cutoffMs {
+			out = append(out, sorted[i])
+		}
+	}
+	return out
+}
+
+func sortIntelByPublished(all []ch.AnonymizedIntelRow) []ch.AnonymizedIntelRow {
+	if len(all) == 0 {
+		return nil
+	}
+	cp := make([]ch.AnonymizedIntelRow, len(all))
+	copy(cp, all)
+	slices.SortFunc(cp, func(a, b ch.AnonymizedIntelRow) int {
+		if a.PublishedAtMs < b.PublishedAtMs {
+			return -1
+		}
+		if a.PublishedAtMs > b.PublishedAtMs {
+			return 1
+		}
+		return 0
+	})
+	return cp
+}
+
+func sliceIntelPIT(sorted []ch.AnonymizedIntelRow, fromMs, cutoffMs int64) []ch.AnonymizedIntelRow {
+	if len(sorted) == 0 {
+		return nil
+	}
+	lo, hi := 0, len(sorted)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if sorted[mid].PublishedAtMs < fromMs {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	var out []ch.AnonymizedIntelRow
+	for i := lo; i < len(sorted); i++ {
+		if sorted[i].PublishedAtMs > cutoffMs {
+			break
+		}
+		if sorted[i].EffectiveAvailableAtMs <= cutoffMs {
+			out = append(out, sorted[i])
+		}
+	}
+	return out
 }
 
 func filterCandlesPIT(all []ch.MarketCandleRow, coin string, fromMs, cutoffMs int64) []ch.MarketCandleRow {

@@ -51,7 +51,7 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     id: "overview",
     label: "系统总览与存储水位",
     shortLabel: "系统总览",
-    description: "服务健康、system.parts 压缩比、双口径磁盘水位与 371 币同步",
+    description: "服务健康、system.parts 压缩比、双口径磁盘水位与 全量币种同步",
   },
   {
     id: "radar",
@@ -81,7 +81,7 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     id: "ops",
     label: "运维告警、DLQ 与 Agent 监控",
     shortLabel: "告警与 DLQ",
-    description: "告警闭环、死信重放与 30d Agent 过期倒计时健康表",
+    description: "告警闭环、死信重放与 180d Agent 过期倒计时健康表",
   },
 ];
 
@@ -310,7 +310,7 @@ export function AdminConsole({
   }) => {
     const active = requireSession();
     await adminMutations.forceRotateAgent(params, active.accessToken);
-    showToast("ok", `账户 ${params.accountId} 已提交 30d Agent 强制轮换`);
+    showToast("ok", `账户 ${params.accountId} 已提交 180d Agent 强制轮换`);
     await refreshAll(active);
   };
 
@@ -318,7 +318,7 @@ export function AdminConsole({
     id: "overview" as const,
     label: "系统总览与存储水位",
     shortLabel: "系统总览",
-    description: "服务健康、system.parts 压缩比、双口径磁盘水位与 371 币同步",
+    description: "服务健康、system.parts 压缩比、双口径磁盘水位与 全量币种同步",
   };
 
   return (

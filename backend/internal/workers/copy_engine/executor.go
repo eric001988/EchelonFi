@@ -155,8 +155,26 @@ func (e *Executor) ExecuteOpen(
 		return OpenOrderOutcome{Status: OrderStatusAbortedSuperseded, Reason: "coin_not_listed_on_execution_network"}, nil
 	}
 
-	isBuy := sig.WhaleSide == SideBuy
-	guard, err := copymath.EvaluateOpenSlippageGuard(sig.WhalePx, liveMid, isBuy, effectiveCap, sub.AntiKnifeFloorBps)
+	effSide := EffectiveOrderSide(sig.WhaleSide, sub.FollowDirection)
+	isBuy := effSide == SideBuy
+	// 用户决策 2：跨网模式（主网信号 -> 测试网执行）仅验证 HL 测试网下单接口可用，
+	// 以测试网实时盘口中间价 liveMid 为滑点保护基准并记录跨网基差；同网模式（主网->主网）严格保持原 sig.WhalePx 护栏。
+	refPx := sig.WhalePx
+	if crossNet && sub.ExecutionNetwork == NetworkTestnet {
+		refPx = liveMid
+		basisPct := decimal.Zero
+		if sig.WhalePx.IsPositive() {
+			basisPct = liveMid.Sub(sig.WhalePx).Div(sig.WhalePx).Mul(decimal.NewFromInt(100)).Round(4)
+		}
+		e.logger.Info("cross-network testnet open using live testnet mid price as slippage reference",
+			slog.String("subscription_id", sub.ID),
+			slog.String("coin", sig.Coin),
+			slog.String("signal_px_mainnet", sig.WhalePx.String()),
+			slog.String("live_mid_testnet", liveMid.String()),
+			slog.String("cross_net_basis_pct", basisPct.String()),
+		)
+	}
+	guard, err := copymath.EvaluateOpenSlippageGuard(refPx, liveMid, isBuy, effectiveCap, sub.AntiKnifeFloorBps)
 	if err != nil {
 		return OpenOrderOutcome{}, fmt.Errorf("evaluate open slippage guard: %w", err)
 	}
@@ -213,7 +231,7 @@ func (e *Executor) ExecuteOpen(
 			Coin:                 sig.Coin,
 			Leg:                  leg,
 			LegSeq:               sig.LegSeq,
-			Side:                 sig.WhaleSide,
+			Side:                 effSide,
 			OrderType:            "ioc_limit",
 			ReduceOnly:           false,
 			Cloid:                cloid,
@@ -393,7 +411,13 @@ func (e *Executor) ExecuteRiskReducing(
 	if err != nil {
 		return nil, fmt.Errorf("fetch clearinghouse state before close: %w", err)
 	}
-	pos := snap.PositionsByCoin[sig.Coin]
+	var pos HLPositionSnapshot
+	for coinKey, candidate := range snap.PositionsByCoin {
+		if strings.EqualFold(coinKey, sig.Coin) || strings.EqualFold(candidate.Coin, sig.Coin) {
+			pos = candidate
+			break
+		}
+	}
 	if pos.Szi.Abs().LessThanOrEqual(e.cfg.DustThreshold) {
 		isolatedID := ""
 		if isolated {

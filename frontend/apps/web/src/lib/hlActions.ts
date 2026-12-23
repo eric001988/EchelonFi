@@ -6,6 +6,13 @@ const HL_TESTNET_EXCHANGE = "https://api.hyperliquid-testnet.xyz/exchange";
 
 const ARBITRUM_ONE_CHAIN_ID = 42161;
 const ARBITRUM_SEPOLIA_CHAIN_ID = 421614;
+let lastNonceMs = 0;
+
+function nextMonotonicNonce(): number {
+  const now = Date.now();
+  lastNonceMs = now > lastNonceMs ? now : lastNonceMs + 1;
+  return lastNonceMs;
+}
 
 export interface ParsedSignature {
   readonly r: string;
@@ -48,8 +55,8 @@ export function splitSignature(sigHex: string): ParsedSignature {
 }
 
 /**
- * 读取并尽量切换钱包到目标 Hyperliquid 推荐 EVM 链（Mainnet -> Arbitrum One, Testnet -> Arbitrum Sepolia）。
- * 若用户钱包拒绝切换，则返回当前钱包有效 chainId 以便构造一致的 signatureChainId。
+ * 切换钱包至 Hyperliquid 目标 EVM 链（Mainnet -> Arbitrum One, Testnet -> Arbitrum Sepolia）。
+ * 遇 4902 自动触发 wallet_addEthereumChain；若用户拒绝切换或处于错误链，显式抛错阻断。
  */
 export async function ensureEvmChainForHyperliquid(
   provider: Eip1193Provider,
@@ -58,7 +65,7 @@ export async function ensureEvmChainForHyperliquid(
   const target = network === "mainnet" ? ARBITRUM_ONE_CHAIN_ID : ARBITRUM_SEPOLIA_CHAIN_ID;
   const targetHex = toHexChainId(target);
 
-  let current = target;
+  let current = 0;
   try {
     const raw = (await provider.request({ method: "eth_chainId" })) as string;
     const parsed = Number.parseInt(raw, 16);
@@ -66,7 +73,7 @@ export async function ensureEvmChainForHyperliquid(
       current = parsed;
     }
   } catch {
-    return target;
+    throw new Error("无法读取钱包当前网络 chainId，请解锁钱包后重试。");
   }
   if (current === target) {
     return target;
@@ -77,8 +84,49 @@ export async function ensureEvmChainForHyperliquid(
       params: [{ chainId: targetHex }],
     });
     return target;
-  } catch {
-    return current;
+  } catch (err) {
+    const code = (err as { code?: number } | null)?.code;
+    if (code === 4902 && network === "testnet") {
+      try {
+        await provider.request({
+          method: "wallet_addEthereumChain",
+          params: [
+            {
+              chainId: targetHex,
+              chainName: "Arbitrum Sepolia",
+              nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+              rpcUrls: ["https://sepolia-rollup.arbitrum.io/rpc"],
+              blockExplorerUrls: ["https://sepolia.arbiscan.io"],
+            },
+          ],
+        });
+        return target;
+      } catch {
+        throw new Error("添加 Arbitrum Sepolia 测试网络被拒绝，请在钱包中手动添加后重试。");
+      }
+    }
+    const label = network === "mainnet" ? "Arbitrum One (42161)" : "Arbitrum Sepolia (421614)";
+    throw new Error(`请先将钱包切换至 ${label} 网络后再签署授权或提币。`);
+  }
+}
+
+async function assertConnectedWalletMatches(
+  provider: Eip1193Provider,
+  expectedAddress: string,
+): Promise<void> {
+  try {
+    const accounts = (await provider.request({ method: "eth_accounts" })) as string[];
+    if (
+      Array.isArray(accounts) &&
+      accounts.length > 0 &&
+      !accounts.some((a) => a.toLowerCase() === expectedAddress.trim().toLowerCase())
+    ) {
+      throw new Error("当前钱包激活地址与登录账户不一致，请切换回对应钱包地址后重试。");
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("不一致")) {
+      throw err;
+    }
   }
 }
 
@@ -124,11 +172,14 @@ export async function submitApproveAgentViaWallet(params: {
   agentAddress: string;
   agentName?: string;
 }): Promise<HlActionResult> {
+  await assertConnectedWalletMatches(params.provider, params.accountAddress);
   const chainId = await ensureEvmChainForHyperliquid(params.provider, params.network);
   const signatureChainId = toHexChainId(chainId);
   const hyperliquidChain = getHlChainLabel(params.network);
-  const nonce = Date.now();
-  const agentName = (params.agentName ?? `echelon-${params.network}`).slice(0, 16);
+  const nonce = nextMonotonicNonce();
+  const suffix = params.agentAddress.replace(/^0x/i, "").toLowerCase().slice(0, 6);
+  const fallbackName = `ech-${params.network === "mainnet" ? "mn" : "tn"}-${suffix}`;
+  const agentName = (params.agentName?.trim() || fallbackName).slice(0, 16);
 
   const typedData = {
     domain: {
@@ -191,18 +242,18 @@ export async function submitWithdrawViaWallet(params: {
   amountUsdc: string;
 }): Promise<HlActionResult> {
   const cleanedAmount = params.amountUsdc.trim();
-  const numAmount = Number(cleanedAmount);
-  if (!Number.isFinite(numAmount) || numAmount <= 0) {
-    throw new Error("请输入大于 0 的提币金额 (USDC)");
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,6})?$/.test(cleanedAmount) || Number(cleanedAmount) <= 0) {
+    throw new Error("请输入大于 0 的十进制提币金额（最多 6 位小数，不支持科学计数法）");
   }
   if (!/^0x[0-9a-fA-F]{40}$/.test(params.destinationAddress.trim())) {
     throw new Error("接收地址必须是有效的 42 位 0x 以太坊地址");
   }
 
+  await assertConnectedWalletMatches(params.provider, params.accountAddress);
   const chainId = await ensureEvmChainForHyperliquid(params.provider, params.network);
   const signatureChainId = toHexChainId(chainId);
   const hyperliquidChain = getHlChainLabel(params.network);
-  const time = Date.now();
+  const time = nextMonotonicNonce();
   const destination = params.destinationAddress.trim();
 
   const typedData = {

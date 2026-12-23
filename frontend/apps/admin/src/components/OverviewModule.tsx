@@ -258,7 +258,7 @@ export function OverviewModule({
         </Card>
 
         <Card
-          title="371 币全量同步监控"
+          title="全量币种全量同步监控"
           action={<Activity className="h-4 w-4 text-ops-p2" />}
           className="xl:col-span-2 border-ops-border bg-ops-panel flex flex-col gap-3"
         >

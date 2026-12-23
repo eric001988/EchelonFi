@@ -402,7 +402,7 @@ func (h *decisionAdminHandler) TriggerDecisionEval(ctx context.Context, req *con
 		Scope:          "decision_eval",
 		IdempotencyKey: req.Msg.GetIdempotencyKey(),
 		StreamName:     mq.StreamCmdWork,
-		Subject:        "cmd.decision.eval",
+		Subject:        "cmd.research.decision_eval",
 		TraceID:        RequestIDFromContext(ctx),
 		Summary:        map[string]any{"dataset_split": req.Msg.GetDatasetSplit(), "skill_digests": req.Msg.GetSkillDigests()},
 		PayloadMsg:     req.Msg,

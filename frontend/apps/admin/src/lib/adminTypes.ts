@@ -239,7 +239,7 @@ export interface DeadLetterView {
 }
 
 /**
- * 30d Agent 健康监控行：物理结构上严禁包含私钥、密文、助记词或签名材料。
+ * 180d Agent 健康监控行：物理结构上严禁包含私钥、密文、助记词或签名材料。
  */
 export interface AgentHealthView {
   readonly accountId: string;

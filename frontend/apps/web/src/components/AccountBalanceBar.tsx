@@ -63,8 +63,9 @@ export function AccountBalanceBar({
               {formatUsd(walletTotal)} <span className="text-[10px] text-[#8b98a8]">USDC</span>
             </span>
             <span className="font-mono text-[10px] tabular-nums text-[#8b98a8]">
-              现货 {formatUsd(walletState?.spotUsdc ?? 0)} · 永续{" "}
-              {formatUsd(walletState?.perpAccountValue ?? 0)} · HL {network.toUpperCase()}
+              {session.mode === "demo"
+                ? `本地演示模拟余额 · HL ${network.toUpperCase()}`
+                : `现货 ${formatUsd(walletState?.spotUsdc ?? 0)} · 永续 ${formatUsd(walletState?.perpAccountValue ?? 0)} · HL ${network.toUpperCase()}`}
             </span>
           </div>
 

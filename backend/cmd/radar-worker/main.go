@@ -59,7 +59,7 @@ func main() {
 
 	buildSHA := config.String("BUILD_SHA", info.GitSHA)
 	workerCfg := radar_worker.Config{
-		Network:              config.String("ECHELON_NETWORK", radar_worker.DefaultNetwork),
+		Network:              config.String("SIGNAL_NETWORK", config.String("ECHELON_NETWORK", radar_worker.DefaultNetwork)),
 		LookbackDays:         lookbackDays,
 		RescoreInterval:      rescoreInterval,
 		ConfigReloadInterval: reloadInterval,

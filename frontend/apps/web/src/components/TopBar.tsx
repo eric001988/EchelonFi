@@ -57,7 +57,7 @@ export function TopBar({
   onOpenWalletModal,
   onOpenAccountStep,
 }: TopBarProps) {
-  const stepOneDone = Boolean(session);
+  const stepOneDone = session?.mode === "live";
   const stepTwoDone = Boolean(
     session &&
       (fundingAccount?.agentRenewState === "authorized" ||
@@ -77,7 +77,9 @@ export function TopBar({
         ? "degraded"
         : streamState === "connecting"
           ? "pending"
-          : "offline";
+          : gatewayOnline
+            ? "online"
+            : "offline";
 
   const streamLabel =
     streamState === "connected"
@@ -87,7 +89,7 @@ export function TopBar({
         : streamState === "connecting"
           ? "实时流握手中"
           : gatewayOnline
-            ? "网关在线"
+            ? "网关在线 · WS 待登录"
             : "网关离线";
 
   return (
@@ -275,7 +277,7 @@ function StepChip({ number, label, done, onClick }: StepChipProps) {
       ) : (
         <span className="font-mono text-[10px] tabular-nums text-[#2dd4bf]">{number}.</span>
       )}
-      <span>{done ? `${label}（已完成）` : `${number}. ${label}`}</span>
+      <span>{done ? `${label}（已完成）` : label}</span>
     </button>
   );
 }

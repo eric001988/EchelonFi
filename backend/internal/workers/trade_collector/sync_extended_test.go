@@ -80,11 +80,28 @@ func (r *fakeTraderRegistry) ListSyncTargetTraders(_ context.Context, _ string, 
 	return r.targets, nil
 }
 
+func (r *fakeTraderRegistry) ListCandidatesForL2Check(_ context.Context, _ string, _ int32) ([]string, error) {
+	return nil, nil
+}
+
+func (r *fakeTraderRegistry) MarkCandidateL2Result(_ context.Context, _ string, _ L2ResultInput) error {
+	return nil
+}
+
 func (r *fakeTraderRegistry) UpsertDiscoveredCandidate(_ context.Context, _ string, cand ch.DiscoveredTrader, _ string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.upserted = append(r.upserted, cand.Address)
 	return nil
+}
+
+func (r *fakeTraderRegistry) BatchUpsertDiscoveredCandidates(_ context.Context, _ string, cands []DiscoveredCandidateInput) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range cands {
+		r.upserted = append(r.upserted, c.Address)
+	}
+	return len(cands), nil
 }
 
 func (r *fakeTraderRegistry) MarkCandidateBackfilled(_ context.Context, _, address string, _, _ int64, _ int32) error {
@@ -130,6 +147,14 @@ func (s *fakeExtendedSource) FetchPositionSnapshot(_ context.Context, network, t
 		EffectiveAccountValue: decimal.NewFromInt(1000),
 		PositionsJSON:         "[]",
 	}, nil
+}
+
+func (s *fakeExtendedSource) FetchUserFees(_ context.Context, _ string) (hlsdk.UserFeesResponse, error) {
+	return hlsdk.UserFeesResponse{}, nil
+}
+
+func (s *fakeExtendedSource) FetchPortfolio(_ context.Context, _ string) (hlsdk.PortfolioResponse, error) {
+	return hlsdk.PortfolioResponse{}, nil
 }
 
 func TestWorker_FundingAndTraderFourTableSync(t *testing.T) {

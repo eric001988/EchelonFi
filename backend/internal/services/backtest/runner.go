@@ -182,8 +182,8 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job pg.BacktestJob) {
 		logger.Warn("load backtest checkpoint failed, starting fresh", slog.String("error", cpErr.Error()))
 	}
 
-	// 启动 3s 租约续期协程（校验 owner_instance_id 与 state_epoch Fencing）。
-	runCtx, cancelRun := context.WithCancel(ctx)
+	// 启动 3s 租约续期协程 + 任务级最大运行时间（30m）超时熔断（防止任务无限卡死占锁）。
+	runCtx, cancelRun := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancelRun()
 	var leaseLost atomic.Bool
 	var renewWG sync.WaitGroup

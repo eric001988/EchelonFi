@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file echelon/app/radar.proto.
  */
 export const file_echelon_app_radar: GenFile = /*@__PURE__*/
-  fileDesc("ChdlY2hlbG9uL2FwcC9yYWRhci5wcm90bxILZWNoZWxvbi5hcHAi0gIKElJhZGFyQ2FuZGlkYXRlSXRlbRIWCg50cmFkZXJfYWRkcmVzcxgBIAEoCRIzCg5zaWduYWxfbmV0d29yaxgCIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlEgwKBHRpZXIYAyABKAkSGQoRY29weWFiaWxpdHlfc2NvcmUYBCABKAkSFAoMcmV0dXJuX3JhdGlvGAUgASgJEhoKEm1heF9kcmF3ZG93bl9yYXRpbxgGIAEoCRIQCgh3aW5fcmF0ZRgHIAEoCRIVCg1wcm9maXRfZmFjdG9yGAggASgJEhIKCnN0eWxlX3RhZ3MYCSADKAkSGQoRYW50aV9jaGVhdF9wYXNzZWQYCiABKAgSFAoMcnVsZXNldF9oYXNoGAsgASgJEg8KB3dhdGNoZWQYDCABKAgSFQoNdXBkYXRlZF9hdF9tcxgNIAEoAyKnAQoZTGlzdFdhdGNoZWRUcmFkZXJzUmVxdWVzdBI9Cg5zaWduYWxfbmV0d29yaxgBIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlQgi6SAWCAQIQARIUCgx3YXRjaGVkX29ubHkYAiABKAgSNQoKcGFnaW5hdGlvbhgDIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0IoUBChpMaXN0V2F0Y2hlZFRyYWRlcnNSZXNwb25zZRIzCgpjYW5kaWRhdGVzGAEgAygLMh8uZWNoZWxvbi5hcHAuUmFkYXJDYW5kaWRhdGVJdGVtEjIKCnBhZ2luYXRpb24YAiABKAsyHi5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uTWV0YSKQAQoZR2V0Q2FuZGlkYXRlRGV0YWlsUmVxdWVzdBIyCg50cmFkZXJfYWRkcmVzcxgBIAEoCUIaukgXchUyE14weFswLTlhLWZBLUZdezQwfSQSPwoOc2lnbmFsX25ldHdvcmsYAiABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIKukgHggEEEAEgACKRAQoaR2V0Q2FuZGlkYXRlRGV0YWlsUmVzcG9uc2USMgoJY2FuZGlkYXRlGAEgASgLMh8uZWNoZWxvbi5hcHAuUmFkYXJDYW5kaWRhdGVJdGVtEh8KF2FudGlfY2hlYXRfc3VtbWFyeV9qc29uGAIgASgJEh4KFm1ldHJpY3NfYnJlYWtkb3duX2pzb24YAyABKAkipAEKHFRvZ2dsZVRyYWRlcldhdGNobGlzdFJlcXVlc3QSMgoOdHJhZGVyX2FkZHJlc3MYASABKAlCGrpIF3IVMhNeMHhbMC05YS1mQS1GXXs0MH0kEj8KDnNpZ25hbF9uZXR3b3JrGAIgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCrpIB4IBBBABIAASDwoHd2F0Y2hlZBgDIAEoCCJfCh1Ub2dnbGVUcmFkZXJXYXRjaGxpc3RSZXNwb25zZRIWCg50cmFkZXJfYWRkcmVzcxgBIAEoCRIPCgd3YXRjaGVkGAIgASgIEhUKDXVwZGF0ZWRfYXRfbXMYAyABKAMyzwIKD1JhZGFyQXBwU2VydmljZRJlChJMaXN0V2F0Y2hlZFRyYWRlcnMSJi5lY2hlbG9uLmFwcC5MaXN0V2F0Y2hlZFRyYWRlcnNSZXF1ZXN0GicuZWNoZWxvbi5hcHAuTGlzdFdhdGNoZWRUcmFkZXJzUmVzcG9uc2USZQoSR2V0Q2FuZGlkYXRlRGV0YWlsEiYuZWNoZWxvbi5hcHAuR2V0Q2FuZGlkYXRlRGV0YWlsUmVxdWVzdBonLmVjaGVsb24uYXBwLkdldENhbmRpZGF0ZURldGFpbFJlc3BvbnNlEm4KFVRvZ2dsZVRyYWRlcldhdGNobGlzdBIpLmVjaGVsb24uYXBwLlRvZ2dsZVRyYWRlcldhdGNobGlzdFJlcXVlc3QaKi5lY2hlbG9uLmFwcC5Ub2dnbGVUcmFkZXJXYXRjaGxpc3RSZXNwb25zZUKFAQoPY29tLmVjaGVsb24uYXBwQgpSYWRhclByb3RvUAFaGWVjaGVsb25maS9nZW4vZWNoZWxvbi9hcHCiAgNFQViqAgtFY2hlbG9uLkFwcMoCC0VjaGVsb25cQXBw4gIXRWNoZWxvblxBcHBcR1BCTWV0YWRhdGHqAgxFY2hlbG9uOjpBcHBiBnByb3RvMw", [file_buf_validate_validate, file_echelon_common_types]);
+  fileDesc("ChdlY2hlbG9uL2FwcC9yYWRhci5wcm90bxILZWNoZWxvbi5hcHAiuQQKElJhZGFyQ2FuZGlkYXRlSXRlbRIWCg50cmFkZXJfYWRkcmVzcxgBIAEoCRIzCg5zaWduYWxfbmV0d29yaxgCIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlEgwKBHRpZXIYAyABKAkSGQoRY29weWFiaWxpdHlfc2NvcmUYBCABKAkSFAoMcmV0dXJuX3JhdGlvGAUgASgJEhoKEm1heF9kcmF3ZG93bl9yYXRpbxgGIAEoCRIQCgh3aW5fcmF0ZRgHIAEoCRIVCg1wcm9maXRfZmFjdG9yGAggASgJEhIKCnN0eWxlX3RhZ3MYCSADKAkSGQoRYW50aV9jaGVhdF9wYXNzZWQYCiABKAgSFAoMcnVsZXNldF9oYXNoGAsgASgJEg8KB3dhdGNoZWQYDCABKAgSFQoNdXBkYXRlZF9hdF9tcxgNIAEoAxIRCgl0cmFkZXNfN2QYDiABKAQSEgoKdHJhZGVzXzkwZBgPIAEoBBIVCg1zYW1wbGVfdHJhZGVzGBAgASgEEhYKDmRpc3RpbmN0X2NvaW5zGBEgASgNEhQKDG5ldF9wbmxfdXNkYxgSIAEoCRIaChJhY2NvdW50X3ZhbHVlX3VzZGMYEyABKAkSFAoMcm9pX3JlbGlhYmxlGBQgASgIEhcKD2ZpbGxzX3RydW5jYXRlZBgVIAEoCBIYChBmb2xsb3dfZGlyZWN0aW9uGBYgASgJEhQKDGFjdGl2ZV9jb2lucxgXIAMoCSLKAQoZTGlzdFdhdGNoZWRUcmFkZXJzUmVxdWVzdBI9Cg5zaWduYWxfbmV0d29yaxgBIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlQgi6SAWCAQIQARIUCgx3YXRjaGVkX29ubHkYAiABKAgSNQoKcGFnaW5hdGlvbhgDIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0EiEKEGRpcmVjdGlvbl9maWx0ZXIYBCABKAlCB7pIBHICGBAihQEKGkxpc3RXYXRjaGVkVHJhZGVyc1Jlc3BvbnNlEjMKCmNhbmRpZGF0ZXMYASADKAsyHy5lY2hlbG9uLmFwcC5SYWRhckNhbmRpZGF0ZUl0ZW0SMgoKcGFnaW5hdGlvbhgCIAEoCzIeLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25NZXRhIpABChlHZXRDYW5kaWRhdGVEZXRhaWxSZXF1ZXN0EjIKDnRyYWRlcl9hZGRyZXNzGAEgASgJQhq6SBdyFTITXjB4WzAtOWEtZkEtRl17NDB9JBI/Cg5zaWduYWxfbmV0d29yaxgCIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlQgq6SAeCAQQQASAAIpEBChpHZXRDYW5kaWRhdGVEZXRhaWxSZXNwb25zZRIyCgljYW5kaWRhdGUYASABKAsyHy5lY2hlbG9uLmFwcC5SYWRhckNhbmRpZGF0ZUl0ZW0SHwoXYW50aV9jaGVhdF9zdW1tYXJ5X2pzb24YAiABKAkSHgoWbWV0cmljc19icmVha2Rvd25fanNvbhgDIAEoCSKkAQocVG9nZ2xlVHJhZGVyV2F0Y2hsaXN0UmVxdWVzdBIyCg50cmFkZXJfYWRkcmVzcxgBIAEoCUIaukgXchUyE14weFswLTlhLWZBLUZdezQwfSQSPwoOc2lnbmFsX25ldHdvcmsYAiABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIKukgHggEEEAEgABIPCgd3YXRjaGVkGAMgASgIIl8KHVRvZ2dsZVRyYWRlcldhdGNobGlzdFJlc3BvbnNlEhYKDnRyYWRlcl9hZGRyZXNzGAEgASgJEg8KB3dhdGNoZWQYAiABKAgSFQoNdXBkYXRlZF9hdF9tcxgDIAEoAzLPAgoPUmFkYXJBcHBTZXJ2aWNlEmUKEkxpc3RXYXRjaGVkVHJhZGVycxImLmVjaGVsb24uYXBwLkxpc3RXYXRjaGVkVHJhZGVyc1JlcXVlc3QaJy5lY2hlbG9uLmFwcC5MaXN0V2F0Y2hlZFRyYWRlcnNSZXNwb25zZRJlChJHZXRDYW5kaWRhdGVEZXRhaWwSJi5lY2hlbG9uLmFwcC5HZXRDYW5kaWRhdGVEZXRhaWxSZXF1ZXN0GicuZWNoZWxvbi5hcHAuR2V0Q2FuZGlkYXRlRGV0YWlsUmVzcG9uc2USbgoVVG9nZ2xlVHJhZGVyV2F0Y2hsaXN0EikuZWNoZWxvbi5hcHAuVG9nZ2xlVHJhZGVyV2F0Y2hsaXN0UmVxdWVzdBoqLmVjaGVsb24uYXBwLlRvZ2dsZVRyYWRlcldhdGNobGlzdFJlc3BvbnNlQoUBCg9jb20uZWNoZWxvbi5hcHBCClJhZGFyUHJvdG9QAVoZZWNoZWxvbmZpL2dlbi9lY2hlbG9uL2FwcKICA0VBWKoCC0VjaGVsb24uQXBwygILRWNoZWxvblxBcHDiAhdFY2hlbG9uXEFwcFxHUEJNZXRhZGF0YeoCDEVjaGVsb246OkFwcGIGcHJvdG8z", [file_buf_validate_validate, file_echelon_common_types]);
 
 /**
  * 登录态交易员候选详情。
@@ -89,6 +89,60 @@ export type RadarCandidateItem = Message<"echelon.app.RadarCandidateItem"> & {
    * @generated from field: int64 updated_at_ms = 13;
    */
   updatedAtMs: bigint;
+
+  /**
+   * @generated from field: uint64 trades_7d = 14;
+   */
+  trades7d: bigint;
+
+  /**
+   * @generated from field: uint64 trades_90d = 15;
+   */
+  trades90d: bigint;
+
+  /**
+   * @generated from field: uint64 sample_trades = 16;
+   */
+  sampleTrades: bigint;
+
+  /**
+   * @generated from field: uint32 distinct_coins = 17;
+   */
+  distinctCoins: number;
+
+  /**
+   * @generated from field: string net_pnl_usdc = 18;
+   */
+  netPnlUsdc: string;
+
+  /**
+   * @generated from field: string account_value_usdc = 19;
+   */
+  accountValueUsdc: string;
+
+  /**
+   * @generated from field: bool roi_reliable = 20;
+   */
+  roiReliable: boolean;
+
+  /**
+   * @generated from field: bool fills_truncated = 21;
+   */
+  fillsTruncated: boolean;
+
+  /**
+   * 跟单方向（forward / reverse）。
+   *
+   * @generated from field: string follow_direction = 22;
+   */
+  followDirection: string;
+
+  /**
+   * 活跃交易币种 Top 5。
+   *
+   * @generated from field: repeated string active_coins = 23;
+   */
+  activeCoins: string[];
 };
 
 /**
@@ -118,6 +172,13 @@ export type ListWatchedTradersRequest = Message<"echelon.app.ListWatchedTradersR
    * @generated from field: echelon.common.PaginationRequest pagination = 3;
    */
   pagination?: PaginationRequest;
+
+  /**
+   * 可选跟单方向筛选（forward / reverse）。
+   *
+   * @generated from field: string direction_filter = 4;
+   */
+  directionFilter: string;
 };
 
 /**

@@ -140,15 +140,13 @@ func RunWorker(ctx context.Context, cfg Config, deps Deps, logger *slog.Logger) 
 	if err != nil {
 		return err
 	}
-	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.DrainTimeout)
-	defer cancel()
-	return w.RunWithDrain(ctx, drainCtx)
+	return w.RunWithDrain(ctx, context.WithoutCancel(ctx))
 }
 
 // RunWithDrain 使用双上下文驱动 Pull 消费与批刷：
 // - fetchCtx 取消后立即停止 Fetch；
-// - drainCtx 护航内存缓冲全部刷盘成功并 Ack 后再退出。
-func (w *Worker) RunWithDrain(fetchCtx, drainCtx context.Context) error {
+// - baseDrainCtx 在运行期保持未超时，仅在进入排水态时才创建 DrainTimeout 预算护航刷盘与 Ack。
+func (w *Worker) RunWithDrain(fetchCtx, baseDrainCtx context.Context) error {
 	w.logger.Info("worker started",
 		slog.String("worker", "audit-logger"),
 		slog.String("stream", w.cfg.Stream),
@@ -160,18 +158,24 @@ func (w *Worker) RunWithDrain(fetchCtx, drainCtx context.Context) error {
 	ticker := time.NewTicker(w.cfg.FlushInterval)
 	defer ticker.Stop()
 
+	enterDrain := func() error {
+		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(baseDrainCtx), w.cfg.DrainTimeout)
+		defer cancel()
+		return w.Drain(drainCtx)
+	}
+
 	for fetchCtx.Err() == nil && !w.draining.Load() {
 		select {
 		case <-fetchCtx.Done():
-			return w.Drain(drainCtx)
+			return enterDrain()
 		case <-ticker.C:
-			flushCtx, cancel := context.WithTimeout(drainCtx, w.cfg.FlushTimeout)
+			flushCtx, cancel := context.WithTimeout(baseDrainCtx, w.cfg.FlushTimeout)
 			if err := w.Flush(flushCtx); err != nil {
 				w.logger.Error("audit_logger periodic flush failed", slog.String("error", err.Error()))
 			}
 			cancel()
 		default:
-			if err := w.fetchOnce(fetchCtx, drainCtx); err != nil && fetchCtx.Err() == nil {
+			if err := w.fetchOnce(fetchCtx, baseDrainCtx); err != nil && fetchCtx.Err() == nil {
 				w.logger.Error("audit_logger fetch failed", slog.String("error", err.Error()))
 				timer := time.NewTimer(250 * time.Millisecond)
 				select {
@@ -182,7 +186,7 @@ func (w *Worker) RunWithDrain(fetchCtx, drainCtx context.Context) error {
 			}
 		}
 	}
-	return w.Drain(drainCtx)
+	return enterDrain()
 }
 
 func (w *Worker) fetchOnce(fetchCtx, drainCtx context.Context) error {

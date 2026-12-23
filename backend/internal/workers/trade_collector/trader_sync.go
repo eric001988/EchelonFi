@@ -61,6 +61,18 @@ func (w *Worker) reloadTradersRuntimeConfig(ctx context.Context) TradersRuntimeC
 						if ov.WriteBatchRows != nil && *ov.WriteBatchRows >= 1 {
 							next.WriteBatchRows = *ov.WriteBatchRows
 						}
+						if ov.L2Enabled != nil {
+							next.L2Enabled = *ov.L2Enabled
+						}
+						if ov.L2IntervalSec != nil && *ov.L2IntervalSec >= 10 {
+							next.L2Interval = time.Duration(*ov.L2IntervalSec) * time.Second
+						}
+						if ov.L2BatchSize != nil && *ov.L2BatchSize >= 1 && *ov.L2BatchSize <= 64 {
+							next.L2BatchSize = *ov.L2BatchSize
+						}
+						if ov.L2Concurrency != nil && *ov.L2Concurrency >= 1 && *ov.L2Concurrency <= 10 {
+							next.L2Concurrency = *ov.L2Concurrency
+						}
 						w.tradersRTMu.Lock()
 						w.tradersCfg = next
 						w.tradersDigest = digest
@@ -131,7 +143,7 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 	discoverFromMs := max(nowMs-24*60*60*1000, 0)
 	var discoveredCount int
 
-	// 1. 从全网实时成交切片漏斗自动发现活跃交易者，幂等写入 PG radar.trader_candidates。
+	// 1. 从全网实时成交切片漏斗自动发现活跃交易者（同时覆盖 taker/maker，排除纯挂单做市与超大机构），幂等写入 PG radar.trader_candidates。
 	if w.traderReg != nil {
 		if discovered, dErr := w.extCH.DiscoverActiveTradersFromSlice(ctx, w.cfg.Network, discoverFromMs, cfg.DiscoverMinFills24h, cfg.DiscoverLimit); dErr == nil {
 			for _, d := range discovered {
@@ -146,9 +158,10 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 		}
 	}
 
-	// 2. 合并目标地址池：PG radar.whales + radar.trader_candidates + CH 近期存量地址。
-	seen := make(map[string]struct{}, 512)
-	targets := make([]string, 0, 512)
+	// 2. 合并目标地址池：PG radar.trader_candidates（未回补优先）+ radar.whales + CH 近期存量地址。
+	seen := make(map[string]struct{}, 2048)
+	targets := make([]string, 0, 2048)
+	pgTargets := make([]string, 0, 2000)
 	addAddr := func(raw string) {
 		a := strings.ToLower(strings.TrimSpace(raw))
 		if len(a) != 42 || !strings.HasPrefix(a, "0x") {
@@ -161,15 +174,16 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 		targets = append(targets, a)
 	}
 	if w.traderReg != nil {
-		if pgAddrs, err := w.traderReg.ListSyncTargetTraders(ctx, w.cfg.Network, 500); err == nil {
+		if pgAddrs, err := w.traderReg.ListSyncTargetTraders(ctx, w.cfg.Network, 2000); err == nil {
 			for _, a := range pgAddrs {
 				addAddr(a)
+				pgTargets = append(pgTargets, strings.ToLower(strings.TrimSpace(a)))
 			}
 		} else {
 			w.logger.Warn("list sync target traders from pg failed", slog.String("error", err.Error()))
 		}
 	}
-	if chAddrs, err := w.extCH.ListRecentTraderFillAddresses(ctx, w.cfg.Network, 300); err == nil {
+	if chAddrs, err := w.extCH.ListRecentTraderFillAddresses(ctx, w.cfg.Network, 500); err == nil {
 		for _, a := range chAddrs {
 			addAddr(a)
 		}
@@ -181,13 +195,19 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 		return nil
 	}
 
+	// 优先从 PG 返回队列头部消化未回补新候选（prio=0 回补后自动出队），不再因数组动态变动取模跳过头部地址。
 	count := min(cfg.TradersPerCycle, len(targets))
 	batchAddrs := make([]string, 0, count)
-	startIdx := int(w.traderCursor.Load()) % len(targets)
-	for i := range count {
-		batchAddrs = append(batchAddrs, targets[(startIdx+i)%len(targets)])
+	if len(pgTargets) > 0 {
+		take := min(count, len(targets))
+		batchAddrs = append(batchAddrs, targets[:take]...)
+	} else {
+		startIdx := int(w.traderCursor.Load()) % len(targets)
+		for i := range count {
+			batchAddrs = append(batchAddrs, targets[(startIdx+i)%len(targets)])
+		}
+		w.traderCursor.Store(int64((startIdx + count) % len(targets)))
 	}
-	w.traderCursor.Store(int64((startIdx + count) % len(targets)))
 
 	type traderSyncStats struct {
 		fills     int

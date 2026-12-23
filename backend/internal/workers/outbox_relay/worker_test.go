@@ -362,3 +362,48 @@ func TestWorker_BatchBudgetReleasesRemainingMessages(t *testing.T) {
 		t.Fatalf("expected evt-2 released via MarkRetry, got %+v", store.retried)
 	}
 }
+
+func TestRunWorkerHealthyPastDrainTimeout(t *testing.T) {
+	store := &fakeStore{}
+	pub := &fakePublisher{}
+	cfg := DefaultConfig()
+	cfg.PollInterval = 15 * time.Millisecond
+	cfg.DrainTimeout = 40 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- RunWorker(ctx, cfg, Deps{Store: store, Publisher: pub}, testLogger())
+	}()
+
+	time.Sleep(120 * time.Millisecond)
+	store.mu.Lock()
+	store.pending = append(store.pending, OutboxMessage{
+		EventID:    "evt-after-drain-window",
+		StreamName: "EVT_DOMAIN",
+		Subject:    "evt.intel.ingested.none",
+		PayloadPB:  []byte("ok"),
+		Attempts:   1,
+	})
+	store.mu.Unlock()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		store.mu.Lock()
+		sentCount := len(store.sent)
+		store.mu.Unlock()
+		if sentCount == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("RunWorker returned error: %v", err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.sent) != 1 || store.sent[0] != "evt-after-drain-window" {
+		t.Fatalf("expected message sent cleanly past DrainTimeout, sent=%v retried=%v", store.sent, store.retried)
+	}
+}

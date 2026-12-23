@@ -24,6 +24,10 @@ const (
 	DefaultConfigReloadInterval = 30 * time.Second
 	// DefaultMaxCandidatesPerRun 为单轮最大复算候选数量。
 	DefaultMaxCandidatesPerRun = 200
+	// DefaultBlindSimConcurrency 为 L4 并发真实盲跟验证默认协程数。
+	DefaultBlindSimConcurrency = 6
+	// MaxBlindSimConcurrency 为 L4 并发真实盲跟验证协程数上限。
+	MaxBlindSimConcurrency = 16
 	// HardMinTrades7d 为不可降级的用户业务红线：近 7 天交易笔数硬下限 20 笔。
 	HardMinTrades7d = 20
 	// DefaultMaxProfitFactorCap 为有限盈亏比上限，严禁产出 Inf/NaN。
@@ -77,6 +81,12 @@ const (
 	AntiCheatRejectedLuckySparse  = "rejected_lucky_sparse"
 	AntiCheatRejectedInactive     = "rejected_inactive"
 	AntiCheatRejectedPriceCov     = "rejected_price_coverage"
+	AntiCheatRejectedMediocre     = "rejected_mediocre_noise"
+
+	// FollowDirection* 对齐 radar.whales.follow_direction CHECK 约束。
+	FollowDirectionForward = "forward"
+	FollowDirectionReverse = "reverse"
+	FollowDirectionNone    = "none"
 
 	// QueryTraderFillsDedupSQL 为只读 ClickHouse 参数化去重视图查询（LIMIT 1 BY，零 FINAL）。
 	QueryTraderFillsDedupSQL = `SELECT network, trader_address, tid, coin, market_type, side, dir, px, sz, notional_usd, start_position, closed_pnl, fee, crossed, fill_time_ms
@@ -150,6 +160,7 @@ type RuntimeConfigOverrides struct {
 	LookbackDays        int `json:"lookback_days,omitempty"`
 	RescoreIntervalSec  int `json:"rescore_interval_sec,omitempty"`
 	MaxCandidatesPerRun int `json:"max_candidates_per_run,omitempty"`
+	Concurrency         int `json:"concurrency,omitempty"`
 }
 
 // RuntimeConfig 为原子切换的不可变运行时快照（通过 atomic.Pointer 读写）。
@@ -159,6 +170,7 @@ type RuntimeConfig struct {
 	LookbackDays        int
 	RescoreInterval     time.Duration
 	MaxCandidatesPerRun int
+	Concurrency         int
 	Ruleset             FilterRuleset
 	LoadedAt            time.Time
 }
@@ -248,6 +260,7 @@ type WhaleRecord struct {
 	Source           string
 	Status           string // candidate | whitelisted | demoted | eliminated
 	Tier             string // S | A | B | eliminated
+	FollowDirection  string // forward | reverse | none
 	StyleTag         string // aggressive | balanced | conservative
 	Score            float64
 	CopyabilityScore float64
@@ -277,6 +290,7 @@ type EvaluationResult struct {
 	Address               string
 	Status                string
 	Tier                  string
+	FollowDirection       string // forward | reverse | none
 	StyleTag              string // aggressive | balanced | conservative
 	CandidateStyleTag     string // 映射至 trader_candidates CHECK 枚举
 	AntiCheatStatus        string
@@ -312,6 +326,10 @@ type EvaluationResult struct {
 	CopyabilityScore      float64
 	NetExpectancy15sBps   float64
 	NetExpectancy30sBps   float64
+	BlindTested           bool
+	HysteresisRetained    bool
+	Precision15mChecked   bool
+	BlindSummary          BlindSimSummary
 	MetricsJSON           []byte
 	Whale                 WhaleRecord
 	Candidate             TraderCandidate
@@ -328,24 +346,46 @@ type RescoreCommand struct {
 
 // RescoreReport 汇总单轮复算结果。
 type RescoreReport struct {
-	Evaluated   int
-	Whitelisted int
-	Candidates  int
-	Eliminated  int
-	Failed      int
-	RulesetHash string
+	Evaluated           int
+	L3Passed            int
+	Precision15mChecked int
+	Whitelisted         int
+	ForwardKoi          int
+	ReverseBeacon       int
+	Retained            int
+	Demoted             int
+	Candidates          int
+	Eliminated          int
+	Failed              int
+	DurationMs          int64
+	RulesetHash         string
 }
 
 // RadarScoredEvent 为 evt.radar.scored 领域事件载荷。
 type RadarScoredEvent struct {
-	Network      string `json:"network"`
-	RulesetHash  string `json:"ruleset_hash"`
-	ConfigDigest string `json:"config_digest"`
-	Evaluated    int    `json:"evaluated"`
-	Whitelisted  int    `json:"whitelisted"`
-	Candidates   int    `json:"candidates"`
-	Eliminated   int    `json:"eliminated"`
-	ScoredAtMs   int64  `json:"scored_at_ms"`
+	Network             string `json:"network"`
+	RulesetHash         string `json:"ruleset_hash"`
+	ConfigDigest        string `json:"config_digest"`
+	Evaluated           int    `json:"evaluated"`
+	L3Passed            int    `json:"l3_passed"`
+	Precision15mChecked int    `json:"precision_15m_checked"`
+	Whitelisted         int    `json:"whitelisted"`
+	ForwardKoi          int    `json:"forward_koi"`
+	ReverseBeacon       int    `json:"reverse_beacon"`
+	Retained            int    `json:"retained"`
+	Demoted             int    `json:"demoted"`
+	Candidates          int    `json:"candidates"`
+	Eliminated          int    `json:"eliminated"`
+	DurationMs          int64  `json:"duration_ms"`
+	ScoredAtMs          int64  `json:"scored_at_ms"`
+}
+
+// CandleBar 为多参数历史盲跟模拟使用的 1h K 线精简极值结构。
+type CandleBar struct {
+	CloseTimeMs int64
+	High        float64
+	Low         float64
+	Close       float64
 }
 
 // CHViewReader 定义只读 ClickHouse 去重视图查询契约（严禁裸 FINAL，强制走 LIMIT 1 BY 视图）。
@@ -353,6 +393,21 @@ type CHViewReader interface {
 	QueryTraderFillsDedup(ctx context.Context, network, trader string, fromMs, toMs int64) ([]TraderFill, error)
 	QueryTraderFundingDedup(ctx context.Context, network, trader string, fromMs, toMs int64) ([]FundingPayment, error)
 	QueryTraderSnapshotsDedup(ctx context.Context, network, trader string, fromMs, toMs int64) ([]PositionSnapshot, error)
+}
+
+// CandleBarReader 为可选接口：用于 RescoreOnce 一次性只读加载 1h K 线供盲跟矩阵裁判使用。
+type CandleBarReader interface {
+	QueryMarketCandles1hForRadar(ctx context.Context, network string, fromMs, toMs int64) (map[string][]CandleBar, error)
+}
+
+// Candle15mReader 为可选接口：用于 L4 15m 精验阶段按币种按需加载 15m 永续 K 线。
+type Candle15mReader interface {
+	QueryMarketCandles15mForCoins(ctx context.Context, network string, coins []string, fromMs, toMs int64) (map[string][]CandleBar, error)
+}
+
+// WhitelistedReader 为可选接口：用于双阈值迟滞保级加载当前在榜地址及其跟单方向。
+type WhitelistedReader interface {
+	ListWhitelistedDirections(ctx context.Context) (map[string]string, error)
 }
 
 // RadarStore 定义 PG 规则集、运行时配置、候选池与锦鲤主表持久化契约。
@@ -372,6 +427,7 @@ type Config struct {
 	RescoreInterval      time.Duration
 	ConfigReloadInterval time.Duration
 	MaxCandidatesPerRun  int
+	Concurrency          int
 	DrainTimeout         time.Duration
 	ContractDigest       string
 	ProducerBuildSHA     string
@@ -392,6 +448,11 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxCandidatesPerRun <= 0 {
 		c.MaxCandidatesPerRun = DefaultMaxCandidatesPerRun
+	}
+	if c.Concurrency <= 0 {
+		c.Concurrency = DefaultBlindSimConcurrency
+	} else if c.Concurrency > MaxBlindSimConcurrency {
+		c.Concurrency = MaxBlindSimConcurrency
 	}
 	if c.DrainTimeout <= 0 {
 		c.DrainTimeout = 30 * time.Second

@@ -130,8 +130,10 @@ func (h *radarPublicHandler) ListLeaderboard(ctx context.Context, req *connect.R
 	if h.gw.deps.PG == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
-	limit, offset := parsePagination(req.Msg.GetPagination(), 20)
-	whales, err := h.gw.deps.PG.ListWhalesByStatusesTier(ctx, []string{"whitelisted", "candidate", "demoted"}, req.Msg.GetTierFilter(), limit, offset)
+	limit, offset := parsePagination(req.Msg.GetPagination(), 200)
+	dirFilter := normalizeDirectionFilter(req.Msg.GetDirectionFilter())
+	// 严禁把 eliminated 或不上不下的混子混入公开榜单。
+	whales, err := h.gw.deps.PG.ListWhalesByStatusesFilter(ctx, []string{"whitelisted"}, req.Msg.GetTierFilter(), dirFilter, limit, offset)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
@@ -158,9 +160,23 @@ func (h *radarPublicHandler) GetTraderPublicProfile(ctx context.Context, req *co
 	if h.gw.deps.PG == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
-	w, err := h.gw.deps.PG.GetWhale(ctx, req.Msg.GetMaskedAddress())
+	target := strings.TrimSpace(req.Msg.GetMaskedAddress())
+	w, err := h.gw.deps.PG.GetWhale(ctx, target)
 	if err != nil {
-		return nil, MapError(ctx, err)
+		if pg.IsNotFound(err) && strings.Contains(target, "...") {
+			if rows, listErr := h.gw.deps.PG.ListWhalesByStatusesTier(ctx, []string{"whitelisted", "candidate"}, "", 500, 0); listErr == nil {
+				for _, cand := range rows {
+					if strings.EqualFold(maskAddress(cand.Address), target) {
+						w = cand
+						err = nil
+						break
+					}
+				}
+			}
+		}
+		if err != nil {
+			return nil, MapError(ctx, err)
+		}
 	}
 	snap := parseWhaleMetricsSnapshot(w.MetricsSnapshot)
 	return connect.NewResponse(&public.GetTraderPublicProfileResponse{
@@ -200,10 +216,21 @@ func (h *radarPublicHandler) GetSystemBanner(_ context.Context, _ *connect.Reque
 	return connect.NewResponse(&public.GetSystemBannerResponse{
 		StatusLevel:             "normal",
 		Message:                 "EchelonFi operational",
-		DefaultSignalNetwork:    common.NetworkMode_NETWORK_MODE_MAINNET,
-		DefaultExecutionNetwork: common.NetworkMode_NETWORK_MODE_TESTNET,
+		DefaultSignalNetwork:    stringToNetworkMode(h.gw.deps.DefaultSignalNetwork, common.NetworkMode_NETWORK_MODE_MAINNET),
+		DefaultExecutionNetwork: stringToNetworkMode(h.gw.deps.DefaultExecutionNetwork, common.NetworkMode_NETWORK_MODE_TESTNET),
 		UpdatedAtMs:             time.Now().UTC().UnixMilli(),
 	}), nil
+}
+
+func stringToNetworkMode(raw string, fallback common.NetworkMode) common.NetworkMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mainnet", "network_mode_mainnet":
+		return common.NetworkMode_NETWORK_MODE_MAINNET
+	case "testnet", "network_mode_testnet":
+		return common.NetworkMode_NETWORK_MODE_TESTNET
+	default:
+		return fallback
+	}
 }
 
 type intelPublicHandler struct {
@@ -308,7 +335,7 @@ func (h *intelPublicHandler) ListAssetCategoryEvents(ctx context.Context, req *c
 			ImpactScope:            row.ImpactScope,
 			AssetLabel:             row.AssetSymbol,
 			RiskWeight:             riskWeight,
-			Summary:                row.Source + " · " + row.EventCategory,
+			Summary:                formatIntelCategorySummary(row.EventCategory, row.AssetSymbol),
 			PublishedAtMs:          row.PublishedAtMs,
 			EffectiveAvailableAtMs: row.EffectiveAvailableAtMs,
 		}
@@ -369,6 +396,60 @@ func (h *intelPublicHandler) GetIntelSummary(ctx context.Context, req *connect.R
 		CategoryCounts:      out,
 		LatestPublishedAtMs: latestMs,
 		ObservedAtMs:        time.Now().UTC().UnixMilli(),
+	}), nil
+}
+
+func (h *intelPublicHandler) ListCandles(ctx context.Context, req *connect.Request[public.ListCandlesRequest]) (*connect.Response[public.ListCandlesResponse], error) {
+	if h.gw.deps.CH == nil {
+		return nil, MapError(ctx, ErrDependencyUnavailable)
+	}
+	coin := strings.TrimSpace(req.Msg.GetCoin())
+	if coin == "" {
+		return nil, NewConnectError(connect.CodeInvalidArgument, "coin_required", "coin is required", false, RequestIDFromContext(ctx))
+	}
+	interval := strings.ToLower(strings.TrimSpace(req.Msg.GetInterval()))
+	switch interval {
+	case "1m", "5m", "15m", "30m", "1h", "4h", "1d":
+	default:
+		interval = "1h"
+	}
+	limit := req.Msg.GetLimit()
+	if limit == 0 {
+		limit = 500
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	fromMs, toMs := extractTimeRange(req.Msg.GetTimeRange(), 7*24*time.Hour)
+	// 用户决策 2：全部历史行情/K 线统一来自 mainnet v_candles_dedup。
+	rows, err := h.gw.deps.CH.ReadMarketCandlesPIT(ctx, ch.MarketCandlesPITQuery{
+		Network:  "mainnet",
+		Interval: interval,
+		FromMs:   fromMs,
+		CutoffMs: toMs,
+		Coins:    []string{coin},
+		Limit:    limit,
+	})
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	out := make([]*public.MarketCandlePoint, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, &public.MarketCandlePoint{
+			OpenTimeMs:  r.OpenTimeMs,
+			CloseTimeMs: r.CloseTimeMs,
+			Open:        r.Open.String(),
+			High:        r.High.String(),
+			Low:         r.Low.String(),
+			Close:       r.Close.String(),
+			Volume:      r.Volume.String(),
+		})
+	}
+	return connect.NewResponse(&public.ListCandlesResponse{
+		Coin:     coin,
+		Interval: interval,
+		Network:  "mainnet",
+		Candles:  out,
 	}), nil
 }
 
@@ -495,8 +576,17 @@ type whaleMetricsView struct {
 	ReturnRatio       string
 	ProfitFactor      string
 	SampleTrades      uint64
+	Trades7d          uint64
+	Trades90d         uint64
+	WinRate           string
 	AvgHoldingSeconds uint64
 	ActiveCoinCount   uint32
+	ActiveCoins       []string
+	FollowDirection   string
+	ROIReliable       bool
+	FillsTruncated    bool
+	NetPnlUSDC        string
+	AccountValueUSDC  string
 }
 
 func parseWhaleMetricsSnapshot(raw []byte) whaleMetricsView {
@@ -507,22 +597,42 @@ func parseWhaleMetricsSnapshot(raw []byte) whaleMetricsView {
 	var m struct {
 		Trades7d          uint64   `json:"trades_7d"`
 		Trades90d         uint64   `json:"trades_90d"`
+		WinRate           *float64 `json:"win_rate"`
 		ROIPct            *float64 `json:"roi_pct"`
+		ROIReliable       *bool    `json:"roi_reliable"`
+		FillsTruncated    bool     `json:"fills_truncated"`
 		ProfitFactor      *float64 `json:"profit_factor"`
 		AvgHoldingSeconds *uint64  `json:"avg_holding_seconds"`
 		DistinctCoins     uint32   `json:"distinct_coins"`
+		ActiveCoins       []string `json:"active_coins"`
+		FollowDirection   string   `json:"follow_direction"`
+		NetPnlUSDC        *float64 `json:"net_pnl_usdc"`
+		AccountValueUSDC  *float64 `json:"account_value_usdc"`
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return v
 	}
+	v.Trades7d = m.Trades7d
+	v.Trades90d = m.Trades90d
+	v.ActiveCoins = m.ActiveCoins
+	v.FollowDirection = m.FollowDirection
 	if m.Trades7d > 0 {
 		v.SampleTrades = m.Trades7d
 	} else {
 		v.SampleTrades = m.Trades90d
 	}
+	if m.WinRate != nil {
+		v.WinRate = strconv.FormatFloat(*m.WinRate, 'f', 4, 64)
+	}
 	if m.ROIPct != nil {
 		v.ReturnRatio = strconv.FormatFloat(*m.ROIPct/100.0, 'f', 4, 64)
 	}
+	if m.ROIReliable != nil {
+		v.ROIReliable = *m.ROIReliable
+	} else if m.ROIPct != nil {
+		v.ROIReliable = true
+	}
+	v.FillsTruncated = m.FillsTruncated
 	if m.ProfitFactor != nil {
 		v.ProfitFactor = strconv.FormatFloat(*m.ProfitFactor, 'f', 4, 64)
 	}
@@ -530,7 +640,40 @@ func parseWhaleMetricsSnapshot(raw []byte) whaleMetricsView {
 		v.AvgHoldingSeconds = *m.AvgHoldingSeconds
 	}
 	v.ActiveCoinCount = m.DistinctCoins
+	if m.NetPnlUSDC != nil {
+		v.NetPnlUSDC = strconv.FormatFloat(*m.NetPnlUSDC, 'f', 2, 64)
+	}
+	if m.AccountValueUSDC != nil {
+		v.AccountValueUSDC = strconv.FormatFloat(*m.AccountValueUSDC, 'f', 2, 64)
+	}
 	return v
+}
+
+func formatIntelCategorySummary(category, asset string) string {
+	a := strings.TrimSpace(asset)
+	if a == "" {
+		a = "全市场"
+	}
+	switch strings.ToLower(strings.TrimSpace(category)) {
+	case "etf_or_institutional_flow":
+		return a + " ETF 与机构资金流动"
+	case "exchange_or_protocol_hack":
+		return a + " 交易所或协议安全事件"
+	case "regulatory_enforcement":
+		return a + " 监管与政策执法动态"
+	case "liquidation_cascade":
+		return a + " 市场连环强平异动"
+	case "macro_rate_cpi":
+		return a + " 宏观利率与 CPI 风险事件"
+	case "market_structure_other":
+		return a + " 市场结构异动"
+	case "stablecoin_depeg":
+		return a + " 稳定币脱锚风险"
+	case "listing_or_delisting":
+		return a + " 币种上下架动态"
+	default:
+		return a + " 市场风险动态"
+	}
 }
 
 func toPublicLeaderboardEntry(w pg.RadarWhale) *public.PublicLeaderboardEntry {
@@ -539,15 +682,54 @@ func toPublicLeaderboardEntry(w pg.RadarWhale) *public.PublicLeaderboardEntry {
 		tags = append(tags, w.StyleTag)
 	}
 	snap := parseWhaleMetricsSnapshot(w.MetricsSnapshot)
+	winRate := snap.WinRate
+	if winRate == "" && w.WinRate != nil {
+		winRate = formatFloatPtr(w.WinRate, 4)
+	}
+	dir := strings.ToLower(strings.TrimSpace(w.FollowDirection))
+	if dir != "reverse" {
+		if snap.FollowDirection == "reverse" {
+			dir = "reverse"
+		} else {
+			dir = "forward"
+		}
+	}
+	activeCoins := snap.ActiveCoins
+	if activeCoins == nil {
+		activeCoins = []string{}
+	}
 	return &public.PublicLeaderboardEntry{
-		MaskedAddress:    maskAddress(w.Address),
-		Tier:             w.Tier,
-		CopyabilityScore: formatFloatPtr(w.CopyabilityScore, 2),
-		ReturnRatio:      snap.ReturnRatio,
-		MaxDrawdownRatio: formatFloatPtr(w.MaxDrawdown, 4),
-		StyleTags:        tags,
-		RulesetHash:      w.RulesetHash,
-		SampleTrades:     snap.SampleTrades,
+		MaskedAddress:     maskAddress(w.Address),
+		Tier:              w.Tier,
+		CopyabilityScore:  formatFloatPtr(w.CopyabilityScore, 2),
+		ReturnRatio:       snap.ReturnRatio,
+		MaxDrawdownRatio:  formatFloatPtr(w.MaxDrawdown, 4),
+		StyleTags:         tags,
+		RulesetHash:       w.RulesetHash,
+		SampleTrades:      snap.SampleTrades,
+		WinRate:           winRate,
+		ProfitFactor:      snap.ProfitFactor,
+		Trades_7D:         snap.Trades7d,
+		Trades_90D:        snap.Trades90d,
+		DistinctCoins:     snap.ActiveCoinCount,
+		AvgHoldingSeconds: snap.AvgHoldingSeconds,
+		RoiReliable:       snap.ROIReliable,
+		FillsTruncated:    snap.FillsTruncated,
+		NetPnlUsdc:        snap.NetPnlUSDC,
+		AccountValueUsdc:  snap.AccountValueUSDC,
+		FollowDirection:   dir,
+		ActiveCoins:       activeCoins,
+	}
+}
+
+func normalizeDirectionFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "forward":
+		return "forward"
+	case "reverse":
+		return "reverse"
+	default:
+		return ""
 	}
 }
 
@@ -569,7 +751,7 @@ func formatFloatPtr(v *float64, prec int) string {
 func parsePagination(p *common.PaginationRequest, defaultSize int32) (limit, offset int32) {
 	limit = defaultSize
 	if p != nil && p.GetPageSize() > 0 {
-		limit = int32(min(p.GetPageSize(), 100))
+		limit = int32(min(p.GetPageSize(), 500))
 	}
 	if p != nil && p.GetCursor() != "" {
 		if parsed, err := strconv.ParseInt(p.GetCursor(), 10, 32); err == nil && parsed > 0 {

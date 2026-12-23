@@ -19,8 +19,8 @@ const (
 	DefaultRenewScanInterval = 15 * time.Minute
 	// DefaultRenewThreshold 提前触发续签的到期窗口（<72h）。
 	DefaultRenewThreshold = 72 * time.Hour
-	// DefaultAgentTTL 默认 Agent 有效期（30d）。
-	DefaultAgentTTL = 30 * 24 * time.Hour
+	// DefaultAgentTTL 默认 Agent 有效期（180d，对齐 Hyperliquid 官方建议上限）。
+	DefaultAgentTTL = 180 * 24 * time.Hour
 	// DefaultLeaseTTL 默认租约超时时间。
 	DefaultLeaseTTL = 60 * time.Second
 	// DefaultScanBatchLimit 单轮扫描上限。
@@ -403,7 +403,7 @@ func (r *Renewer) stageNewAgent(
 
 	validUntil := now.Add(r.cfg.AgentTTL)
 	idempKey := DeterministicRenewIdempotencyKey(accountID, network, oldKeyID, now)
-	agentName := fmt.Sprintf("echelon-%s-%s", network, now.UTC().Format("20060102"))
+	agentName := buildShortAgentName(network, agentAddr)
 
 	staged, err := r.repo.SaveStagedRenew(ctx, SaveStagedRenewParams{
 		AccountID:           accountID,

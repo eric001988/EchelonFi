@@ -17,9 +17,12 @@ import (
 )
 
 type fakeCHReader struct {
-	fills     map[string][]TraderFill
-	fundings  map[string][]FundingPayment
-	snapshots map[string][]PositionSnapshot
+	fills      map[string][]TraderFill
+	fundings   map[string][]FundingPayment
+	snapshots  map[string][]PositionSnapshot
+	candles    map[string][]CandleBar
+	candles15m map[string][]CandleBar
+	c15mCalls  atomic.Int64
 }
 
 func (f *fakeCHReader) QueryTraderFillsDedup(_ context.Context, _, trader string, _, _ int64) ([]TraderFill, error) {
@@ -34,14 +37,40 @@ func (f *fakeCHReader) QueryTraderSnapshotsDedup(_ context.Context, _, trader st
 	return f.snapshots[trader], nil
 }
 
+func (f *fakeCHReader) QueryMarketCandles1hForRadar(_ context.Context, _ string, _, _ int64) (map[string][]CandleBar, error) {
+	return f.candles, nil
+}
+
+func (f *fakeCHReader) QueryMarketCandles15mForCoins(_ context.Context, _ string, coins []string, _, _ int64) (map[string][]CandleBar, error) {
+	f.c15mCalls.Add(1)
+	out := make(map[string][]CandleBar, len(coins))
+	for _, c := range coins {
+		if bars := f.candles15m[c]; len(bars) > 0 {
+			out[c] = bars
+		}
+	}
+	return out, nil
+}
+
 type fakeRadarStore struct {
 	mu          sync.Mutex
 	ruleset     *FilterRuleset
 	runtimeJSON []byte
 	candidates  []TraderCandidate
+	whitelisted map[string]string
 	whales      []WhaleRecord
 	savedCands  []TraderCandidate
 	snapshots   []DailySnapshotRecord
+}
+
+func (s *fakeRadarStore) ListWhitelistedDirections(_ context.Context) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make(map[string]string, len(s.whitelisted))
+	for k, v := range s.whitelisted {
+		cp[k] = v
+	}
+	return cp, nil
 }
 
 func (s *fakeRadarStore) GetActiveFilterRuleset(_ context.Context) (*FilterRuleset, error) {
@@ -174,6 +203,63 @@ func makeHealthyFills(n int, asOfMs int64, wins, losses int) []TraderFill {
 	return fills
 }
 
+// makeRoundTripFills 构造覆盖近 7 天且满足活跃/名义额门槛的真实开平仓配对成交序列。
+// outcome: "win" (正向稳赚 -> 锦鲤), "loss" (反向稳赚 -> 明灯), "noise" (扣除摩擦正反均不达标 -> 混子).
+func makeRoundTripFills(pairs int, asOfMs int64, coin, outcome string) []TraderFill {
+	fills := make([]TraderFill, 0, pairs*2)
+	for i := range pairs {
+		openTs := asOfMs - int64(pairs-i)*6*3_600_000
+		closeTs := openTs + 2*3_600_000
+		if i >= pairs-10 {
+			// 确保至少 20 笔成交落在近 7 天内
+			idx := i - (pairs - 10)
+			openTs = asOfMs - int64(10-idx)*10*3_600_000
+			closeTs = openTs + 2*3_600_000
+		}
+		openPx := 100.0
+		closePx := 103.0
+		pnl := 90.0
+		switch outcome {
+		case "loss":
+			closePx = 97.0
+			pnl = -90.0
+		case "noise":
+			closePx = 100.05
+			pnl = 1.5
+		}
+		sz := 30.0
+		fills = append(fills,
+			TraderFill{
+				TID:         uint64(i*2 + 1),
+				Coin:        coin,
+				Side:        "B",
+				Dir:         "Open Long",
+				Px:          openPx,
+				Sz:          sz,
+				NotionalUSD: openPx * sz,
+				Fee:         1.0,
+				Crossed:     true,
+				FillTimeMs:  openTs,
+			},
+			TraderFill{
+				TID:           uint64(i*2 + 2),
+				Coin:          coin,
+				Side:          "A",
+				Dir:           "Close Long",
+				Px:            closePx,
+				Sz:            sz,
+				NotionalUSD:   closePx * sz,
+				StartPosition: sz,
+				ClosedPnL:     pnl,
+				Fee:           1.0,
+				Crossed:       true,
+				FillTimeMs:    closeTs,
+			},
+		)
+	}
+	return fills
+}
+
 func ptrFloat(v float64) *float64 { return &v }
 
 func TestCHViewSQLContainsLimitByAndNoFinal(t *testing.T) {
@@ -201,14 +287,14 @@ func TestHardFilterBelow20Trades7d(t *testing.T) {
 	cand := TraderCandidate{Network: "mainnet", Address: "0xabc1"}
 	fills19 := makeHealthyFills(19, asOfMs, 15, 4)
 	res19 := EvaluateTrader(cand, fills19, nil, []PositionSnapshot{{AccountValue: 20000, MaxPositionLeverage: 3}}, rc, asOfMs)
-	if res19.Status != WhaleStatusEliminated || res19.Tier != WhaleTierEliminated || res19.AntiCheatStatus != AntiCheatRejectedInactive {
-		t.Fatalf("expected 19 trades in 7d to be eliminated as inactive, got status=%s tier=%s anti_cheat=%s", res19.Status, res19.Tier, res19.AntiCheatStatus)
+	if res19.Status != WhaleStatusEliminated || res19.Tier != WhaleTierEliminated || res19.AntiCheatStatus != AntiCheatRejectedInactive || res19.BlindTested {
+		t.Fatalf("expected 19 trades in 7d to be eliminated at L3 skipping L4, got status=%s tier=%s anti_cheat=%s blind_tested=%v", res19.Status, res19.Tier, res19.AntiCheatStatus, res19.BlindTested)
 	}
 
-	fills20 := makeHealthyFills(20, asOfMs, 14, 6)
+	fills20 := makeRoundTripFills(10, asOfMs, "BTC", "win")
 	res20 := EvaluateTrader(cand, fills20, nil, []PositionSnapshot{{AccountValue: 20000, MaxPositionLeverage: 3}}, rc, asOfMs)
-	if res20.Status == WhaleStatusEliminated {
-		t.Fatalf("expected 20 healthy trades in 7d to pass active filter, got reason=%s", res20.DemotionReason)
+	if res20.Status == WhaleStatusEliminated || !res20.BlindTested || res20.FollowDirection != FollowDirectionForward {
+		t.Fatalf("expected 20 healthy round-trip trades to pass L3+L4 as forward koi, got status=%s dir=%s blind_tested=%v reason=%s", res20.Status, res20.FollowDirection, res20.BlindTested, res20.DemotionReason)
 	}
 }
 
@@ -221,8 +307,8 @@ func TestAntiCheatDetectionEliminatesCheaters(t *testing.T) {
 	hedgeRes := EvaluateTrader(cand, makeHealthyFills(25, asOfMs, 15, 5), nil, []PositionSnapshot{
 		{AccountValue: 50000, SpotPerpHedgeRatio: ptrFloat(0.85), MaxPositionLeverage: 2},
 	}, rc, asOfMs)
-	if hedgeRes.Status != WhaleStatusEliminated || hedgeRes.AntiCheatStatus != AntiCheatRejectedArbHedge {
-		t.Fatalf("expected spot-perp hedge to be eliminated, got %+v", hedgeRes)
+	if hedgeRes.Status != WhaleStatusEliminated || hedgeRes.AntiCheatStatus != AntiCheatRejectedArbHedge || hedgeRes.BlindTested {
+		t.Fatalf("expected spot-perp hedge to be eliminated at L3 skipping L4, got %+v", hedgeRes)
 	}
 
 	// 2. 短窗高频反向对敲刷量
@@ -258,7 +344,7 @@ func TestAntiCheatDetectionEliminatesCheaters(t *testing.T) {
 		t.Fatalf("expected funding arb trader to be eliminated, got status=%s anti_cheat=%s reasons=%v", fundRes.Status, fundRes.AntiCheatStatus, fundRes.AntiCheatReasons)
 	}
 
-	// 4. 高比例马丁加仓
+	// 4. 高比例马丁加仓（补足 >= 50,000 成交名义额以通过第一关活跃度门槛）
 	martingaleFills := make([]TraderFill, 0, 22)
 	for i := range 22 {
 		martingaleFills = append(martingaleFills, TraderFill{
@@ -267,9 +353,9 @@ func TestAntiCheatDetectionEliminatesCheaters(t *testing.T) {
 			Side:          "B",
 			Dir:           "Open Long",
 			Px:            200.0 - float64(i)*3.0, // 持续下跌逆势加仓
-			Sz:            10,
-			NotionalUSD:   1800,
-			StartPosition: float64(i+1) * 10,
+			Sz:            15,
+			NotionalUSD:   3000,
+			StartPosition: float64(i+1) * 15,
 			ClosedPnL:     20,
 			Fee:           0.5,
 			Crossed:       true,
@@ -279,6 +365,184 @@ func TestAntiCheatDetectionEliminatesCheaters(t *testing.T) {
 	mgRes := EvaluateTrader(cand, martingaleFills, nil, []PositionSnapshot{{AccountValue: 20000, MaxPositionLeverage: 8}}, rc, asOfMs)
 	if mgRes.Status != WhaleStatusEliminated || mgRes.AntiCheatStatus != AntiCheatRejectedFloatingLoss {
 		t.Fatalf("expected martingale trader to be eliminated, got status=%s anti_cheat=%s ratio=%f", mgRes.Status, mgRes.AntiCheatStatus, mgRes.MartingaleAddRatio)
+	}
+}
+
+func TestBilateralDirectionClassificationAndNoiseFilter(t *testing.T) {
+	asOfMs := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC).UnixMilli()
+	rc := &RuntimeConfig{Network: "mainnet", Ruleset: DefaultRuleset()}
+	snaps := []PositionSnapshot{{AccountValue: 30000, MaxPositionLeverage: 4}}
+
+	// 1. 正向高手（真实开平仓配对盈利，4 套 30d + 7d 全赚 0 爆仓）应进入 whitelisted + forward
+	fwdFills := makeRoundTripFills(15, asOfMs, "BTC", "win")
+	fwdRes := EvaluateTrader(TraderCandidate{Network: "mainnet", Address: "0xfwd"}, fwdFills, nil, snaps, rc, asOfMs)
+	if fwdRes.Status != WhaleStatusWhitelisted || fwdRes.FollowDirection != FollowDirectionForward || !fwdRes.BlindTested || !fwdRes.BlindSummary.ForwardPass {
+		t.Fatalf("expected forward trader whitelisted by blind matrix, got status=%s dir=%s tested=%v sum=%+v reasons=%v",
+			fwdRes.Status, fwdRes.FollowDirection, fwdRes.BlindTested, fwdRes.BlindSummary, fwdRes.AntiCheatReasons)
+	}
+
+	// 2. 稳定反向反指（真实开平仓配对持续亏损，反向 4 套 30d + 7d 全赚 0 爆仓）应进入 whitelisted + reverse
+	revFills := makeRoundTripFills(15, asOfMs, "ETH", "loss")
+	revRes := EvaluateTrader(TraderCandidate{Network: "mainnet", Address: "0xrev"}, revFills, nil, snaps, rc, asOfMs)
+	if revRes.Status != WhaleStatusWhitelisted || revRes.FollowDirection != FollowDirectionReverse || !revRes.BlindTested || !revRes.BlindSummary.ReversePass {
+		t.Fatalf("expected reverse trader whitelisted by blind matrix, got status=%s dir=%s tested=%v sum=%+v reasons=%v",
+			revRes.Status, revRes.FollowDirection, revRes.BlindTested, revRes.BlindSummary, revRes.AntiCheatReasons)
+	}
+
+	// 3. 不上不下的混子（微盈利但扣除手续费和滑点正反盲跟均不达标）应被 L4 淘汰
+	noiseFills := makeRoundTripFills(15, asOfMs, "SOL", "noise")
+	noiseRes := EvaluateTrader(TraderCandidate{Network: "mainnet", Address: "0xnoise"}, noiseFills, nil, snaps, rc, asOfMs)
+	if noiseRes.Status != WhaleStatusEliminated || noiseRes.AntiCheatStatus != AntiCheatRejectedMediocre || !noiseRes.BlindTested || noiseRes.PrimaryAntiCheatReason != "blind_sim_not_consistently_profitable" {
+		t.Fatalf("expected mediocre noise trader eliminated by blind matrix, got status=%s anti_cheat=%s tested=%v reasons=%v",
+			noiseRes.Status, noiseRes.AntiCheatStatus, noiseRes.BlindTested, noiseRes.AntiCheatReasons)
+	}
+
+	// 4. 注入 1h 暴跌 K 线（精确落在最后一笔持仓 [asOfMs-10h, asOfMs-8h] 区间内）触发强平/止损后，必须被 L4 淘汰
+	crashCandles := map[string][]CandleBar{
+		"BTC": {
+			{CloseTimeMs: asOfMs - 9*3_600_000, High: 105, Low: 50, Close: 60},
+		},
+	}
+	liqRes := EvaluateTraderWithCandles(TraderCandidate{Network: "mainnet", Address: "0xliq"}, fwdFills, nil, snaps, crashCandles, rc, asOfMs)
+	if liqRes.Status != WhaleStatusEliminated || !liqRes.BlindTested || liqRes.BlindSummary.ForwardPass {
+		t.Fatalf("expected crashed candle liquidation to disqualify forward koi, got status=%s dir=%s sum=%+v",
+			liqRes.Status, liqRes.FollowDirection, liqRes.BlindSummary)
+	}
+}
+
+func TestL4DualModeFundingOverfitAndHysteresis(t *testing.T) {
+	asOfMs := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC).UnixMilli()
+	rc := &RuntimeConfig{Network: "mainnet", Ruleset: DefaultRuleset()}
+	snaps := []PositionSnapshot{{AccountValue: 30000, MaxPositionLeverage: 3}}
+
+	// 1. 路线 2：前 9 笔小额试错亏 1%，最后 6 笔重仓大赚（固定保证金可能亏或弱于按比例跟随；测试按比例跟随可独立通过并记录 VerifiedModes）
+	propFills := make([]TraderFill, 0, 30)
+	for i := range 15 {
+		openTs := asOfMs - int64(15-i)*8*3_600_000
+		closeTs := openTs + 2*3_600_000
+		sz := 10.0
+		closePx := 99.0 // 小额亏 1%
+		pnl := -10.0
+		if i >= 9 {
+			sz = 200.0 // 重仓赢 4%
+			closePx = 104.0
+			pnl = 800.0
+		}
+		propFills = append(propFills,
+			TraderFill{TID: uint64(i*2 + 1), Coin: "BTC", Side: "B", Dir: "Open Long", Px: 100, Sz: sz, NotionalUSD: 100 * sz, Fee: 1, Crossed: true, FillTimeMs: openTs},
+			TraderFill{TID: uint64(i*2 + 2), Coin: "BTC", Side: "A", Dir: "Close Long", Px: closePx, Sz: sz, NotionalUSD: closePx * sz, StartPosition: sz, ClosedPnL: pnl, Fee: 1, Crossed: true, FillTimeMs: closeTs},
+		)
+	}
+	propRes := EvaluateTraderWithOptions(TraderCandidate{Network: "mainnet", Address: "0xprop"}, propFills, nil, snaps, nil, nil, "", rc, asOfMs)
+	if propRes.Status != WhaleStatusWhitelisted || propRes.FollowDirection != FollowDirectionForward {
+		t.Fatalf("expected proportional-winning trader to pass via route 2, got status=%s dir=%s sum=%+v reasons=%v", propRes.Status, propRes.FollowDirection, propRes.BlindSummary, propRes.AntiCheatReasons)
+	}
+	if len(propRes.BlindSummary.FwdVerifiedModes) == 0 || !strings.Contains(strings.Join(propRes.BlindSummary.FwdVerifiedModes, ","), "proportional") {
+		t.Fatalf("expected proportional in verified modes, got %v", propRes.BlindSummary.FwdVerifiedModes)
+	}
+
+	// 2. 1h 初筛 -> 15m 精验：1h K 线平稳无插针，但 15m K 线精确插针暴跌到 50 触发强平 -> 必须淘汰
+	fwdFills := makeRoundTripFills(12, asOfMs, "BTC", "win")
+	calm1h := map[string][]CandleBar{
+		"BTC": {{CloseTimeMs: asOfMs - 9*3_600_000, High: 104, Low: 98, Close: 101}},
+	}
+	spike15m := map[string][]CandleBar{
+		"BTC": {{CloseTimeMs: asOfMs - 9*3_600_000, High: 104, Low: 50, Close: 101}},
+	}
+	precRes := EvaluateTraderWithOptions(
+		TraderCandidate{Network: "mainnet", Address: "0xprec15m"},
+		fwdFills, nil, snaps, calm1h,
+		func(_ []string) (map[string][]CandleBar, error) { return spike15m, nil },
+		"", rc, asOfMs,
+	)
+	if !precRes.Precision15mChecked || precRes.Status != WhaleStatusEliminated || precRes.BlindSummary.Precision != "15m" {
+		t.Fatalf("expected 15m spike to catch and eliminate trader after 1h pass, got prec=%v status=%s precision=%s sum=%+v",
+			precRes.Precision15mChecked, precRes.Status, precRes.BlindSummary.Precision, precRes.BlindSummary)
+	}
+
+	// 3. 真实资金费结算：持多期间极高正资金费应显著侵蚀正向收益，并增厚反向收益
+	highFundings := []FundingPayment{
+		{Coin: "BTC", FundingTimeMs: asOfMs - 9*3_600_000, FundingRate: 0.25}, // 极端 25% 费率仅用于验证符号与结算
+	}
+	fundRes := EvaluateTraderWithOptions(TraderCandidate{Network: "mainnet", Address: "0xfund"}, fwdFills, highFundings, snaps, calm1h, nil, "", rc, asOfMs)
+	if fundRes.BlindSummary.FwdFundNet >= 0 || fundRes.BlindSummary.RevFundNet <= 0 {
+		t.Fatalf("expected long funding drag (<0) and reverse funding gain (>0), got fwdFund=%v revFund=%v",
+			fundRes.BlindSummary.FwdFundNet, fundRes.BlindSummary.RevFundNet)
+	}
+
+	// 4. 防过拟合：单笔暴赚（+40%）+ 其余 11 笔微亏 -> exMaxRet < 0 拦截
+	luckyFills := make([]TraderFill, 0, 24)
+	for i := range 12 {
+		openTs := asOfMs - int64(12-i)*10*3_600_000
+		closeTs := openTs + 2*3_600_000
+		closePx := 99.6
+		pnl := -12.0
+		if i == 11 {
+			closePx = 150.0
+			pnl = 1500.0
+		}
+		luckyFills = append(luckyFills,
+			TraderFill{TID: uint64(i*2 + 1), Coin: "ETH", Side: "B", Dir: "Open Long", Px: 100, Sz: 30, NotionalUSD: 3000, Fee: 1, Crossed: true, FillTimeMs: openTs},
+			TraderFill{TID: uint64(i*2 + 2), Coin: "ETH", Side: "A", Dir: "Close Long", Px: closePx, Sz: 30, NotionalUSD: closePx * 30, StartPosition: 30, ClosedPnL: pnl, Fee: 1, Crossed: true, FillTimeMs: closeTs},
+		)
+	}
+	luckyRes := EvaluateTraderWithOptions(TraderCandidate{Network: "mainnet", Address: "0xlucky"}, luckyFills, nil, snaps, nil, nil, "", rc, asOfMs)
+	if luckyRes.Status != WhaleStatusEliminated || luckyRes.BlindSummary.FwdExMaxRet >= 0 {
+		t.Fatalf("expected single-lucky-trade trader rejected by exMaxRet, got status=%s exMax=%v ret=%v",
+			luckyRes.Status, luckyRes.BlindSummary.FwdExMaxRet, luckyRes.BlindSummary.Fwd5xRet)
+	}
+
+	// 5. 防过拟合：前 15d (H1) 持续大亏、后 15d (H2) 赚回 -> 严入榜拦截
+	h1CrashFills := make([]TraderFill, 0, 32)
+	for i := range 8 {
+		openTs := asOfMs - int64(28-i)*24*3_600_000
+		closeTs := openTs + 4*3_600_000
+		h1CrashFills = append(h1CrashFills,
+			TraderFill{TID: uint64(i*2 + 1), Coin: "SOL", Side: "B", Dir: "Open Long", Px: 100, Sz: 30, NotionalUSD: 3000, Fee: 1, Crossed: true, FillTimeMs: openTs},
+			TraderFill{TID: uint64(i*2 + 2), Coin: "SOL", Side: "A", Dir: "Close Long", Px: 92, Sz: 30, NotionalUSD: 2760, StartPosition: 30, ClosedPnL: -240, Fee: 1, Crossed: true, FillTimeMs: closeTs},
+		)
+	}
+	for i := range 10 {
+		openTs := asOfMs - int64(10-i)*10*3_600_000
+		closeTs := openTs + 2*3_600_000
+		h1CrashFills = append(h1CrashFills,
+			TraderFill{TID: uint64(100 + i*2), Coin: "SOL", Side: "B", Dir: "Open Long", Px: 100, Sz: 30, NotionalUSD: 3000, Fee: 1, Crossed: true, FillTimeMs: openTs},
+			TraderFill{TID: uint64(101 + i*2), Coin: "SOL", Side: "A", Dir: "Close Long", Px: 105, Sz: 30, NotionalUSD: 3150, StartPosition: 30, ClosedPnL: 150, Fee: 1, Crossed: true, FillTimeMs: closeTs},
+		)
+	}
+	h1Res := EvaluateTraderWithOptions(TraderCandidate{Network: "mainnet", Address: "0xh1bad"}, h1CrashFills, nil, snaps, nil, nil, "", rc, asOfMs)
+	if h1Res.Status != WhaleStatusEliminated || h1Res.BlindSummary.FwdH1Ret > -0.05 {
+		t.Fatalf("expected H1 crash trader rejected by walk-forward check, got status=%s h1=%v h2=%v",
+			h1Res.Status, h1Res.BlindSummary.FwdH1Ret, h1Res.BlindSummary.FwdH2Ret)
+	}
+
+	// 6. 双阈值迟滞保级：微赚（低于严入榜 +1%，高于保级 0%）-> 新人淘汰、老在榜同向保级
+	mildFills := make([]TraderFill, 0, 24)
+	for i := range 12 {
+		openTs := asOfMs - int64(12-i)*10*3_600_000
+		closeTs := openTs + 2*3_600_000
+		mildFills = append(mildFills,
+			TraderFill{TID: uint64(i*2 + 1), Coin: "BTC", Side: "B", Dir: "Open Long", Px: 100, Sz: 30, NotionalUSD: 3000, Fee: 1, Crossed: true, FillTimeMs: openTs},
+			TraderFill{TID: uint64(i*2 + 2), Coin: "BTC", Side: "A", Dir: "Close Long", Px: 100.38, Sz: 30, NotionalUSD: 3011.4, StartPosition: 30, ClosedPnL: 11.4, Fee: 1, Crossed: true, FillTimeMs: closeTs},
+		)
+	}
+	newMild := EvaluateTraderWithOptions(TraderCandidate{Network: "mainnet", Address: "0xmild"}, mildFills, nil, snaps, nil, nil, "", rc, asOfMs)
+	if newMild.Status != WhaleStatusEliminated || newMild.HysteresisRetained {
+		t.Fatalf("expected mild trader NOT admitted as new koi, got status=%s retained=%v ret=%v min=%v",
+			newMild.Status, newMild.HysteresisRetained, newMild.BlindSummary.Fwd5xRet, newMild.BlindSummary.FwdMinRet)
+	}
+	oldMild := EvaluateTraderWithOptions(TraderCandidate{Network: "mainnet", Address: "0xmild"}, mildFills, nil, snaps, nil, nil, FollowDirectionForward, rc, asOfMs)
+	if oldMild.Status != WhaleStatusWhitelisted || !oldMild.HysteresisRetained || oldMild.FollowDirection != FollowDirectionForward {
+		t.Fatalf("expected existing koi retained by hysteresis, got status=%s dir=%s retained=%v ret=%v min=%v exMax=%v",
+			oldMild.Status, oldMild.FollowDirection, oldMild.HysteresisRetained, oldMild.BlindSummary.Fwd5xRet, oldMild.BlindSummary.FwdMinRet, oldMild.BlindSummary.FwdExMaxRet)
+	}
+
+	// 7. 双阈值迟滞自动降级：老在榜锦鲤表现恶化 -> status=demoted, follow_direction=none
+	degradedFills := makeRoundTripFills(12, asOfMs, "BTC", "noise")
+	demotedRes := EvaluateTraderWithOptions(TraderCandidate{Network: "mainnet", Address: "0xoldbad"}, degradedFills, nil, snaps, nil, nil, FollowDirectionForward, rc, asOfMs)
+	if demotedRes.Status != WhaleStatusDemoted || demotedRes.FollowDirection != FollowDirectionNone || demotedRes.PrimaryAntiCheatReason != "demoted_blind_sim_degraded" {
+		t.Fatalf("expected degraded existing koi demoted, got status=%s dir=%s reason=%q",
+			demotedRes.Status, demotedRes.FollowDirection, demotedRes.PrimaryAntiCheatReason)
 	}
 }
 
@@ -342,19 +606,25 @@ func TestRescoreOnceHotReloadAndDrain(t *testing.T) {
 	rs := DefaultRuleset()
 	store := &fakeRadarStore{
 		ruleset:     &rs,
-		runtimeJSON: []byte(`{"lookback_days":60,"rescore_interval_sec":300,"max_candidates_per_run":50}`),
+		runtimeJSON: []byte(`{"lookback_days":60,"rescore_interval_sec":300,"max_candidates_per_run":50,"concurrency":4}`),
 		candidates: []TraderCandidate{
 			{Network: "mainnet", Address: "0xGoodWhale", DiscoverySource: "trades_slice_funnel"},
+			{Network: "mainnet", Address: "0xReverseBeacon", DiscoverySource: "trades_slice_funnel"},
+			{Network: "mainnet", Address: "0xNoiseTrader", DiscoverySource: "trades_slice_funnel"},
 			{Network: "mainnet", Address: "0xInactiveWhale", DiscoverySource: "trades_slice_funnel"},
 		},
 	}
 	chReader := &fakeCHReader{
 		fills: map[string][]TraderFill{
-			"0xgoodwhale":     makeHealthyFills(25, asOfMs, 18, 7),
+			"0xgoodwhale":     makeRoundTripFills(15, asOfMs, "BTC", "win"),
+			"0xreversebeacon": makeRoundTripFills(15, asOfMs, "ETH", "loss"),
+			"0xnoisetrader":   makeRoundTripFills(15, asOfMs, "SOL", "noise"),
 			"0xinactivewhale": makeHealthyFills(10, asOfMs, 10, 0),
 		},
 		snapshots: map[string][]PositionSnapshot{
 			"0xgoodwhale":     {{AccountValue: 40000, MaxPositionLeverage: 3}},
+			"0xreversebeacon": {{AccountValue: 40000, MaxPositionLeverage: 3}},
+			"0xnoisetrader":   {{AccountValue: 40000, MaxPositionLeverage: 3}},
 			"0xinactivewhale": {{AccountValue: 10000, MaxPositionLeverage: 2}},
 		},
 	}
@@ -382,7 +652,7 @@ func TestRescoreOnceHotReloadAndDrain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload config failed: %v", err)
 	}
-	if rc1.LookbackDays != 60 || rc1.MaxCandidatesPerRun != 50 {
+	if rc1.LookbackDays != 60 || rc1.MaxCandidatesPerRun != 50 || rc1.Concurrency != 4 {
 		t.Fatalf("runtime config override not applied: %+v", rc1)
 	}
 
@@ -411,7 +681,7 @@ func TestRescoreOnceHotReloadAndDrain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rescore once failed: %v", err)
 	}
-	if report.Evaluated != 2 || report.Whitelisted != 1 || report.Eliminated != 1 || len(store.whales) != 2 || len(store.snapshots) != 2 {
+	if report.Evaluated != 4 || report.L3Passed != 3 || report.Whitelisted != 2 || report.ForwardKoi != 1 || report.ReverseBeacon != 1 || report.Eliminated != 2 || len(store.whales) != 4 || len(store.snapshots) != 4 {
 		t.Fatalf("unexpected rescore report: %+v whales=%d snaps=%d", report, len(store.whales), len(store.snapshots))
 	}
 	if len(pub.msgs) != 1 || pub.msgs[0].subject != SubjectEvtRadarScored {
@@ -425,7 +695,7 @@ func TestRescoreOnceHotReloadAndDrain(t *testing.T) {
 	if err = json.Unmarshal(envMsg.GetPayload(), &scored); err != nil {
 		t.Fatalf("unmarshal scored event failed: %v", err)
 	}
-	if scored.Whitelisted != 1 || scored.Eliminated != 1 {
+	if scored.Whitelisted != 2 || scored.L3Passed != 3 || scored.ForwardKoi != 1 || scored.ReverseBeacon != 1 || scored.Eliminated != 2 {
 		t.Fatalf("unexpected scored event payload: %+v", scored)
 	}
 
@@ -530,8 +800,8 @@ func TestBatchLossAsymmetryAndExtendedMetrics(t *testing.T) {
 	}
 
 	res := EvaluateTrader(cand, fills, nil, []PositionSnapshot{{AccountValue: 10000, MaxPositionLeverage: 3}}, rc, asOfMs)
-	if res.AntiCheatStatus != AntiCheatPassed {
-		t.Fatalf("expected split winning fills aggregated into batch to pass loss asymmetry, got status=%s reasons=%v", res.AntiCheatStatus, res.AntiCheatReasons)
+	if !res.BlindTested {
+		t.Fatalf("expected candidate passing L3 to enter L4 blind matrix, got status=%s reasons=%v", res.AntiCheatStatus, res.AntiCheatReasons)
 	}
 	if !res.FillsTruncated || !res.Candidate.FillsTruncated {
 		t.Fatalf("expected fills_truncated propagated")

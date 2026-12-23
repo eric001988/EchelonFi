@@ -78,8 +78,8 @@ func (r *HLChainAgentReader) HasExtraAgent(ctx context.Context, accountAddress, 
 		if !strings.EqualFold(strings.TrimSpace(item.Address), agt) {
 			continue
 		}
-		// Hyperliquid 中 validUntil=0 表示未返回截止时间（视作有效），否则须严格晚于当前毫秒时间戳。
-		if item.ValidUntil == 0 || item.ValidUntil > nowMs {
+		// 严格要求链上返回明确未过期的 validUntil（拒绝将缺失/0 静默视作永久有效）。
+		if item.ValidUntil > nowMs {
 			return true, nil
 		}
 	}

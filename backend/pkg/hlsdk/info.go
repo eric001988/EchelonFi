@@ -1030,6 +1030,85 @@ func (c *InfoClient) OrderStatus(ctx context.Context, user string, oidOrCloid an
 	return out, nil
 }
 
+// DailyUserVolume 描述 userFees 返回的单日成交额拆分（Taker / Maker）。
+type DailyUserVolume struct {
+	Date      string `json:"date"`
+	UserCross string `json:"userCross"`
+	UserAdd   string `json:"userAdd"`
+	Exchange  string `json:"exchange"`
+}
+
+// UserFeesResponse 描述 Hyperliquid userFees 响应（固定 20 weight）。
+type UserFeesResponse struct {
+	DailyUserVlm           []DailyUserVolume `json:"dailyUserVlm"`
+	UserCrossRate          string            `json:"userCrossRate"`
+	UserAddRate            string            `json:"userAddRate"`
+	UserSpotCrossRate      string            `json:"userSpotCrossRate"`
+	UserSpotAddRate        string            `json:"userSpotAddRate"`
+	ActiveReferralDiscount string            `json:"activeReferralDiscount"`
+}
+
+// UserFees 查询用户近 14~15 天成交额拆分及实际费率档位（固定 20 weight，无条数附加费）。
+func (c *InfoClient) UserFees(ctx context.Context, user string) (UserFeesResponse, error) {
+	var out UserFeesResponse
+	if err := c.postInfo(ctx, map[string]any{"type": "userFees", "user": user}, &out); err != nil {
+		return UserFeesResponse{}, err
+	}
+	return out, nil
+}
+
+// PortfolioPoint 描述 Hyperliquid portfolio 历史曲线单点 [timestampMs, valueStr]。
+type PortfolioPoint struct {
+	TimestampMs int64
+	Value       string
+}
+
+// UnmarshalJSON 解码 HL 二元数组 [1797925529429, "48202.07"]。
+func (p *PortfolioPoint) UnmarshalJSON(data []byte) error {
+	var raw [2]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("hlsdk: decode portfolio point: %w", err)
+	}
+	if err := json.Unmarshal(raw[0], &p.TimestampMs); err != nil {
+		return fmt.Errorf("hlsdk: decode portfolio point ts: %w", err)
+	}
+	if err := json.Unmarshal(raw[1], &p.Value); err != nil {
+		return fmt.Errorf("hlsdk: decode portfolio point value: %w", err)
+	}
+	return nil
+}
+
+// PortfolioPeriod 描述单个统计周期（week / month / perpMonth 等）的权益与盈亏曲线。
+type PortfolioPeriod struct {
+	AccountValueHistory []PortfolioPoint `json:"accountValueHistory"`
+	PnlHistory          []PortfolioPoint `json:"pnlHistory"`
+	Vlm                 string           `json:"vlm"`
+}
+
+// PortfolioResponse 为 periodName -> PortfolioPeriod 的映射（固定 20 weight）。
+type PortfolioResponse map[string]PortfolioPeriod
+
+// Portfolio 查询用户多周期账户权益、盈亏曲线与成交量（固定 20 weight，无条数附加费）。
+func (c *InfoClient) Portfolio(ctx context.Context, user string) (PortfolioResponse, error) {
+	var pairs [][2]json.RawMessage
+	if err := c.postInfo(ctx, map[string]any{"type": "portfolio", "user": user}, &pairs); err != nil {
+		return nil, err
+	}
+	out := make(PortfolioResponse, len(pairs))
+	for _, pair := range pairs {
+		var name string
+		if err := json.Unmarshal(pair[0], &name); err != nil {
+			return nil, fmt.Errorf("hlsdk: decode portfolio period name: %w", err)
+		}
+		var period PortfolioPeriod
+		if err := json.Unmarshal(pair[1], &period); err != nil {
+			return nil, fmt.Errorf("hlsdk: decode portfolio period %s: %w", name, err)
+		}
+		out[name] = period
+	}
+	return out, nil
+}
+
 func (c *InfoClient) postInfo(ctx context.Context, payload any, out any) error {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {

@@ -8,6 +8,8 @@ export type DataSourceMode = "live" | "demo" | "offline";
 
 export type TraderStyle = "aggressive" | "balanced" | "conservative";
 
+export type FollowDirection = "forward" | "reverse";
+
 export type CopySizingMode = "proportional" | "fixed_margin";
 
 export type RiskPreference = "conservative" | "balanced" | "aggressive";
@@ -91,6 +93,7 @@ export interface WhaleCandidate {
   readonly address: string;
   readonly isMaskedAddress?: boolean;
   readonly tier: "S" | "A" | "B";
+  readonly followDirection: FollowDirection;
   readonly style: TraderStyle;
   readonly trades7d: number | null;
   readonly tradesPerDay: number | null;
@@ -150,6 +153,7 @@ export interface ActiveCopySubscription {
   readonly targetTraderAddress: string;
   readonly signalNetwork?: string;
   readonly executionNetwork?: string;
+  readonly followDirection?: FollowDirection;
   readonly allocationUsd?: number;
   readonly sizingMode: CopySizingMode;
   readonly fixedMarginUsdc?: number;
@@ -159,6 +163,8 @@ export interface ActiveCopySubscription {
   readonly maxOpenSlippageBps: SlippageLimitOption;
   readonly maxLeverage: number;
   readonly stopLossPct: number;
+  readonly takeProfitPct?: number;
+  readonly dailyMaxLossPct?: number;
   readonly status: "active" | "paused" | "stopped";
   readonly createdAtMs: number;
 }
@@ -207,10 +213,12 @@ export interface BacktestJobView {
   readonly errorMessage: string;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
+  readonly configSnapshotJson?: string;
 }
 
 export interface BacktestStartParams {
   readonly traders: readonly string[];
+  readonly whaleDirections?: Record<string, FollowDirection>;
   readonly network?: ExecutionNetwork;
   readonly stage: BacktestStagePreset;
   readonly customStart?: string;
@@ -225,6 +233,8 @@ export interface BacktestStartParams {
   readonly riskPreference?: RiskPreference;
   readonly slippageBps?: SlippageLimitOption;
   readonly stopLossPct?: number;
+  readonly candleInterval?: "15m" | "1h" | "4h" | "1d";
+  readonly executionLatencyMs?: number;
 }
 
 export interface KlineCandle {

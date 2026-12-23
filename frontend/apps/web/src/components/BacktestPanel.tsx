@@ -31,6 +31,7 @@ import type {
   CopySizingMode,
   DecisionDetailRecord,
   ExecutionNetwork,
+  FollowDirection,
   RiskPreference,
   SlippageLimitOption,
   TradeMarkerPoint,
@@ -41,7 +42,6 @@ import { KlineChart } from "./KlineChart.js";
 export interface BacktestPanelProps {
   readonly eligibleWhales: readonly WhaleCandidate[];
   readonly selectedAddresses: readonly string[];
-  readonly maxTraders?: number;
   readonly network?: ExecutionNetwork;
   readonly isLoggedIn?: boolean;
   readonly onRequireLogin?: () => void;
@@ -55,6 +55,22 @@ export interface BacktestPanelProps {
     jobId: string,
     action: "pause" | "resume" | "cancel",
   ) => Promise<void>;
+  readonly onListRemoteJobs?: () => Promise<readonly BacktestJobView[]>;
+  readonly onFetchCandles?: (
+    coin: string,
+    interval: string,
+    startMs: number,
+    endMs: number,
+  ) => Promise<
+    readonly {
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }[]
+  >;
   readonly onViewDecision: (decision: DecisionDetailRecord) => void;
 }
 
@@ -65,6 +81,71 @@ const STAGE_OPTIONS: readonly { id: BacktestStagePreset; label: string }[] = [
   { id: "6m", label: "最近 6 个月" },
   { id: "custom", label: "自定义" },
 ];
+
+interface ParsedRemoteSummary {
+  windowEndMs: number;
+  summary: BacktestComparisonSummary;
+}
+
+function parseRemoteSummary(summaryJson: string | undefined): ParsedRemoteSummary | null {
+  if (!summaryJson) return null;
+  try {
+    const raw = JSON.parse(summaryJson) as {
+      window_end_ms?: number | string;
+      alpha_return_pct?: number | string;
+      blind?: {
+        initial_equity_usdc?: number | string;
+        final_equity_usdc?: number | string;
+        total_return_pct?: number | string;
+        max_drawdown_pct?: number | string;
+        trade_count?: number;
+        win_count?: number;
+      };
+      model?: {
+        initial_equity_usdc?: number | string;
+        final_equity_usdc?: number | string;
+        total_return_pct?: number | string;
+        max_drawdown_pct?: number | string;
+        trade_count?: number;
+        win_count?: number;
+      };
+    };
+    const blindFinal = Number(raw.blind?.final_equity_usdc);
+    const modelFinal = Number(raw.model?.final_equity_usdc);
+    if (!Number.isFinite(blindFinal) || !Number.isFinite(modelFinal)) {
+      return null;
+    }
+    const blindRet = Number(raw.blind?.total_return_pct ?? 0);
+    const modelRet = Number(raw.model?.total_return_pct ?? 0);
+    const blindTrades = Number(raw.blind?.trade_count ?? 0);
+    const modelTrades = Number(raw.model?.trade_count ?? 0);
+    const blindWins = Number(raw.blind?.win_count ?? 0);
+    const modelWins = Number(raw.model?.win_count ?? 0);
+    const alphaRaw = Number(raw.alpha_return_pct);
+    return {
+      windowEndMs: Number(raw.window_end_ms ?? 0),
+      summary: {
+        blindFollow: {
+          finalEquityUsd: blindFinal,
+          returnPct: Number.isFinite(blindRet) ? blindRet : 0,
+          maxDrawdownPct: Number(raw.blind?.max_drawdown_pct ?? 0) || 0,
+          winRatePct: blindTrades > 0 ? (blindWins / blindTrades) * 100 : 0,
+          tradeCount: blindTrades,
+        },
+        withDecisionModel: {
+          finalEquityUsd: modelFinal,
+          returnPct: Number.isFinite(modelRet) ? modelRet : 0,
+          maxDrawdownPct: Number(raw.model?.max_drawdown_pct ?? 0) || 0,
+          winRatePct: modelTrades > 0 ? (modelWins / modelTrades) * 100 : 0,
+          tradeCount: modelTrades,
+        },
+        alphaPct: Number.isFinite(alphaRaw) ? alphaRaw : modelRet - blindRet,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
 
 function computeSummary(
   trades: readonly BacktestTradeRecord[],
@@ -123,17 +204,18 @@ function computeSummary(
 export function BacktestPanel({
   eligibleWhales,
   selectedAddresses,
-  maxTraders = 8,
-  network = "mainnet",
+  network = "testnet",
   isLoggedIn = false,
   onRequireLogin,
   onUpdateTraders,
   onStartRemoteJob,
   onPollRemoteJob,
   onControlRemoteJob,
+  onListRemoteJobs,
+  onFetchCandles,
   onViewDecision,
 }: BacktestPanelProps) {
-  const [stage, setStage] = useState<BacktestStagePreset>("1m");
+  const [stage, setStage] = useState<BacktestStagePreset>("7d");
   const [customStart, setCustomStart] = useState("2026-10-01");
   const [customEnd, setCustomEnd] = useState("2026-12-21");
   const [initialEquityInput, setInitialEquityInput] = useState("10000");
@@ -142,12 +224,34 @@ export function BacktestPanel({
   const [proportionalRatioInput, setProportionalRatioInput] = useState("1.0");
   const [leverageInput, setLeverageInput] = useState("5");
   const [stopLossInput, setStopLossInput] = useState("6");
+  const [candleInterval, setCandleInterval] = useState<"15m" | "1h" | "4h" | "1d">("1h");
+  const [executionLatencyMsInput, setExecutionLatencyMsInput] = useState("15000");
+  const directionFor = (addr: string): FollowDirection => {
+    const key = addr.toLowerCase();
+    const found = eligibleWhales.find((w) => w.address.toLowerCase() === key);
+    // 明灯强制锁定反向，锦鲤锁定正向，不允许人工篡改
+    return found?.followDirection === "reverse" ? "reverse" : "forward";
+  };
   const [riskPreference, setRiskPreference] = useState<RiskPreference>("balanced");
   const [slippageBps, setSlippageBps] = useState<SlippageLimitOption>(50);
-  const [decisionEnabled, setDecisionEnabled] = useState(true);
+  // 决策 3A：默认关闭大模型（秒级跑盲跟基准，勾选后启用前置短路 + 预算控制真实大模型）
+  const [decisionEnabled, setDecisionEnabled] = useState(false);
   const [discardDecisionModel, setDiscardDecisionModel] = useState(false);
   const [addCandidate, setAddCandidate] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [historyJobs, setHistoryJobs] = useState<readonly BacktestJobView[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [candles, setCandles] = useState<
+    readonly {
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }[]
+  >([]);
+  const [klineCoin, setKlineCoin] = useState("BTC");
 
   // 严格禁止进入页面自动开跑！初始状态固定为 idle。
   const [runStatus, setRunStatus] = useState<BacktestRunStatus>("idle");
@@ -155,26 +259,125 @@ export function BacktestPanel({
   const [remoteProgressPct, setRemoteProgressPct] = useState(0);
   const [appliedRangeLabel, setAppliedRangeLabel] = useState<string>("");
   const [trades, setTrades] = useState<readonly BacktestTradeRecord[]>([]);
+  const [remoteSummary, setRemoteSummary] = useState<ParsedRemoteSummary | null>(null);
   const timerRef = useRef<ReturnType<typeof globalThis.setInterval> | null>(null);
 
   const activeTraders = useMemo(() => {
     if (selectedAddresses.length > 0) {
-      return selectedAddresses.slice(0, maxTraders);
+      return selectedAddresses;
+    }
+    const firstForward = eligibleWhales.filter((w) => w.followDirection !== "reverse");
+    if (firstForward.length > 0) {
+      return firstForward.slice(0, 2).map((w) => w.address);
     }
     return eligibleWhales.slice(0, 2).map((w) => w.address);
-  }, [selectedAddresses, eligibleWhales, maxTraders]);
+  }, [selectedAddresses, eligibleWhales]);
+
+  const groupDirState = useMemo(() => {
+    let hasForward = false;
+    let hasReverse = false;
+    for (const addr of activeTraders) {
+      if (directionFor(addr) === "reverse") {
+        hasReverse = true;
+      } else {
+        hasForward = true;
+      }
+    }
+    const isMixed = hasForward && hasReverse;
+    const groupDir: FollowDirection | null = isMixed
+      ? null
+      : hasReverse
+        ? "reverse"
+        : hasForward
+          ? "forward"
+          : null;
+    return { isMixed, groupDir };
+  }, [activeTraders, eligibleWhales]);
+
+  const refreshHistoryJobs = async () => {
+    if (!isLoggedIn || !onListRemoteJobs) {
+      setHistoryJobs([]);
+      return;
+    }
+    setHistoryLoading(true);
+    try {
+      const list = await onListRemoteJobs();
+      setHistoryJobs(list);
+    } catch {
+      // 忽略静默拉取异常
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshHistoryJobs();
+  }, [isLoggedIn]);
+
+  // 自动拉取当前回测主币种的真实主网 K 线数据
+  useEffect(() => {
+    if (!onFetchCandles) return;
+    const coinFromTrades = trades.find((t) => t.coin && t.coin !== "--")?.coin;
+    const targetCoin = coinFromTrades || klineCoin || "BTC";
+    if (coinFromTrades && coinFromTrades !== klineCoin) {
+      setKlineCoin(coinFromTrades);
+    }
+    const endMs =
+      trades.length > 0
+        ? Math.max(...trades.map((t) => t.executedAtMs).filter((x) => x > 0), Date.now())
+        : Date.now();
+    const minTradeMs =
+      trades.length > 0
+        ? Math.min(
+            ...trades.map((t) => t.executedAtMs).filter((x) => x > 0),
+            endMs - 7 * 86_400_000,
+          )
+        : endMs - 7 * 86_400_000;
+    let cancelled = false;
+    void onFetchCandles(targetCoin, candleInterval, minTradeMs - 86_400_000, endMs)
+      .then((rows) => {
+        if (!cancelled) {
+          setCandles(rows);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCandles([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onFetchCandles, klineCoin, candleInterval, trades]);
 
   const initialEquity = Math.max(100, Number(initialEquityInput) || 10000);
-  const summary = useMemo(() => computeSummary(trades, initialEquity), [trades, initialEquity]);
+  const summary = useMemo(
+    () => remoteSummary?.summary ?? computeSummary(trades, initialEquity),
+    [remoteSummary, trades, initialEquity],
+  );
 
-  const baselinePoints = useMemo(
-    () => trades.map((t) => ({ time: t.timestampSec, value: t.equityBlindUsd })),
-    [trades],
-  );
-  const modelPoints = useMemo(
-    () => trades.map((t) => ({ time: t.timestampSec, value: t.equityModelUsd })),
-    [trades],
-  );
+  const baselinePoints = useMemo(() => {
+    const pts = trades.map((t) => ({ time: t.timestampSec, value: t.equityBlindUsd }));
+    if (remoteSummary && remoteSummary.windowEndMs > 0) {
+      const endSec = Math.floor(remoteSummary.windowEndMs / 1000);
+      const lastSec = pts.at(-1)?.time ?? 0;
+      if (endSec >= lastSec) {
+        pts.push({ time: endSec, value: remoteSummary.summary.blindFollow.finalEquityUsd });
+      }
+    }
+    return pts;
+  }, [trades, remoteSummary]);
+  const modelPoints = useMemo(() => {
+    const pts = trades.map((t) => ({ time: t.timestampSec, value: t.equityModelUsd }));
+    if (remoteSummary && remoteSummary.windowEndMs > 0) {
+      const endSec = Math.floor(remoteSummary.windowEndMs / 1000);
+      const lastSec = pts.at(-1)?.time ?? 0;
+      if (endSec >= lastSec) {
+        pts.push({ time: endSec, value: remoteSummary.summary.withDecisionModel.finalEquityUsd });
+      }
+    }
+    return pts;
+  }, [trades, remoteSummary]);
 
   const progressPct = runStatus === "completed" ? 100 : Math.round(remoteProgressPct);
 
@@ -220,6 +423,10 @@ export function BacktestPanel({
         const res = await onPollRemoteJob(jobId, equity);
         setRemoteProgressPct(res.job.progressPct);
         setTrades(res.trades);
+        const parsedSummary = parseRemoteSummary(res.job.summaryMetricsJson);
+        if (parsedSummary) {
+          setRemoteSummary(parsedSummary);
+        }
         setRunStatus(res.job.status);
         if (res.job.errorMessage) {
           setErrorMessage(res.job.errorMessage);
@@ -249,11 +456,16 @@ export function BacktestPanel({
       return;
     }
     if (activeTraders.length === 0) {
-      setErrorMessage("请至少添加 1 位完整地址的锦鲤后发起回测。");
+      setErrorMessage("请至少添加 1 位完整地址的锦鲤或明灯后发起回测。");
+      return;
+    }
+    if (groupDirState.isMixed) {
+      setErrorMessage("锦鲤（正向）与明灯（反向）不可混在同一组合中进行历史回测，请分开建组。");
       return;
     }
 
     setTrades([]);
+    setRemoteSummary(null);
     setRemoteProgressPct(0);
     setRunStatus("running");
     setAppliedRangeLabel(
@@ -263,8 +475,13 @@ export function BacktestPanel({
     );
 
     try {
+      const whaleDirections: Record<string, FollowDirection> = {};
+      for (const addr of activeTraders) {
+        whaleDirections[addr.toLowerCase()] = directionFor(addr);
+      }
       const jobId = await onStartRemoteJob({
         traders: activeTraders,
+        whaleDirections,
         network,
         stage,
         customStart: stage === "custom" ? customStart : undefined,
@@ -285,9 +502,12 @@ export function BacktestPanel({
         riskPreference,
         slippageBps,
         stopLossPct: Math.min(99, Math.max(0.5, Number(stopLossInput) || 6)),
+        candleInterval,
+        executionLatencyMs: Math.max(0, Number(executionLatencyMsInput) || 15000),
       });
       setRemoteJobId(jobId);
       beginRemotePolling(jobId, initialEquity);
+      void refreshHistoryJobs();
     } catch (err) {
       setRunStatus("failed");
       setErrorMessage(err instanceof Error ? err.message : "启动远端回测任务失败");
@@ -334,22 +554,72 @@ export function BacktestPanel({
   };
 
   const handleAddTrader = () => {
-    if (
-      !addCandidate ||
-      activeTraders.includes(addCandidate) ||
-      activeTraders.length >= maxTraders
-    ) {
+    if (!addCandidate || activeTraders.includes(addCandidate)) {
       return;
     }
     onUpdateTraders([...activeTraders, addCandidate]);
     setAddCandidate("");
   };
 
+  const handleOpenHistoryJob = async (job: BacktestJobView) => {
+    if (!onPollRemoteJob) return;
+    stopTimer();
+    setErrorMessage(null);
+    setRemoteJobId(job.jobId);
+    setRemoteProgressPct(job.progressPct);
+    setRunStatus(job.status);
+    setAppliedRangeLabel(job.name);
+    let initEq = initialEquity;
+    if (job.configSnapshotJson) {
+      try {
+        const cfg = JSON.parse(job.configSnapshotJson) as {
+          initial_equity_usdc?: string | number;
+          use_model?: boolean;
+        };
+        const parsed = Number(cfg.initial_equity_usdc);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          initEq = parsed;
+          setInitialEquityInput(String(parsed));
+        }
+        if (typeof cfg.use_model === "boolean") {
+          setDecisionEnabled(cfg.use_model);
+          setDiscardDecisionModel(false);
+        }
+      } catch {
+        // 忽略快照解析失败
+      }
+    }
+    setRemoteSummary(parseRemoteSummary(job.summaryMetricsJson));
+    if (job.status === "running") {
+      beginRemotePolling(job.jobId, initEq);
+      return;
+    }
+    try {
+      const res = await onPollRemoteJob(job.jobId, initEq);
+      setTrades(res.trades);
+      const parsedSummary = parseRemoteSummary(res.job.summaryMetricsJson);
+      if (parsedSummary) {
+        setRemoteSummary(parsedSummary);
+      }
+      setRunStatus(res.job.status);
+      setRemoteProgressPct(res.job.progressPct);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "加载历史回测详情失败");
+    }
+  };
+
   const handleRemoveTrader = (addr: string) => {
     onUpdateTraders(activeTraders.filter((item) => item !== addr));
   };
 
-  const availableToAdd = eligibleWhales.filter((w) => !activeTraders.includes(w.address));
+  const availableToAdd = eligibleWhales.filter((w) => {
+    if (activeTraders.includes(w.address)) return false;
+    if (groupDirState.groupDir) {
+      const wDir: FollowDirection = w.followDirection === "reverse" ? "reverse" : "forward";
+      return wDir === groupDirState.groupDir;
+    }
+    return true;
+  });
 
   const statusBadgeTone =
     runStatus === "running" || runStatus === "completed"
@@ -391,32 +661,60 @@ export function BacktestPanel({
         }
       >
         <div className="space-y-4 text-xs">
-          {/* 锦鲤组合管理 */}
+          {/* 锦鲤 / 明灯组合管理（严禁混组，明灯强制反向） */}
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            {groupDirState.isMixed ? (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded border border-[#f43f5e]/40 bg-[#f43f5e]/10 px-3 py-2 text-xs text-[#f43f5e]"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>检测到混组：锦鲤与明灯不可在同一组合回测，请移除异类标的。</span>
+              </div>
+            ) : groupDirState.groupDir === "reverse" ? (
+              <div className="rounded border border-[#a855f7]/35 bg-[#a855f7]/10 px-3 py-1.5 text-[11px] text-[#d8b4fe]">
+                明灯组：回测自动<strong>反向操作</strong>（不可与锦鲤混组）。
+              </div>
+            ) : groupDirState.groupDir === "forward" ? (
+              <div className="rounded border border-[#10b981]/30 bg-[#10b981]/10 px-3 py-1.5 text-[11px] text-[#34d399]">
+                锦鲤组：正向回测（不可与明灯混组）。
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <span className="text-[#8b98a8]">
-                回测锦鲤组合（{activeTraders.length}/{maxTraders} 位 · 网络 HL{" "}
-                {network.toUpperCase()}）
+                回测组合（已选 {activeTraders.length} 位 ·{" "}
+                {groupDirState.groupDir === "reverse"
+                  ? "明灯组"
+                  : groupDirState.groupDir === "forward"
+                    ? "锦鲤组"
+                    : "待选择同类标的"}{" "}
+                · 数据源 MAINNET）
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <select
                   value={addCandidate}
                   onChange={(e) => setAddCandidate(e.target.value)}
-                  disabled={activeTraders.length >= maxTraders}
-                  className="rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1 font-mono text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+                  className="min-w-[160px] max-w-[260px] flex-1 rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1 font-mono text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 >
-                  <option value="">添加锦鲤...</option>
+                  <option value="">
+                    {groupDirState.groupDir === "reverse"
+                      ? "添加同类明灯..."
+                      : groupDirState.groupDir === "forward"
+                        ? "添加同类锦鲤..."
+                        : "添加锦鲤/明灯..."}
+                  </option>
                   {availableToAdd.map((w) => (
                     <option key={w.address} value={w.address}>
-                      {shortenAddress(w.address)} ({w.tier} ·{" "}
-                      {w.copyabilityScore !== null ? w.copyabilityScore.toFixed(1) : "--"})
+                      {shortenAddress(w.address)} ·{" "}
+                      {w.followDirection === "reverse" ? "明灯" : "锦鲤"}
                     </option>
                   ))}
                 </select>
                 <Button
                   variant="secondary"
-                  className="px-2.5 py-1 text-xs"
-                  disabled={!addCandidate || activeTraders.length >= maxTraders}
+                  className="shrink-0 px-2.5 py-1 text-xs"
+                  disabled={!addCandidate || groupDirState.isMixed}
                   onClick={handleAddTrader}
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -426,22 +724,39 @@ export function BacktestPanel({
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {activeTraders.map((addr) => (
-                <span
-                  key={addr}
-                  className="inline-flex items-center gap-1.5 rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-[#e6edf3]"
-                >
-                  {shortenAddress(addr)}
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveTrader(addr)}
-                    aria-label={`移除锦鲤 ${shortenAddress(addr)}`}
-                    className="text-[#8b98a8] hover:text-[#f43f5e] cursor-pointer"
+              {activeTraders.map((addr) => {
+                const dir = directionFor(addr);
+                return (
+                  <span
+                    key={addr}
+                    className="inline-flex items-center gap-1.5 rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-[#e6edf3]"
                   >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
+                    {shortenAddress(addr)}
+                    <span
+                      title={
+                        dir === "reverse"
+                          ? "明灯必须强制反向回测，不可切换为正向"
+                          : "锦鲤正向回测，不可与明灯混组"
+                      }
+                      className={
+                        dir === "reverse"
+                          ? "rounded border border-[#a855f7]/40 bg-[#a855f7]/15 px-1.5 py-0 text-[10px] text-[#d8b4fe]"
+                          : "rounded border border-[#10b981]/35 bg-[#10b981]/10 px-1.5 py-0 text-[10px] text-[#34d399]"
+                      }
+                    >
+                      {dir === "reverse" ? "明灯" : "锦鲤"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveTrader(addr)}
+                      aria-label={`移除 ${shortenAddress(addr)}`}
+                      className="text-[#8b98a8] hover:text-[#f43f5e] cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           </div>
 
@@ -1013,10 +1328,113 @@ export function BacktestPanel({
         </Card>
       </section>
 
+      {/* 历史回测记录列表（用户需求 #2） */}
+      <Card
+        title={`历史回测记录（${historyJobs.length} 条）`}
+        className="!bg-[#11161f] !border-[#1f2937]"
+        action={
+          <div className="flex flex-wrap items-center gap-3 text-[11px]">
+            <label className="inline-flex items-center gap-1.5 text-[#8b98a8]">
+              <span>K 线周期</span>
+              <select
+                value={candleInterval}
+                onChange={(e) => setCandleInterval(e.target.value as "15m" | "1h" | "4h" | "1d")}
+                className="rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[#e6edf3]"
+              >
+                <option value="15m">15m</option>
+                <option value="1h">1h</option>
+                <option value="4h">4h</option>
+                <option value="1d">1d</option>
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-[#8b98a8]">
+              <span>延迟(ms)</span>
+              <input
+                type="number"
+                min="0"
+                max="120000"
+                step="1000"
+                value={executionLatencyMsInput}
+                onChange={(e) => setExecutionLatencyMsInput(e.target.value)}
+                className="w-20 rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono tabular-nums text-[#e6edf3]"
+              />
+            </label>
+            {isLoggedIn && onListRemoteJobs ? (
+              <Button
+                variant="ghost"
+                className="px-2 py-0.5 text-[11px]"
+                disabled={historyLoading}
+                onClick={() => void refreshHistoryJobs()}
+              >
+                {historyLoading ? "刷新中..." : "刷新记录"}
+              </Button>
+            ) : null}
+          </div>
+        }
+      >
+        {!isLoggedIn ? (
+          <p className="text-xs text-[#8b98a8]">
+            请先连接钱包完成 SIWE 登录后查看并回放您的历史回测记录。
+          </p>
+        ) : historyJobs.length === 0 ? (
+          <p className="text-xs text-[#8b98a8]">
+            {historyLoading
+              ? "正在加载历史回测记录..."
+              : "暂无历史回测记录，点击上方「开始回测」创建第一条任务。"}
+          </p>
+        ) : (
+          <div className="max-h-60 overflow-x-auto overflow-y-auto">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead className="border-b border-[#1f2937] text-[11px] text-[#8b98a8]">
+                <tr>
+                  <th className="py-2 pr-2">任务名称</th>
+                  <th className="py-2 px-2">状态</th>
+                  <th className="py-2 px-2 text-right">进度</th>
+                  <th className="py-2 px-2 text-right">已处理事件</th>
+                  <th className="py-2 px-2">创建时间</th>
+                  <th className="py-2 pl-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1f2937]/60">
+                {historyJobs.map((job) => (
+                  <tr
+                    key={job.jobId}
+                    className={
+                      remoteJobId === job.jobId ? "bg-[#2dd4bf]/[0.06]" : "hover:bg-[#171e2b]"
+                    }
+                  >
+                    <td className="py-2 pr-2 font-mono text-[#e6edf3]">{job.name}</td>
+                    <td className="py-2 px-2 text-[#8b98a8]">{job.status}</td>
+                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#e6edf3]">
+                      {job.progressPct.toFixed(0)}%
+                    </td>
+                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#8b98a8]">
+                      {job.processedEvents}/{job.totalEventsEst || "--"}
+                    </td>
+                    <td className="py-2 px-2 font-mono text-[#8b98a8]">
+                      {formatDateTimeShort(job.createdAtMs)}
+                    </td>
+                    <td className="py-2 pl-2 text-right">
+                      <Button
+                        variant="ghost"
+                        className="px-2 py-0.5 text-xs text-[#2dd4bf]"
+                        onClick={() => void handleOpenHistoryJob(job)}
+                      >
+                        {job.status === "running" ? "跟踪进度" : "查看结果"}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
       {/* 布局顺序严格遵照要求：K 线看板与买卖点标记置于下方 */}
       <section data-testid="backtest-kline-section">
         <Card
-          title="K 线看板与买卖点标记"
+          title={`K 线看板与买卖点标记（${klineCoin} · ${candleInterval} · MAINNET）`}
           className="!bg-[#11161f] !border-[#1f2937]"
           action={
             <div className="flex items-center gap-3 text-[11px] text-[#8b98a8]">
@@ -1035,11 +1453,7 @@ export function BacktestPanel({
             </div>
           }
         >
-          <KlineChart candles={[]} markers={markers} height={340} />
-          <p className="mt-2 text-[11px] text-[#8b98a8]">
-            说明：当前后端暂未提供历史 K 线序列接口，回测页展示真实双线权益曲线、交易记录与决策
-            Prompt 详情，绝不生成模拟 K 线或假成交。
-          </p>
+          <KlineChart candles={candles} markers={markers} height={340} />
         </Card>
       </section>
     </div>

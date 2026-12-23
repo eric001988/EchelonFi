@@ -30,6 +30,7 @@ import type {
 import {
   createIdempotencyKey,
   isFullEthAddress,
+  mapImpactScope,
   mapIntelCategory,
   mapIntelSeverity,
   mapIntelTitle,
@@ -229,6 +230,7 @@ interface RawLeaderboardEntry {
   winRate?: string | number;
   profitFactor?: string | number;
   activeCoins?: string[];
+  followDirection?: string;
   status?: string;
   antiCheatPassed?: boolean;
 }
@@ -242,19 +244,47 @@ export interface LeaderboardResult {
 export async function fetchPublicLeaderboard(
   signalNetwork = "NETWORK_MODE_MAINNET",
 ): Promise<LeaderboardResult> {
-  const resp = await callRpc<
-    { signalNetwork: string; pagination: { pageSize: number } },
-    {
-      entries?: RawLeaderboardEntry[];
-      observedAtMs?: string | number;
-      activeRulesetHash?: string;
-    }
-  >(PUBLIC_RADAR_ROUTES.listLeaderboard, {
-    signalNetwork,
-    pagination: { pageSize: 50 },
-  });
+  const allEntries: RawLeaderboardEntry[] = [];
+  const seen = new Set<string>();
+  let cursor = "";
+  let observedAtMs = 0;
+  let activeRulesetHash = "";
 
-  const entries = (resp.entries ?? []).map((entry, idx): WhaleCandidate => {
+  for (let page = 0; page < 5; page++) {
+    const resp = await callRpc<
+      { signalNetwork: string; pagination: { pageSize: number; cursor?: string } },
+      {
+        entries?: RawLeaderboardEntry[];
+        pagination?: { hasMore?: boolean; nextCursor?: string };
+        observedAtMs?: string | number;
+        activeRulesetHash?: string;
+      }
+    >(PUBLIC_RADAR_ROUTES.listLeaderboard, {
+      signalNetwork,
+      pagination: cursor ? { pageSize: 100, cursor } : { pageSize: 100 },
+    });
+    if (page === 0) {
+      observedAtMs = Number(resp.observedAtMs ?? 0);
+      activeRulesetHash = resp.activeRulesetHash ?? "";
+    }
+    for (const entry of resp.entries ?? []) {
+      const key = (entry.maskedAddress ?? "").toLowerCase();
+      if (key && seen.has(key)) {
+        continue;
+      }
+      if (key) {
+        seen.add(key);
+      }
+      allEntries.push(entry);
+    }
+    const next = resp.pagination?.nextCursor ?? "";
+    if (!resp.pagination?.hasMore || !next || next === cursor) {
+      break;
+    }
+    cursor = next;
+  }
+
+  const entries = allEntries.map((entry, idx): WhaleCandidate => {
     const address = entry.maskedAddress ?? `masked-${idx}`;
     const sampleTrades = parseNullableNumber(entry.sampleTrades);
     const trades7d = parseNullableNumber(entry.trades7d);
@@ -264,11 +294,14 @@ export async function fetchPublicLeaderboard(
     const statusRaw = (entry.status ?? "active").toLowerCase();
     const status: "active" | "eliminated" | "paused" =
       statusRaw === "eliminated" ? "eliminated" : statusRaw === "paused" ? "paused" : "active";
+    const followDirection: "forward" | "reverse" =
+      (entry.followDirection ?? "").toLowerCase() === "reverse" ? "reverse" : "forward";
 
     return {
       address,
       isMaskedAddress: !isFullEthAddress(address),
       tier,
+      followDirection,
       style: parseTraderStyle(entry.styleTags),
       trades7d,
       tradesPerDay,
@@ -281,14 +314,14 @@ export async function fetchPublicLeaderboard(
       activeCoins: Array.isArray(entry.activeCoins) ? entry.activeCoins : [],
       status,
       antiCheatPassed: entry.antiCheatPassed !== false,
-      rulesetHash: entry.rulesetHash ?? resp.activeRulesetHash ?? "",
+      rulesetHash: entry.rulesetHash ?? activeRulesetHash,
     };
   });
 
   return {
     entries,
-    observedAtMs: Number(resp.observedAtMs ?? 0),
-    activeRulesetHash: resp.activeRulesetHash ?? "",
+    observedAtMs,
+    activeRulesetHash,
   };
 }
 
@@ -296,50 +329,87 @@ export async function fetchWatchedTraders(
   accessToken: string,
   signalNetwork = "NETWORK_MODE_MAINNET",
 ): Promise<readonly WhaleCandidate[]> {
-  const resp = await callRpc<
-    { signalNetwork: string; watchedOnly: boolean; pagination: { pageSize: number } },
-    {
-      candidates?: Array<{
-        traderAddress?: string;
-        tier?: string;
-        copyabilityScore?: string;
-        returnRatio?: string;
-        maxDrawdownRatio?: string;
-        winRate?: string;
-        profitFactor?: string;
-        styleTags?: string[];
-        antiCheatPassed?: boolean;
-        rulesetHash?: string;
-      }>;
-    }
-  >(
-    APP_RADAR_ROUTES.listWatchedTraders,
-    {
-      signalNetwork,
-      watchedOnly: false,
-      pagination: { pageSize: 50 },
-    },
-    accessToken,
-  );
+  type RawCandidate = {
+    traderAddress?: string;
+    tier?: string;
+    copyabilityScore?: string;
+    returnRatio?: string;
+    maxDrawdownRatio?: string;
+    winRate?: string;
+    profitFactor?: string;
+    styleTags?: string[];
+    antiCheatPassed?: boolean;
+    rulesetHash?: string;
+    trades7d?: string | number;
+    sampleTrades?: string | number;
+    distinctCoins?: number;
+    followDirection?: string;
+    activeCoins?: string[];
+  };
+  const allItems: RawCandidate[] = [];
+  const seen = new Set<string>();
+  let cursor = "";
 
-  return (resp.candidates ?? []).map((item): WhaleCandidate => {
+  for (let page = 0; page < 5; page++) {
+    const resp = await callRpc<
+      {
+        signalNetwork: string;
+        watchedOnly: boolean;
+        pagination: { pageSize: number; cursor?: string };
+      },
+      {
+        candidates?: RawCandidate[];
+        pagination?: { hasMore?: boolean; nextCursor?: string };
+      }
+    >(
+      APP_RADAR_ROUTES.listWatchedTraders,
+      {
+        signalNetwork,
+        watchedOnly: false,
+        pagination: cursor ? { pageSize: 100, cursor } : { pageSize: 100 },
+      },
+      accessToken,
+    );
+    for (const item of resp.candidates ?? []) {
+      const key = (item.traderAddress ?? "").toLowerCase();
+      if (key && seen.has(key)) {
+        continue;
+      }
+      if (key) {
+        seen.add(key);
+      }
+      allItems.push(item);
+    }
+    const next = resp.pagination?.nextCursor ?? "";
+    if (!resp.pagination?.hasMore || !next || next === cursor) {
+      break;
+    }
+    cursor = next;
+  }
+
+  return allItems.map((item): WhaleCandidate => {
     const address = item.traderAddress ?? "";
     const tierRaw = (item.tier ?? "B").toUpperCase();
     const tier: "S" | "A" | "B" = tierRaw === "S" ? "S" : tierRaw === "A" ? "A" : "B";
+    const trades7d = parseNullableNumber(item.trades7d);
+    const sampleTrades = parseNullableNumber(item.sampleTrades);
+    const followDirection: "forward" | "reverse" =
+      (item.followDirection ?? "").toLowerCase() === "reverse" ? "reverse" : "forward";
     return {
       address,
       isMaskedAddress: !isFullEthAddress(address),
       tier,
+      followDirection,
       style: parseTraderStyle(item.styleTags),
-      trades7d: null,
-      tradesPerDay: null,
+      trades7d,
+      tradesPerDay: trades7d !== null ? Number((trades7d / 7).toFixed(1)) : null,
       winRate: parseNullableNumber(item.winRate),
-      sampleTrades: null,
+      sampleTrades,
       profitFactor: item.profitFactor ?? null,
       returnRatio: parseNullableNumber(item.returnRatio),
       maxDrawdownRatio: parseNullableNumber(item.maxDrawdownRatio),
       copyabilityScore: parseNullableNumber(item.copyabilityScore),
-      activeCoins: [],
+      activeCoins: Array.isArray(item.activeCoins) ? item.activeCoins : [],
       status: item.antiCheatPassed === false ? "eliminated" : "active",
       antiCheatPassed: item.antiCheatPassed !== false,
       rulesetHash: item.rulesetHash ?? "",
@@ -508,7 +578,7 @@ export async function fetchAgentHealth(
 export async function requestAgentRenewal(
   accessToken: string,
   accountId: string,
-  executionNetwork = "NETWORK_MODE_MAINNET",
+  executionNetwork = "NETWORK_MODE_TESTNET",
 ): Promise<{ accountId: string; renewState: string }> {
   const resp = await callRpc<
     { accountId: string; executionNetwork: string; idempotencyKey: string },
@@ -548,6 +618,7 @@ export async function fetchMySubscriptions(
         targetTraderAddress?: string;
         signalNetwork?: string;
         executionNetwork?: string;
+        followDirection?: string;
         copyMode?: string;
         allocationUsd?: string;
         fixedMarginUsdc?: string;
@@ -573,6 +644,7 @@ export async function fetchMySubscriptions(
       targetTraderAddress: sub.targetTraderAddress ?? "",
       signalNetwork: sub.signalNetwork,
       executionNetwork: sub.executionNetwork,
+      followDirection: (sub.followDirection ?? "").toLowerCase() === "reverse" ? "reverse" : "forward",
       allocationUsd: Number(sub.allocationUsd ?? 0) || undefined,
       sizingMode,
       fixedMarginUsdc: Number(sub.fixedMarginUsdc ?? 0) || undefined,
@@ -683,7 +755,14 @@ export async function createCopySubscription(
         input.sizingMode === "proportional" ? String(input.proportionalRatio ?? 1) : "",
       maxLeverage: input.maxLeverage,
       stopLossPct: String(input.stopLossPct / 100),
+      ...(input.takeProfitPct !== undefined
+        ? { takeProfitPct: String(input.takeProfitPct / 100) }
+        : {}),
+      ...(input.dailyMaxLossPct !== undefined
+        ? { dailyMaxLossPct: String(input.dailyMaxLossPct / 100) }
+        : {}),
       decisionEnabled: input.decisionEnabled,
+      followDirection: input.followDirection ?? "forward",
       idempotencyKey: createIdempotencyKey("copy-sub"),
     },
     accessToken,
@@ -763,11 +842,17 @@ export async function createBacktestJob(
 
   const slippageBps: 50 | 100 | 150 = params.slippageBps ?? 50;
   const sizingMode = params.sizingMode ?? "fixed_margin";
-  const networkEnum = networkToProtoEnum(params.network ?? "mainnet");
+  // 用户决策 2：历史回测数据统一来自主网，同时在快照里记录执行目标网与周期/延迟。
+  const networkEnum = "NETWORK_MODE_MAINNET";
+  const candleInterval = params.candleInterval ?? "1h";
 
   const jobConfig: Record<string, unknown> = {
     whale_addresses: validWhales,
-    candle_interval: "1h",
+    ...(params.whaleDirections ? { whale_directions: params.whaleDirections } : {}),
+    signal_network: "mainnet",
+    execution_network: params.network ?? "testnet",
+    candle_interval: candleInterval,
+    execution_latency_ms: params.executionLatencyMs ?? 15000,
     initial_equity_usdc: String(params.initialEquityUsd),
     leverage: String(params.leverage ?? 5),
     sizing_mode: sizingMode,
@@ -808,6 +893,98 @@ export async function createBacktestJob(
   return { jobId: resp.job.jobId };
 }
 
+export async function listBacktestJobs(
+  accessToken: string,
+  pageSize = 30,
+): Promise<readonly BacktestJobView[]> {
+  const resp = await callRpc<
+    { pagination: { pageSize: number } },
+    {
+      jobs?: Array<{
+        jobId?: string;
+        name?: string;
+        status?: string;
+        progressPct?: string;
+        processedEvents?: string | number;
+        totalEventsEst?: string | number;
+        summaryMetricsJson?: string;
+        configSnapshotJson?: string;
+        errorMessage?: string;
+        createdAtMs?: string | number;
+        updatedAtMs?: string | number;
+      }>;
+    }
+  >(APP_BACKTEST_ROUTES.listBacktestJobs, { pagination: { pageSize } }, accessToken);
+
+  return (resp.jobs ?? [])
+    .filter((j): j is NonNullable<typeof j> & { jobId: string } => Boolean(j.jobId))
+    .map((job) => ({
+      jobId: job.jobId,
+      name: job.name ?? job.jobId,
+      status: mapBacktestStatus(job.status),
+      progressPct: Math.min(100, Math.max(0, Number(job.progressPct ?? 0))),
+      processedEvents: Number(job.processedEvents ?? 0),
+      totalEventsEst: Number(job.totalEventsEst ?? 0),
+      summaryMetricsJson: job.summaryMetricsJson ?? "",
+      configSnapshotJson: job.configSnapshotJson ?? "",
+      errorMessage: job.errorMessage ?? "",
+      createdAtMs: Number(job.createdAtMs ?? 0),
+      updatedAtMs: Number(job.updatedAtMs ?? 0),
+    }));
+}
+
+export async function fetchMarketCandles(params: {
+  coin: string;
+  interval: string;
+  startMs: number;
+  endMs: number;
+  limit?: number;
+}): Promise<
+  readonly {
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }[]
+> {
+  const resp = await callRpc<
+    {
+      coin: string;
+      interval: string;
+      timeRange: { startMs: number; endMs: number };
+      limit: number;
+    },
+    {
+      candles?: Array<{
+        openTimeMs?: string | number;
+        open?: string;
+        high?: string;
+        low?: string;
+        close?: string;
+        volume?: string;
+      }>;
+    }
+  >("/echelon.public.IntelPublicService/ListCandles", {
+    coin: params.coin,
+    interval: params.interval,
+    timeRange: { startMs: params.startMs, endMs: params.endMs },
+    limit: params.limit ?? 1000,
+  });
+
+  return (resp.candles ?? [])
+    .map((c) => ({
+      time: Math.floor(Number(c.openTimeMs ?? 0) / 1000),
+      open: Number(c.open ?? 0),
+      high: Number(c.high ?? 0),
+      low: Number(c.low ?? 0),
+      close: Number(c.close ?? 0),
+      volume: Number(c.volume ?? 0),
+    }))
+    .filter((c) => c.time > 0 && Number.isFinite(c.open) && c.open > 0);
+}
+
 export async function getBacktestJob(accessToken: string, jobId: string): Promise<BacktestJobView> {
   const resp = await callRpc<
     { jobId: string },
@@ -820,6 +997,7 @@ export async function getBacktestJob(accessToken: string, jobId: string): Promis
         processedEvents?: string | number;
         totalEventsEst?: string | number;
         summaryMetricsJson?: string;
+        configSnapshotJson?: string;
         errorMessage?: string;
         createdAtMs?: string | number;
         updatedAtMs?: string | number;
@@ -840,6 +1018,7 @@ export async function getBacktestJob(accessToken: string, jobId: string): Promis
     processedEvents: Number(job.processedEvents ?? 0),
     totalEventsEst: Number(job.totalEventsEst ?? 0),
     summaryMetricsJson: job.summaryMetricsJson ?? "",
+    configSnapshotJson: job.configSnapshotJson ?? "",
     errorMessage: job.errorMessage ?? "",
     createdAtMs: Number(job.createdAtMs ?? 0),
     updatedAtMs: Number(job.updatedAtMs ?? 0),
@@ -851,33 +1030,59 @@ export async function listBacktestOperations(
   jobId: string,
   initialEquityUsd: number,
 ): Promise<readonly BacktestTradeRecord[]> {
-  const resp = await callRpc<
-    { jobId: string; pagination: { pageSize: number } },
-    {
-      operations?: Array<{
-        seq?: string | number;
-        eventType?: string;
-        coin?: string;
-        action?: string;
-        px?: string;
-        sz?: string;
-        realizedPnlUsdc?: string;
-        feeUsdc?: string;
-        effectiveSlippageBps?: number;
-        payloadJson?: string;
-        createdAtMs?: string | number;
-      }>;
+  type OpRow = {
+    seq?: string | number;
+    eventType?: string;
+    coin?: string;
+    action?: string;
+    px?: string;
+    sz?: string;
+    realizedPnlUsdc?: string;
+    feeUsdc?: string;
+    effectiveSlippageBps?: number;
+    payloadJson?: string;
+    createdAtMs?: string | number;
+  };
+  const allOps: OpRow[] = [];
+  let cursor = "";
+  const MAX_PAGES = 10;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const resp = await callRpc<
+      { jobId: string; pagination: { pageSize: number; cursor?: string } },
+      { operations?: OpRow[]; pagination?: { nextCursor?: string; hasMore?: boolean } }
+    >(
+      APP_BACKTEST_ROUTES.listBacktestOperations,
+      { jobId, pagination: cursor ? { pageSize: 100, cursor } : { pageSize: 100 } },
+      accessToken,
+    );
+    const batch = resp.operations ?? [];
+    allOps.push(...batch);
+    if (!resp.pagination?.hasMore || !resp.pagination.nextCursor || batch.length === 0) {
+      break;
     }
-  >(
-    APP_BACKTEST_ROUTES.listBacktestOperations,
-    { jobId, pagination: { pageSize: 100 } },
-    accessToken,
-  );
+    cursor = resp.pagination.nextCursor;
+  }
+
+  const parseFinite = (val: unknown): number | null => {
+    if (val === null || val === undefined || val === "") {
+      return null;
+    }
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  };
 
   let blindEq = initialEquityUsd;
   let modelEq = initialEquityUsd;
 
-  return (resp.operations ?? []).map((op, idx): BacktestTradeRecord => {
+  const tradeOps = allOps.filter((op) => {
+    const et = (op.eventType ?? "").trim().toLowerCase();
+    if (!et) {
+      return Boolean(op.coin || op.payloadJson);
+    }
+    return et === "trade_simulated";
+  });
+
+  return tradeOps.map((op, idx): BacktestTradeRecord => {
     let payload: Record<string, unknown> = {};
     if (op.payloadJson) {
       try {
@@ -887,21 +1092,38 @@ export async function listBacktestOperations(
       }
     }
 
-    const actionRaw = (op.action ?? String(payload.action ?? "follow")).toLowerCase();
+    const actionRaw = String(
+      payload.model_action ?? op.action ?? payload.action ?? "follow",
+    ).toLowerCase();
     const action: "follow" | "skip" = actionRaw.includes("skip") ? "skip" : "follow";
-    const pnl = Number(op.realizedPnlUsdc ?? payload.realized_pnl_usdc ?? 0);
-    const blindDelta = Number(payload.blind_pnl_usdc ?? pnl);
-    const modelDelta = action === "skip" ? 0 : Number(payload.model_pnl_usdc ?? pnl);
 
-    blindEq = Number(payload.equity_blind_usdc ?? blindEq + blindDelta);
-    modelEq = Number(payload.equity_model_usdc ?? modelEq + modelDelta);
+    // 严禁盲跟回退到 op.realizedPnlUsdc（网关该字段仅填充模型平仓盈亏）
+    const blindDelta =
+      parseFinite(payload.blind_trade_pnl_usdc) ?? parseFinite(payload.blind_pnl_usdc) ?? 0;
+    const modelDelta =
+      parseFinite(payload.model_trade_pnl_usdc) ??
+      parseFinite(payload.model_pnl_usdc) ??
+      (action === "skip" ? 0 : (parseFinite(op.realizedPnlUsdc) ?? 0));
 
-    const createdAtMs = Number(op.createdAtMs ?? 0);
-    const side: "BUY" | "SELL" = String(payload.side ?? op.eventType ?? "")
-      .toUpperCase()
-      .includes("SELL")
-      ? "SELL"
-      : "BUY";
+    blindEq =
+      parseFinite(payload.blind_equity_usdc) ??
+      parseFinite(payload.equity_blind_usdc) ??
+      blindEq + blindDelta;
+    modelEq =
+      parseFinite(payload.model_equity_usdc) ??
+      parseFinite(payload.equity_model_usdc) ??
+      modelEq + modelDelta;
+
+    const payloadTs = parseFinite(payload.timestamp_ms);
+    const executedAtMs =
+      payloadTs !== null && payloadTs > 0 ? payloadTs : Number(op.createdAtMs ?? 0);
+
+    const sideRaw = String(payload.side ?? op.eventType ?? "")
+      .trim()
+      .toUpperCase();
+    const side: "BUY" | "SELL" =
+      sideRaw === "A" || sideRaw === "S" || sideRaw.includes("SELL") ? "SELL" : "BUY";
+
     const rawResp =
       typeof payload.raw_response === "string"
         ? payload.raw_response
@@ -909,7 +1131,24 @@ export async function listBacktestOperations(
           ? JSON.stringify(payload.raw_response, null, 2)
           : op.payloadJson || "{}";
 
-    const band = protoBandToLocal(String(payload.slippage_band ?? ""));
+    const signalPx = parseFinite(payload.signal_px);
+    const blindPx = parseFinite(payload.blind_exec_px);
+    const modelPx = parseFinite(payload.model_exec_px);
+    const opPx = parseFinite(op.px);
+    const price =
+      (signalPx !== null && signalPx > 0 ? signalPx : null) ??
+      (blindPx !== null && blindPx > 0 ? blindPx : null) ??
+      (modelPx !== null && modelPx > 0 ? modelPx : null) ??
+      (opPx !== null && opPx > 0 ? opPx : null) ??
+      0;
+
+    const size =
+      parseFinite(payload.model_position_size) ??
+      parseFinite(payload.blind_position_size) ??
+      parseFinite(op.sz) ??
+      0;
+
+    const band = protoBandToLocal(String(payload.model_slippage_band ?? payload.slippage_band ?? ""));
     const signalId = String(payload.signal_id ?? `bt-sig-${op.seq ?? idx}`);
     const resolvedDecisionId = String(payload.decision_id ?? `bt:${jobId}:${signalId}`);
     const decision: DecisionDetailRecord = {
@@ -922,29 +1161,29 @@ export async function listBacktestOperations(
       maxOpenSlippageBps: Number(op.effectiveSlippageBps ?? payload.max_open_slippage_bps ?? 0),
       cacheHit: Boolean(payload.cache_hit),
       latencyMs: parseNullableNumber(payload.latency_ms),
-      degradedToRuleLayer: Boolean(payload.degraded_to_rule_layer),
+      degradedToRuleLayer: Boolean(payload.model_degraded ?? payload.degraded_to_rule_layer),
       modelName: String(payload.model_name ?? "gemini-decision-2"),
       promptText: String(payload.prompt_text ?? ""),
       responseJson: rawResp,
-      decidedAtMs: createdAtMs,
+      decidedAtMs: executedAtMs,
     };
 
     return {
       seq: Number(op.seq ?? idx + 1),
       tradeId: `${jobId}-${op.seq ?? idx}`,
       traderAddress: String(payload.whale_address ?? payload.trader_address ?? ""),
-      coin: op.coin ?? "--",
+      coin: op.coin ?? String(payload.coin ?? "--"),
       side,
       action,
-      price: Number(op.px ?? 0),
-      size: Number(op.sz ?? 0),
+      price,
+      size,
       pnlWithoutModelUsd: blindDelta,
       pnlWithModelUsd: modelDelta,
       equityBlindUsd: blindEq,
       equityModelUsd: modelEq,
       slippageBps: Number(op.effectiveSlippageBps ?? 0),
-      executedAtMs: createdAtMs,
-      timestampSec: Math.floor(createdAtMs / 1000),
+      executedAtMs,
+      timestampSec: Math.floor(executedAtMs / 1000),
       decision,
     };
   });
@@ -1029,18 +1268,36 @@ export async function fetchMacroIndices(): Promise<readonly MacroIndexItem[]> {
     }
   >(PUBLIC_INTEL_ROUTES.listMacroIndices, { pagination: { pageSize: 10 } });
 
-  return (resp.points ?? []).map((p) => ({
-    indexKey: p.indexKey ?? "",
-    displayName: p.displayName ?? p.indexKey ?? "",
-    value: p.value ?? "--",
-    changeValue: p.changeValue ?? "0",
-    publishedAtMs: Number(p.publishedAtMs ?? 0),
-  }));
+  return (resp.points ?? []).map((p) => {
+    const rawName = p.displayName ?? p.indexKey ?? "";
+    const zhName = rawName
+      .replace("fear_greed_index", "恐惧与贪婪指数")
+      .replace("(Extreme Fear)", "（极度恐惧）")
+      .replace("(Fear)", "（恐惧）")
+      .replace("(Neutral)", "（中性）")
+      .replace("(Greed)", "（贪婪）")
+      .replace("(Extreme Greed)", "（极度贪婪）");
+    return {
+      indexKey: p.indexKey ?? "",
+      displayName: zhName,
+      value: p.value ?? "--",
+      changeValue: p.changeValue ?? "0",
+      publishedAtMs: Number(p.publishedAtMs ?? 0),
+    };
+  });
 }
 
-export async function fetchIntelEvents(): Promise<readonly IntelEventRecord[]> {
+export async function fetchIntelEvents(
+  severityFilter?: string,
+): Promise<readonly IntelEventRecord[]> {
+  const reqBody: { pagination: { pageSize: number }; severityFilter?: string } = {
+    pagination: { pageSize: 50 },
+  };
+  if (severityFilter && severityFilter !== "all") {
+    reqBody.severityFilter = severityFilter;
+  }
   const resp = await callRpc<
-    { pagination: { pageSize: number } },
+    { pagination: { pageSize: number }; severityFilter?: string },
     {
       events?: Array<{
         eventId?: string;
@@ -1052,31 +1309,27 @@ export async function fetchIntelEvents(): Promise<readonly IntelEventRecord[]> {
         publishedAtMs?: string | number;
       }>;
     }
-  >(PUBLIC_INTEL_ROUTES.listAssetCategoryEvents, { pagination: { pageSize: 50 } });
+  >(PUBLIC_INTEL_ROUTES.listAssetCategoryEvents, reqBody);
 
   return (resp.events ?? [])
     .filter((ev) => (ev.eventCategory ?? "").toLowerCase() !== "none")
     .map((ev, idx): IntelEventRecord => {
-      const impactText =
-        ev.impactScope === "market_wide"
-          ? "全市场影响"
-          : ev.impactScope === "major_only"
-            ? "主流币影响"
-            : ev.impactScope || "风险关注";
+      const impactText = mapImpactScope(ev.impactScope);
       const summary =
-        ev.summary?.trim() ||
-        `影响范围：${impactText}，关联资产：${ev.assetLabel || "MARKET"}（脱敏等级 ${ev.severity ?? "0"}）。`;
+        ev.summary && !ev.summary.includes("_rss") && !ev.summary.includes("market_structure_other")
+          ? ev.summary.trim()
+          : `影响范围：${impactText}，关联资产：${ev.assetLabel || "全市场"}（风险等级 ${ev.severity ?? "0"}）。`;
 
       return {
         eventId: ev.eventId ?? `ev-${idx}`,
         category: mapIntelCategory(ev.eventCategory),
         eventCategoryRaw: ev.eventCategory,
-        impactScope: ev.impactScope,
+        impactScope: impactText,
         severity: mapIntelSeverity(ev.severity),
         title: mapIntelTitle(ev.eventCategory, ev.assetLabel),
         summary,
         coins: ev.assetLabel && ev.assetLabel !== "MARKET" ? [ev.assetLabel] : [],
-        source: ev.eventCategory ? `脱敏情报 · ${impactText}` : "脱敏情报源",
+        source: `脱敏情报 · ${impactText}`,
         publishedAtMs: Number(ev.publishedAtMs ?? 0),
       };
     });

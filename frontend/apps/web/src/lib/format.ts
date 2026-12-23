@@ -235,8 +235,35 @@ export function mapIntelTitle(
       return `${asset} 交易所或协议安全事件`;
     case "market_structure_other":
       return `${asset} 市场结构异动`;
+    case "liquidation_cascade":
+      return `${asset} 连环强平异动`;
+    case "macro_rate_cpi":
+      return `${asset} 宏观利率与 CPI 动态`;
+    case "stablecoin_depeg":
+      return `${asset} 稳定币脱锚风险`;
+    case "listing_or_delisting":
+      return `${asset} 币种上下架动态`;
     default:
-      return rawCategory ? `${asset} · ${rawCategory}` : `${asset} 市场风险事件`;
+      return `${asset} 市场风险事件`;
+  }
+}
+
+export function mapImpactScope(rawScope: string | undefined): string {
+  switch ((rawScope ?? "").toLowerCase()) {
+    case "market_wide":
+      return "全市场";
+    case "major_only":
+      return "主流币";
+    case "single_asset_isolated":
+      return "单币种隔离";
+    case "sector_wide":
+      return "板块级";
+    case "venue_scoped":
+      return "交易所级";
+    case "asset_scoped":
+      return "资产级";
+    default:
+      return "局部影响";
   }
 }
 

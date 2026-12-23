@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file echelon/public/intel.proto.
  */
 export const file_echelon_public_intel: GenFile = /*@__PURE__*/
-  fileDesc("ChplY2hlbG9uL3B1YmxpYy9pbnRlbC5wcm90bxIOZWNoZWxvbi5wdWJsaWMimwEKD01hY3JvSW5kZXhQb2ludBIRCglpbmRleF9rZXkYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEg0KBXZhbHVlGAMgASgJEhQKDGNoYW5nZV92YWx1ZRgEIAEoCRIXCg9wdWJsaXNoZWRfYXRfbXMYBSABKAMSIQoZZWZmZWN0aXZlX2F2YWlsYWJsZV9hdF9tcxgGIAEoAyKdAQoXTGlzdE1hY3JvSW5kaWNlc1JlcXVlc3QSHAoKaW5kZXhfa2V5cxgBIAMoCUIIukgFkgECEBQSLQoKdGltZV9yYW5nZRgCIAEoCzIZLmVjaGVsb24uY29tbW9uLlRpbWVSYW5nZRI1CgpwYWdpbmF0aW9uGAMgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QifwoYTGlzdE1hY3JvSW5kaWNlc1Jlc3BvbnNlEi8KBnBvaW50cxgBIAMoCzIfLmVjaGVsb24ucHVibGljLk1hY3JvSW5kZXhQb2ludBIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEi4QEKFkFzc2V0Q2F0ZWdvcnlFdmVudEl0ZW0SEAoIZXZlbnRfaWQYASABKAkSFgoOZXZlbnRfY2F0ZWdvcnkYAiABKAkSEAoIc2V2ZXJpdHkYAyABKAkSFAoMaW1wYWN0X3Njb3BlGAQgASgJEhMKC2Fzc2V0X2xhYmVsGAUgASgJEhMKC3Jpc2tfd2VpZ2h0GAYgASgJEg8KB3N1bW1hcnkYByABKAkSFwoPcHVibGlzaGVkX2F0X21zGAggASgDEiEKGWVmZmVjdGl2ZV9hdmFpbGFibGVfYXRfbXMYCSABKAMixgEKHkxpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVxdWVzdBIcCgpjYXRlZ29yaWVzGAEgAygJQgi6SAWSAQIQEBIgCg9zZXZlcml0eV9maWx0ZXIYAiABKAlCB7pIBHICGBASLQoKdGltZV9yYW5nZRgDIAEoCzIZLmVjaGVsb24uY29tbW9uLlRpbWVSYW5nZRI1CgpwYWdpbmF0aW9uGAQgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QijQEKH0xpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVzcG9uc2USNgoGZXZlbnRzGAEgAygLMiYuZWNoZWxvbi5wdWJsaWMuQXNzZXRDYXRlZ29yeUV2ZW50SXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEiUQoSSW50ZWxDYXRlZ29yeUNvdW50EhYKDmV2ZW50X2NhdGVnb3J5GAEgASgJEg0KBWNvdW50GAIgASgEEhQKDG1heF9zZXZlcml0eRgDIAEoCSJHChZHZXRJbnRlbFN1bW1hcnlSZXF1ZXN0Ei0KCnRpbWVfcmFuZ2UYASABKAsyGS5lY2hlbG9uLmNvbW1vbi5UaW1lUmFuZ2UipAEKF0dldEludGVsU3VtbWFyeVJlc3BvbnNlEhQKDHRvdGFsX2V2ZW50cxgBIAEoBBI7Cg9jYXRlZ29yeV9jb3VudHMYAiADKAsyIi5lY2hlbG9uLnB1YmxpYy5JbnRlbENhdGVnb3J5Q291bnQSHgoWbGF0ZXN0X3B1Ymxpc2hlZF9hdF9tcxgDIAEoAxIWCg5vYnNlcnZlZF9hdF9tcxgEIAEoAzLbAgoSSW50ZWxQdWJsaWNTZXJ2aWNlEmUKEExpc3RNYWNyb0luZGljZXMSJy5lY2hlbG9uLnB1YmxpYy5MaXN0TWFjcm9JbmRpY2VzUmVxdWVzdBooLmVjaGVsb24ucHVibGljLkxpc3RNYWNyb0luZGljZXNSZXNwb25zZRJ6ChdMaXN0QXNzZXRDYXRlZ29yeUV2ZW50cxIuLmVjaGVsb24ucHVibGljLkxpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVxdWVzdBovLmVjaGVsb24ucHVibGljLkxpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVzcG9uc2USYgoPR2V0SW50ZWxTdW1tYXJ5EiYuZWNoZWxvbi5wdWJsaWMuR2V0SW50ZWxTdW1tYXJ5UmVxdWVzdBonLmVjaGVsb24ucHVibGljLkdldEludGVsU3VtbWFyeVJlc3BvbnNlQpkBChJjb20uZWNoZWxvbi5wdWJsaWNCCkludGVsUHJvdG9QAVocZWNoZWxvbmZpL2dlbi9lY2hlbG9uL3B1YmxpY6ICA0VQWKoCDkVjaGVsb24uUHVibGljygIPRWNoZWxvblxQdWJsaWNf4gIbRWNoZWxvblxQdWJsaWNfXEdQQk1ldGFkYXRh6gIPRWNoZWxvbjo6UHVibGljYgZwcm90bzM", [file_buf_validate_validate, file_echelon_common_types]);
+  fileDesc("ChplY2hlbG9uL3B1YmxpYy9pbnRlbC5wcm90bxIOZWNoZWxvbi5wdWJsaWMimwEKD01hY3JvSW5kZXhQb2ludBIRCglpbmRleF9rZXkYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEg0KBXZhbHVlGAMgASgJEhQKDGNoYW5nZV92YWx1ZRgEIAEoCRIXCg9wdWJsaXNoZWRfYXRfbXMYBSABKAMSIQoZZWZmZWN0aXZlX2F2YWlsYWJsZV9hdF9tcxgGIAEoAyKdAQoXTGlzdE1hY3JvSW5kaWNlc1JlcXVlc3QSHAoKaW5kZXhfa2V5cxgBIAMoCUIIukgFkgECEBQSLQoKdGltZV9yYW5nZRgCIAEoCzIZLmVjaGVsb24uY29tbW9uLlRpbWVSYW5nZRI1CgpwYWdpbmF0aW9uGAMgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QifwoYTGlzdE1hY3JvSW5kaWNlc1Jlc3BvbnNlEi8KBnBvaW50cxgBIAMoCzIfLmVjaGVsb24ucHVibGljLk1hY3JvSW5kZXhQb2ludBIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEi4QEKFkFzc2V0Q2F0ZWdvcnlFdmVudEl0ZW0SEAoIZXZlbnRfaWQYASABKAkSFgoOZXZlbnRfY2F0ZWdvcnkYAiABKAkSEAoIc2V2ZXJpdHkYAyABKAkSFAoMaW1wYWN0X3Njb3BlGAQgASgJEhMKC2Fzc2V0X2xhYmVsGAUgASgJEhMKC3Jpc2tfd2VpZ2h0GAYgASgJEg8KB3N1bW1hcnkYByABKAkSFwoPcHVibGlzaGVkX2F0X21zGAggASgDEiEKGWVmZmVjdGl2ZV9hdmFpbGFibGVfYXRfbXMYCSABKAMixgEKHkxpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVxdWVzdBIcCgpjYXRlZ29yaWVzGAEgAygJQgi6SAWSAQIQEBIgCg9zZXZlcml0eV9maWx0ZXIYAiABKAlCB7pIBHICGBASLQoKdGltZV9yYW5nZRgDIAEoCzIZLmVjaGVsb24uY29tbW9uLlRpbWVSYW5nZRI1CgpwYWdpbmF0aW9uGAQgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QijQEKH0xpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVzcG9uc2USNgoGZXZlbnRzGAEgAygLMiYuZWNoZWxvbi5wdWJsaWMuQXNzZXRDYXRlZ29yeUV2ZW50SXRlbRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGEiUQoSSW50ZWxDYXRlZ29yeUNvdW50EhYKDmV2ZW50X2NhdGVnb3J5GAEgASgJEg0KBWNvdW50GAIgASgEEhQKDG1heF9zZXZlcml0eRgDIAEoCSJHChZHZXRJbnRlbFN1bW1hcnlSZXF1ZXN0Ei0KCnRpbWVfcmFuZ2UYASABKAsyGS5lY2hlbG9uLmNvbW1vbi5UaW1lUmFuZ2UipAEKF0dldEludGVsU3VtbWFyeVJlc3BvbnNlEhQKDHRvdGFsX2V2ZW50cxgBIAEoBBI7Cg9jYXRlZ29yeV9jb3VudHMYAiADKAsyIi5lY2hlbG9uLnB1YmxpYy5JbnRlbENhdGVnb3J5Q291bnQSHgoWbGF0ZXN0X3B1Ymxpc2hlZF9hdF9tcxgDIAEoAxIWCg5vYnNlcnZlZF9hdF9tcxgEIAEoAyKIAQoRTWFya2V0Q2FuZGxlUG9pbnQSFAoMb3Blbl90aW1lX21zGAEgASgDEhUKDWNsb3NlX3RpbWVfbXMYAiABKAMSDAoEb3BlbhgDIAEoCRIMCgRoaWdoGAQgASgJEgsKA2xvdxgFIAEoCRINCgVjbG9zZRgGIAEoCRIOCgZ2b2x1bWUYByABKAkiiAEKEkxpc3RDYW5kbGVzUmVxdWVzdBIXCgRjb2luGAEgASgJQgm6SAZyBBABGCASGwoIaW50ZXJ2YWwYAiABKAlCCbpIBnIEEAEYCBItCgp0aW1lX3JhbmdlGAMgASgLMhkuZWNoZWxvbi5jb21tb24uVGltZVJhbmdlEg0KBWxpbWl0GAQgASgNInoKE0xpc3RDYW5kbGVzUmVzcG9uc2USDAoEY29pbhgBIAEoCRIQCghpbnRlcnZhbBgCIAEoCRIPCgduZXR3b3JrGAMgASgJEjIKB2NhbmRsZXMYBCADKAsyIS5lY2hlbG9uLnB1YmxpYy5NYXJrZXRDYW5kbGVQb2ludDKzAwoSSW50ZWxQdWJsaWNTZXJ2aWNlEmUKEExpc3RNYWNyb0luZGljZXMSJy5lY2hlbG9uLnB1YmxpYy5MaXN0TWFjcm9JbmRpY2VzUmVxdWVzdBooLmVjaGVsb24ucHVibGljLkxpc3RNYWNyb0luZGljZXNSZXNwb25zZRJ6ChdMaXN0QXNzZXRDYXRlZ29yeUV2ZW50cxIuLmVjaGVsb24ucHVibGljLkxpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVxdWVzdBovLmVjaGVsb24ucHVibGljLkxpc3RBc3NldENhdGVnb3J5RXZlbnRzUmVzcG9uc2USYgoPR2V0SW50ZWxTdW1tYXJ5EiYuZWNoZWxvbi5wdWJsaWMuR2V0SW50ZWxTdW1tYXJ5UmVxdWVzdBonLmVjaGVsb24ucHVibGljLkdldEludGVsU3VtbWFyeVJlc3BvbnNlElYKC0xpc3RDYW5kbGVzEiIuZWNoZWxvbi5wdWJsaWMuTGlzdENhbmRsZXNSZXF1ZXN0GiMuZWNoZWxvbi5wdWJsaWMuTGlzdENhbmRsZXNSZXNwb25zZUKZAQoSY29tLmVjaGVsb24ucHVibGljQgpJbnRlbFByb3RvUAFaHGVjaGVsb25maS9nZW4vZWNoZWxvbi9wdWJsaWOiAgNFUFiqAg5FY2hlbG9uLlB1YmxpY8oCD0VjaGVsb25cUHVibGljX+ICG0VjaGVsb25cUHVibGljX1xHUEJNZXRhZGF0YeoCD0VjaGVsb246OlB1YmxpY2IGcHJvdG8z", [file_buf_validate_validate, file_echelon_common_types]);
 
 /**
  * PIT 脱敏宏观指数数据点。
@@ -320,6 +320,123 @@ export const GetIntelSummaryResponseSchema: GenMessage<GetIntelSummaryResponse> 
   messageDesc(file_echelon_public_intel, 8);
 
 /**
+ * 公开 K 线柱数据点（仅来自 mainnet v_candles_dedup 已收盘 K 线）。
+ *
+ * @generated from message echelon.public.MarketCandlePoint
+ */
+export type MarketCandlePoint = Message<"echelon.public.MarketCandlePoint"> & {
+  /**
+   * @generated from field: int64 open_time_ms = 1;
+   */
+  openTimeMs: bigint;
+
+  /**
+   * @generated from field: int64 close_time_ms = 2;
+   */
+  closeTimeMs: bigint;
+
+  /**
+   * @generated from field: string open = 3;
+   */
+  open: string;
+
+  /**
+   * @generated from field: string high = 4;
+   */
+  high: string;
+
+  /**
+   * @generated from field: string low = 5;
+   */
+  low: string;
+
+  /**
+   * @generated from field: string close = 6;
+   */
+  close: string;
+
+  /**
+   * @generated from field: string volume = 7;
+   */
+  volume: string;
+};
+
+/**
+ * Describes the message echelon.public.MarketCandlePoint.
+ * Use `create(MarketCandlePointSchema)` to create a new message.
+ */
+export const MarketCandlePointSchema: GenMessage<MarketCandlePoint> = /*@__PURE__*/
+  messageDesc(file_echelon_public_intel, 9);
+
+/**
+ * 查询历史已收盘 K 线请求。
+ *
+ * @generated from message echelon.public.ListCandlesRequest
+ */
+export type ListCandlesRequest = Message<"echelon.public.ListCandlesRequest"> & {
+  /**
+   * @generated from field: string coin = 1;
+   */
+  coin: string;
+
+  /**
+   * @generated from field: string interval = 2;
+   */
+  interval: string;
+
+  /**
+   * @generated from field: echelon.common.TimeRange time_range = 3;
+   */
+  timeRange?: TimeRange;
+
+  /**
+   * @generated from field: uint32 limit = 4;
+   */
+  limit: number;
+};
+
+/**
+ * Describes the message echelon.public.ListCandlesRequest.
+ * Use `create(ListCandlesRequestSchema)` to create a new message.
+ */
+export const ListCandlesRequestSchema: GenMessage<ListCandlesRequest> = /*@__PURE__*/
+  messageDesc(file_echelon_public_intel, 10);
+
+/**
+ * 查询历史已收盘 K 线响应。
+ *
+ * @generated from message echelon.public.ListCandlesResponse
+ */
+export type ListCandlesResponse = Message<"echelon.public.ListCandlesResponse"> & {
+  /**
+   * @generated from field: string coin = 1;
+   */
+  coin: string;
+
+  /**
+   * @generated from field: string interval = 2;
+   */
+  interval: string;
+
+  /**
+   * @generated from field: string network = 3;
+   */
+  network: string;
+
+  /**
+   * @generated from field: repeated echelon.public.MarketCandlePoint candles = 4;
+   */
+  candles: MarketCandlePoint[];
+};
+
+/**
+ * Describes the message echelon.public.ListCandlesResponse.
+ * Use `create(ListCandlesResponseSchema)` to create a new message.
+ */
+export const ListCandlesResponseSchema: GenMessage<ListCandlesResponse> = /*@__PURE__*/
+  messageDesc(file_echelon_public_intel, 11);
+
+/**
  * 公开情报服务（免登录只读，严格基于 PIT 脱敏视图）。
  *
  * @generated from service echelon.public.IntelPublicService
@@ -354,6 +471,16 @@ export const IntelPublicService: GenService<{
     methodKind: "unary";
     input: typeof GetIntelSummaryRequestSchema;
     output: typeof GetIntelSummaryResponseSchema;
+  },
+  /**
+   * 查询主网已收盘历史 K 线序列（供回测与复盘图表渲染）。
+   *
+   * @generated from rpc echelon.public.IntelPublicService.ListCandles
+   */
+  listCandles: {
+    methodKind: "unary";
+    input: typeof ListCandlesRequestSchema;
+    output: typeof ListCandlesResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_echelon_public_intel, 0);

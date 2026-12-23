@@ -556,6 +556,34 @@ func (s *Service) VaultForceRotateAgent(ctx context.Context, req *connect.Reques
 	// 纯非托管模式：生成一对全新的 180d 待签名无提币权交易 Agent，由前端唤起用户主钱包亲签 ApproveAgent。
 	if s.core.Privy() == nil {
 		now := s.now().UTC()
+		// 若当前已有链上生效的 Agent，先检查避免用户取消签名导致可用 Agent 被误置 superseded。
+		if current, cErr := s.repo.GetActiveAgentKey(ctx, acc.ID, network); cErr == nil && current != nil && current.ValidUntil.After(now) && s.core.Chain() != nil {
+			if onChain, _ := s.core.Chain().HasExtraAgent(ctx, acc.Address, current.AgentAddress, network); onChain {
+				lease, acquired, lErr := s.repo.AcquireRenewLease(ctx, acc.ID, network, actor, now, now.Add(DefaultLeaseTTL))
+				if lErr != nil {
+					return nil, rpcError(connect.CodeInternal, errors.New("failed to acquire agent rotate lease"))
+				}
+				if !acquired {
+					return nil, rpcError(connect.CodeAlreadyExists, ErrLeaseBusy)
+				}
+				var fence uint64
+				if lease.FenceToken > 0 {
+					fence = uint64(lease.FenceToken)
+				}
+				return connect.NewResponse(&internalpb.VaultForceRotateAgentResponse{
+					AccountId:  acc.ID,
+					RenewState: "active_agent_preserved_pending_signature",
+					FenceToken: fence,
+					Receipt: &common.AsyncTaskReceipt{
+						TaskId:        req.Msg.GetIdempotencyKey(),
+						Scope:         "agent_rotate",
+						Status:        common.AsyncTaskStatus_ASYNC_TASK_STATUS_PENDING,
+						AcceptedAtMs:  now.UnixMilli(),
+						CorrelationId: req.Msg.GetActor(),
+					},
+				}), nil
+			}
+		}
 		lease, acquired, lErr := s.repo.AcquireRenewLease(ctx, acc.ID, network, actor, now, now.Add(DefaultLeaseTTL))
 		if lErr != nil {
 			return nil, rpcError(connect.CodeInternal, errors.New("failed to acquire agent rotate lease"))
@@ -563,6 +591,12 @@ func (s *Service) VaultForceRotateAgent(ctx context.Context, req *connect.Reques
 		if !acquired {
 			return nil, rpcError(connect.CodeAlreadyExists, ErrLeaseBusy)
 		}
+		released := false
+		defer func() {
+			if !released {
+				_ = s.repo.MarkRenewFailed(context.WithoutCancel(ctx), acc.ID, actor, lease.FenceToken, lease.Attempts+1, now, "rotate_aborted", false, now)
+			}
+		}()
 		agentAddr, privKeyHex, genErr := vaultcore.GenerateAgentKeyPair()
 		if genErr != nil {
 			return nil, rpcError(connect.CodeInternal, errors.New("failed to generate replacement agent key"))
@@ -573,7 +607,7 @@ func (s *Service) VaultForceRotateAgent(ctx context.Context, req *connect.Reques
 			return nil, rpcError(connect.CodeInternal, errors.New("failed to encrypt replacement agent key"))
 		}
 		validUntil := now.Add(s.cfg.AgentTTL)
-		agentName := fmt.Sprintf("echelon-%s-%d", network, now.Unix())
+		agentName := buildShortAgentName(network, agentAddr)
 		if _, repErr := s.repo.ReplaceActiveAgent(ctx, ReplaceActiveAgentParams{
 			AccountID:           acc.ID,
 			AccountAddress:      acc.Address,
@@ -592,6 +626,7 @@ func (s *Service) VaultForceRotateAgent(ctx context.Context, req *connect.Reques
 			}
 			return nil, rpcError(connect.CodeInternal, errors.New("failed to persist replacement agent key"))
 		}
+		released = true
 		var fence uint64
 		if lease.FenceToken > 0 {
 			fence = uint64(lease.FenceToken)
@@ -659,7 +694,7 @@ func (s *Service) ensureInitialNonCustodialAgent(ctx context.Context, acc Accoun
 	}
 
 	validUntil := now.Add(s.cfg.AgentTTL)
-	agentName := fmt.Sprintf("echelon-%s-init", acc.Network)
+	agentName := buildShortAgentName(acc.Network, agentAddr)
 	if existing != nil {
 		lease, acquired, lErr := s.repo.AcquireRenewLease(ctx, acc.ID, acc.Network, "vault-init", now, now.Add(DefaultLeaseTTL))
 		if lErr != nil || !acquired {
@@ -703,6 +738,18 @@ func (s *Service) ensureInitialNonCustodialAgent(ctx context.Context, acc Accoun
 		return AgentKey{}, rpcError(connect.CodeInternal, errors.New("failed to persist initial agent key"))
 	}
 	return saved, nil
+}
+
+func buildShortAgentName(network, agentAddr string) string {
+	netTag := "tn"
+	if strings.EqualFold(strings.TrimSpace(network), NetworkMainnet) {
+		netTag = "mn"
+	}
+	suffix := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(agentAddr)), "0x")
+	if len(suffix) > 6 {
+		suffix = suffix[:6]
+	}
+	return fmt.Sprintf("ech-%s-%s", netTag, suffix)
 }
 
 func networkModeToString(mode common.NetworkMode) (string, error) {

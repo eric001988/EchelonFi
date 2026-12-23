@@ -20,6 +20,7 @@ type EngineSubscription struct {
 	ExecutionNetwork     string
 	Status               string
 	CopyMode             string
+	FollowDirection      string
 	FixedMarginUsdc      decimal.Decimal
 	ProportionalRatio    decimal.Decimal
 	MaxLeverage          int32
@@ -220,6 +221,7 @@ type CreateSubscriptionParams struct {
 	SignalNetwork        string
 	ExecutionNetwork     string
 	CopyMode             string
+	FollowDirection      string
 	FixedMarginUsdc      decimal.Decimal
 	ProportionalRatio    decimal.Decimal
 	MaxLeverage          int32
@@ -433,6 +435,10 @@ func (s *Store) CreateSubscription(ctx context.Context, arg CreateSubscriptionPa
 	if err != nil {
 		return EngineSubscription{}, err
 	}
+	dir := arg.FollowDirection
+	if dir == "" {
+		dir = "forward"
+	}
 	row, err := s.Queries(ctx).CreateSubscription(ctx, sqlcdb.CreateSubscriptionParams{
 		UserID:               uid,
 		CopyAccountID:        aid,
@@ -441,6 +447,7 @@ func (s *Store) CreateSubscription(ctx context.Context, arg CreateSubscriptionPa
 		SignalNetwork:        arg.SignalNetwork,
 		ExecutionNetwork:     arg.ExecutionNetwork,
 		CopyMode:             arg.CopyMode,
+		FollowDirection:      dir,
 		FixedMarginUsdc:      arg.FixedMarginUsdc,
 		ProportionalRatio:    arg.ProportionalRatio,
 		MaxLeverage:          arg.MaxLeverage,
@@ -1268,6 +1275,7 @@ func toEngineSubscription(r sqlcdb.EngineSubscription) EngineSubscription {
 		ExecutionNetwork:     r.ExecutionNetwork,
 		Status:               r.Status,
 		CopyMode:             r.CopyMode,
+		FollowDirection:      r.FollowDirection,
 		FixedMarginUsdc:      r.FixedMarginUsdc,
 		ProportionalRatio:    r.ProportionalRatio,
 		MaxLeverage:          r.MaxLeverage,

@@ -6,6 +6,7 @@ import (
 
 	"echelonfi/internal/model/ch"
 	"echelonfi/pkg/hlsdk"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -67,6 +68,10 @@ type TradersRuntimeConfig struct {
 	DiscoverMinFills24h int
 	DiscoverLimit       int
 	WriteBatchRows      int
+	L2Enabled           bool
+	L2Interval          time.Duration
+	L2BatchSize         int
+	L2Concurrency       int
 }
 
 func defaultTradersRuntimeConfig() TradersRuntimeConfig {
@@ -80,6 +85,10 @@ func defaultTradersRuntimeConfig() TradersRuntimeConfig {
 		DiscoverMinFills24h: 5,
 		DiscoverLimit:       200,
 		WriteBatchRows:      200,
+		L2Enabled:           true,
+		L2Interval:          45 * time.Second,
+		L2BatchSize:         16,
+		L2Concurrency:       4,
 	}
 }
 
@@ -93,6 +102,10 @@ type tradersRuntimeOverrides struct {
 	DiscoverMinFills24h *int  `json:"discover_min_fills_24h,omitempty"`
 	DiscoverLimit       *int  `json:"discover_limit,omitempty"`
 	WriteBatchRows      *int  `json:"write_batch_rows,omitempty"`
+	L2Enabled           *bool `json:"l2_enabled,omitempty"`
+	L2IntervalSec       *int  `json:"l2_interval_sec,omitempty"`
+	L2BatchSize         *int  `json:"l2_batch_size,omitempty"`
+	L2Concurrency       *int  `json:"l2_concurrency,omitempty"`
 }
 
 // ExtendedCHStore 抽象资金费率与交易者 4 张 ClickHouse 表的批量写入及候选发现查询。
@@ -106,11 +119,40 @@ type ExtendedCHStore interface {
 	ListRecentTraderFillAddresses(ctx context.Context, network string, limit int) ([]string, error)
 }
 
+// L2ResultInput 封装候选地址 L2 userFees+portfolio 预筛结果回写参数。
+type L2ResultInput struct {
+	Address          string
+	BackfillStatus   string // l2_passed | l2_pruned
+	TakerRatio       *float64
+	AntiCheatStatus  string
+	AntiCheatReasons []string
+	MetricsSnapshot  map[string]any
+	PriorityScore    float64
+}
+
 // TraderRegistryStore 抽象 PG radar 候选池与目标交易者列表读写契约。
 type TraderRegistryStore interface {
 	ListSyncTargetTraders(ctx context.Context, network string, limit int32) ([]string, error)
+	ListCandidatesForL2Check(ctx context.Context, network string, limit int32) ([]string, error)
+	MarkCandidateL2Result(ctx context.Context, network string, res L2ResultInput) error
 	UpsertDiscoveredCandidate(ctx context.Context, network string, cand ch.DiscoveredTrader, source string) error
+	BatchUpsertDiscoveredCandidates(ctx context.Context, network string, cands []DiscoveredCandidateInput) (int, error)
 	MarkCandidateBackfilled(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32) error
+}
+
+// DiscoveredCandidateInput 统一抽象实时成交切片、官榜 Leaderboard 与 Vaults 批量入库候选条目。
+type DiscoveredCandidateInput struct {
+	Address          string
+	DiscoverySource  string
+	FirstSeenMs      int64
+	LastSeenMs       int64
+	FillCount24h     int32
+	ActiveMinutes24h int32
+	DistinctCoins24h int32
+	NotionalUSD24h   decimal.Decimal
+	MaxSingleNtlUSD  decimal.Decimal
+	TakerRatio       *float64
+	PriorityScore    float64
 }
 
 // ExtendedMarketSource 抽象 Hyperliquid 资金费率、交易者成交/资金费/账本与持仓快照只读拉取契约。
@@ -120,4 +162,6 @@ type ExtendedMarketSource interface {
 	UserFundingPaginated(ctx context.Context, user string, startMs, endMs int64, maxPages int) ([]hlsdk.UserFundingRecord, error)
 	UserNonFundingLedgerUpdatesPaginated(ctx context.Context, user string, startMs, endMs int64, maxPages int) ([]hlsdk.UserLedgerUpdate, error)
 	FetchPositionSnapshot(ctx context.Context, network, trader string, nowMs int64) (ch.TraderPositionSnapshotRow, error)
+	FetchUserFees(ctx context.Context, trader string) (hlsdk.UserFeesResponse, error)
+	FetchPortfolio(ctx context.Context, trader string) (hlsdk.PortfolioResponse, error)
 }

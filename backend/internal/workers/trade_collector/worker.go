@@ -364,7 +364,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		w.runCandleLoop(syncCtx)
 	}()
 	if w.extCH != nil && w.extSource != nil {
-		syncWG.Add(2)
+		syncWG.Add(4)
 		go func() {
 			defer syncWG.Done()
 			w.runFundingLoop(syncCtx)
@@ -372,6 +372,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		go func() {
 			defer syncWG.Done()
 			w.runTraderLoop(syncCtx)
+		}()
+		go func() {
+			defer syncWG.Done()
+			w.runLeaderboardDiscoveryLoop(syncCtx)
+		}()
+		go func() {
+			defer syncWG.Done()
+			w.runL2PrefilterLoop(syncCtx)
 		}()
 	}
 

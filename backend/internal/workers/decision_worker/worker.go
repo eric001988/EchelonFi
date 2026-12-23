@@ -130,24 +130,24 @@ func Run(ctx context.Context, cfg Config, deps Deps, logger *slog.Logger) error 
 		return nil
 	}
 
-	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), worker.cfg.DrainTimeout)
-	defer cancelDrain()
-	return worker.RunLoops(ctx, drainCtx)
+	return worker.RunLoops(ctx, context.WithoutCancel(ctx))
 }
 
 // RunLoops 启动主评估消费循环与可选配置热更新监听循环。
-func (w *Worker) RunLoops(fetchCtx, drainCtx context.Context) error {
+func (w *Worker) RunLoops(fetchCtx, baseDrainCtx context.Context) error {
 	var loopWG sync.WaitGroup
 	if w.deps.ConfigConsumer != nil {
 		loopWG.Add(1)
 		go func() {
 			defer loopWG.Done()
-			w.runConfigLoop(fetchCtx, drainCtx)
+			w.runConfigLoop(fetchCtx, baseDrainCtx)
 		}()
 	}
 
-	w.runEvalLoop(fetchCtx, drainCtx)
+	w.runEvalLoop(fetchCtx, baseDrainCtx)
 	loopWG.Wait()
+	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(baseDrainCtx), w.cfg.DrainTimeout)
+	defer cancelDrain()
 	return w.Drain(drainCtx)
 }
 

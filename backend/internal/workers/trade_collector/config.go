@@ -132,7 +132,7 @@ func DefaultConfig() Config {
 func LoadConfigFromEnv() (Config, error) {
 	cfg := DefaultConfig()
 	cfg.InstanceID = config.String("TRADE_COLLECTOR_INSTANCE_ID", cfg.InstanceID)
-	cfg.Network = strings.ToLower(config.String("TRADE_COLLECTOR_NETWORK", cfg.Network))
+	cfg.Network = strings.ToLower(config.String("TRADE_COLLECTOR_NETWORK", config.String("SIGNAL_NETWORK", cfg.Network)))
 
 	netMode := hlsdk.NetworkMainnet
 	if cfg.Network == string(hlsdk.NetworkTestnet) {

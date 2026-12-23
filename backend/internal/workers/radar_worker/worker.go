@@ -66,10 +66,11 @@ func New(cfg Config, deps Deps, logger *slog.Logger) *Worker {
 	rs := DefaultRuleset()
 	w.runtimeCfg.Store(&RuntimeConfig{
 		Network:             cfg.Network,
-		ConfigDigest:        computeRuntimeDigest(cfg.Network, rs, cfg.LookbackDays, cfg.RescoreInterval, cfg.MaxCandidatesPerRun),
+		ConfigDigest:        computeRuntimeDigest(cfg.Network, rs, cfg.LookbackDays, cfg.RescoreInterval, cfg.MaxCandidatesPerRun, cfg.Concurrency),
 		LookbackDays:        cfg.LookbackDays,
 		RescoreInterval:     cfg.RescoreInterval,
 		MaxCandidatesPerRun: cfg.MaxCandidatesPerRun,
+		Concurrency:         cfg.Concurrency,
 		Ruleset:             rs,
 		LoadedAt:            deps.Now().UTC(),
 	})
@@ -110,6 +111,7 @@ func (w *Worker) ReloadConfig(ctx context.Context) (*RuntimeConfig, error) {
 	lookbackDays := w.cfg.LookbackDays
 	rescoreInterval := w.cfg.RescoreInterval
 	maxCandidates := w.cfg.MaxCandidatesPerRun
+	concurrency := w.cfg.Concurrency
 
 	rawOverride, ovErr := w.deps.Store.GetActiveRuntimeConfigJSON(ctx, RuntimeConfigNamespace)
 	if ovErr != nil {
@@ -129,14 +131,18 @@ func (w *Worker) ReloadConfig(ctx context.Context) (*RuntimeConfig, error) {
 		if ov.MaxCandidatesPerRun > 0 {
 			maxCandidates = ov.MaxCandidatesPerRun
 		}
+		if ov.Concurrency > 0 {
+			concurrency = min(ov.Concurrency, MaxBlindSimConcurrency)
+		}
 	}
 
 	next := &RuntimeConfig{
 		Network:             w.cfg.Network,
-		ConfigDigest:        computeRuntimeDigest(w.cfg.Network, rs, lookbackDays, rescoreInterval, maxCandidates),
+		ConfigDigest:        computeRuntimeDigest(w.cfg.Network, rs, lookbackDays, rescoreInterval, maxCandidates, concurrency),
 		LookbackDays:        lookbackDays,
 		RescoreInterval:     rescoreInterval,
 		MaxCandidatesPerRun: maxCandidates,
+		Concurrency:         concurrency,
 		Ruleset:             rs,
 		LoadedAt:            w.deps.Now().UTC(),
 	}
@@ -149,6 +155,7 @@ func (w *Worker) ReloadConfig(ctx context.Context) (*RuntimeConfig, error) {
 			slog.Int("min_trades_7d", next.Ruleset.PreFilterConfig.MinTrades7d),
 			slog.Int("lookback_days", next.LookbackDays),
 			slog.Int("rescore_interval_sec", int(next.RescoreInterval.Seconds())),
+			slog.Int("concurrency", next.Concurrency),
 		)
 	}
 	return next, nil
@@ -168,6 +175,7 @@ func (w *Worker) RescoreOnce(ctx context.Context, cmd RescoreCommand) (RescoreRe
 		w.mRuns.Inc()
 	}
 
+	startAt := time.Now()
 	rc := w.runtimeCfg.Load()
 	network := strings.TrimSpace(cmd.Network)
 	if network == "" {
@@ -189,43 +197,167 @@ func (w *Worker) RescoreOnce(ctx context.Context, cmd RescoreCommand) (RescoreRe
 
 	report := RescoreReport{RulesetHash: rc.Ruleset.RulesetHash}
 	if len(candidates) == 0 {
+		report.DurationMs = time.Since(startAt).Milliseconds()
 		return report, nil
 	}
 
-	var errs []error
-	for _, cand := range candidates {
-		if ctx.Err() != nil {
-			errs = append(errs, fmt.Errorf("rescore interrupted: %w", ctx.Err()))
-			break
+	candleFromMs := asOfMs - int64(35*24*60*60*1000)
+
+	var existingWhitelisted map[string]string
+	if wlReader, ok := w.deps.Store.(WhitelistedReader); ok && wlReader != nil {
+		var wErr error
+		existingWhitelisted, wErr = wlReader.ListWhitelistedDirections(ctx)
+		if wErr != nil {
+			w.logger.Warn("load existing whitelisted directions failed, hysteresis fallback disabled for this round",
+				slog.String("error", wErr.Error()),
+			)
 		}
-		evalRes, evalErr := w.evaluateAndPersistOne(ctx, cand, network, fromMs, asOfMs, rc)
-		if evalErr != nil {
-			report.Failed++
+	}
+
+	var candlesByCoin map[string][]CandleBar
+	if barReader, ok := w.deps.CHReader.(CandleBarReader); ok && barReader != nil {
+		var cErr error
+		candlesByCoin, cErr = barReader.QueryMarketCandles1hForRadar(ctx, network, candleFromMs, asOfMs)
+		if cErr != nil {
 			if w.mErrors != nil {
 				w.mErrors.Inc()
 			}
-			errs = append(errs, fmt.Errorf("rescore %s: %w", cand.Address, evalErr))
-			continue
-		}
-		report.Evaluated++
-		switch evalRes.Status {
-		case WhaleStatusWhitelisted:
-			report.Whitelisted++
-			if w.mWhitelisted != nil {
-				w.mWhitelisted.Inc()
-			}
-		case WhaleStatusEliminated:
-			report.Eliminated++
-			if w.mEliminated != nil {
-				w.mEliminated.Inc()
-			}
-		default:
-			report.Candidates++
-		}
-		if w.mEvaluated != nil {
-			w.mEvaluated.Inc()
+			return report, fmt.Errorf("load 1h candles for radar blind sim: %w", cErr)
 		}
 	}
+
+	var fetch15m Fetch15mCandlesFn
+	if c15mReader, ok := w.deps.CHReader.(Candle15mReader); ok && c15mReader != nil {
+		var (
+			c15mMu    sync.Mutex
+			c15mCache = make(map[string][]CandleBar, 128)
+		)
+		fetch15m = func(coins []string) (map[string][]CandleBar, error) {
+			if len(coins) == 0 {
+				return nil, nil
+			}
+			c15mMu.Lock()
+			defer c15mMu.Unlock()
+			missing := make([]string, 0, len(coins))
+			for _, c := range coins {
+				if _, hit := c15mCache[c]; !hit {
+					missing = append(missing, c)
+				}
+			}
+			if len(missing) > 0 {
+				const chunkSize = 24
+				for s := 0; s < len(missing); s += chunkSize {
+					e := min(s+chunkSize, len(missing))
+					chunk := missing[s:e]
+					loaded, lErr := c15mReader.QueryMarketCandles15mForCoins(ctx, network, chunk, candleFromMs, asOfMs)
+					if lErr != nil {
+						return nil, lErr
+					}
+					for _, c := range chunk {
+						c15mCache[c] = loaded[c] // 空切片也缓存，避免反复查询缺数据币种
+					}
+				}
+			}
+			out := make(map[string][]CandleBar, len(coins))
+			for _, c := range coins {
+				if bars := c15mCache[c]; len(bars) > 0 {
+					out[c] = bars
+				}
+			}
+			return out, nil
+		}
+	}
+
+	workerCount := rc.Concurrency
+	if workerCount <= 0 {
+		workerCount = DefaultBlindSimConcurrency
+	}
+	if workerCount > MaxBlindSimConcurrency {
+		workerCount = MaxBlindSimConcurrency
+	}
+	if workerCount > len(candidates) {
+		workerCount = len(candidates)
+	}
+
+	jobCh := make(chan TraderCandidate, len(candidates))
+	for _, cand := range candidates {
+		jobCh <- cand
+	}
+	close(jobCh)
+
+	var (
+		mu   sync.Mutex
+		errs []error
+		pwg  sync.WaitGroup
+	)
+	pwg.Add(workerCount)
+	for range workerCount {
+		go func() {
+			defer pwg.Done()
+			for cand := range jobCh {
+				if ctx.Err() != nil {
+					mu.Lock()
+					errs = append(errs, fmt.Errorf("rescore interrupted: %w", ctx.Err()))
+					mu.Unlock()
+					return
+				}
+				existingDir := existingWhitelisted[strings.ToLower(strings.TrimSpace(cand.Address))]
+				evalRes, evalErr := w.evaluateAndPersistOne(ctx, cand, network, fromMs, asOfMs, rc, candlesByCoin, fetch15m, existingDir)
+				if evalErr != nil {
+					if w.mErrors != nil {
+						w.mErrors.Inc()
+					}
+					mu.Lock()
+					report.Failed++
+					errs = append(errs, fmt.Errorf("rescore %s: %w", cand.Address, evalErr))
+					mu.Unlock()
+					continue
+				}
+				mu.Lock()
+				report.Evaluated++
+				if evalRes.BlindTested {
+					report.L3Passed++
+				}
+				if evalRes.Precision15mChecked {
+					report.Precision15mChecked++
+				}
+				switch evalRes.Status {
+				case WhaleStatusWhitelisted:
+					report.Whitelisted++
+					if evalRes.HysteresisRetained {
+						report.Retained++
+					}
+					if evalRes.FollowDirection == FollowDirectionReverse {
+						report.ReverseBeacon++
+					} else if evalRes.FollowDirection == FollowDirectionForward {
+						report.ForwardKoi++
+					}
+					if w.mWhitelisted != nil {
+						w.mWhitelisted.Inc()
+					}
+				case WhaleStatusDemoted:
+					report.Demoted++
+					report.Eliminated++
+					if w.mEliminated != nil {
+						w.mEliminated.Inc()
+					}
+				case WhaleStatusEliminated:
+					report.Eliminated++
+					if w.mEliminated != nil {
+						w.mEliminated.Inc()
+					}
+				default:
+					report.Candidates++
+				}
+				mu.Unlock()
+				if w.mEvaluated != nil {
+					w.mEvaluated.Inc()
+				}
+			}
+		}()
+	}
+	pwg.Wait()
+	report.DurationMs = time.Since(startAt).Milliseconds()
 
 	if report.Evaluated > 0 && w.deps.Publisher != nil {
 		if pubErr := w.publishScoredEvent(ctx, network, rc, report, asOfMs); pubErr != nil {
@@ -272,6 +404,9 @@ func (w *Worker) evaluateAndPersistOne(
 	network string,
 	fromMs, asOfMs int64,
 	rc *RuntimeConfig,
+	candles1h map[string][]CandleBar,
+	fetch15m Fetch15mCandlesFn,
+	existingDir string,
 ) (EvaluationResult, error) {
 	var (
 		fills     []TraderFill
@@ -295,7 +430,7 @@ func (w *Worker) evaluateAndPersistOne(
 		}
 	}
 
-	evalRes := EvaluateTrader(cand, fills, fundings, snapshots, rc, asOfMs)
+	evalRes := EvaluateTraderWithOptions(cand, fills, fundings, snapshots, candles1h, fetch15m, existingDir, rc, asOfMs)
 	if w.deps.Store == nil {
 		return evalRes, nil
 	}
@@ -327,14 +462,21 @@ func (w *Worker) evaluateAndPersistOne(
 
 func (w *Worker) publishScoredEvent(ctx context.Context, network string, rc *RuntimeConfig, report RescoreReport, asOfMs int64) error {
 	evt := RadarScoredEvent{
-		Network:      network,
-		RulesetHash:  rc.Ruleset.RulesetHash,
-		ConfigDigest: rc.ConfigDigest,
-		Evaluated:    report.Evaluated,
-		Whitelisted:  report.Whitelisted,
-		Candidates:   report.Candidates,
-		Eliminated:   report.Eliminated,
-		ScoredAtMs:   asOfMs,
+		Network:             network,
+		RulesetHash:         rc.Ruleset.RulesetHash,
+		ConfigDigest:        rc.ConfigDigest,
+		Evaluated:           report.Evaluated,
+		L3Passed:            report.L3Passed,
+		Precision15mChecked: report.Precision15mChecked,
+		Whitelisted:         report.Whitelisted,
+		ForwardKoi:          report.ForwardKoi,
+		ReverseBeacon:       report.ReverseBeacon,
+		Retained:            report.Retained,
+		Demoted:             report.Demoted,
+		Candidates:          report.Candidates,
+		Eliminated:          report.Eliminated,
+		DurationMs:          report.DurationMs,
+		ScoredAtMs:          asOfMs,
 	}
 	payload, err := json.Marshal(evt)
 	if err != nil {
@@ -404,6 +546,7 @@ func (w *Worker) runLoop(ctx context.Context) error {
 		slog.String("version", buildinfo.Version),
 		slog.Duration("rescore_interval", curInterval),
 		slog.Duration("config_reload_interval", w.cfg.ConfigReloadInterval),
+		slog.Int("concurrency", w.CurrentConfig().Concurrency),
 		slog.Int("hard_min_trades_7d", HardMinTrades7d),
 	)
 
@@ -427,10 +570,18 @@ func (w *Worker) runLoop(ctx context.Context) error {
 		if err != nil && !errors.Is(err, model.ErrDraining) && ctx.Err() == nil {
 			w.logger.Warn("scheduled radar rescore completed with errors",
 				slog.Int("evaluated", report.Evaluated),
+				slog.Int("l3_passed", report.L3Passed),
+				slog.Int("precision_15m_checked", report.Precision15mChecked),
 				slog.Int("whitelisted", report.Whitelisted),
+				slog.Int("forward_koi", report.ForwardKoi),
+				slog.Int("reverse_beacon", report.ReverseBeacon),
+				slog.Int("retained", report.Retained),
+				slog.Int("demoted", report.Demoted),
 				slog.Int("candidates", report.Candidates),
 				slog.Int("eliminated", report.Eliminated),
 				slog.Int("failed", report.Failed),
+				slog.Int("concurrency", w.CurrentConfig().Concurrency),
+				slog.Int64("duration_ms", report.DurationMs),
 				slog.String("error", err.Error()),
 			)
 			return
@@ -438,10 +589,18 @@ func (w *Worker) runLoop(ctx context.Context) error {
 		if err == nil && ctx.Err() == nil {
 			w.logger.Info("scheduled radar rescore completed",
 				slog.Int("evaluated", report.Evaluated),
+				slog.Int("l3_passed", report.L3Passed),
+				slog.Int("precision_15m_checked", report.Precision15mChecked),
 				slog.Int("whitelisted", report.Whitelisted),
+				slog.Int("forward_koi", report.ForwardKoi),
+				slog.Int("reverse_beacon", report.ReverseBeacon),
+				slog.Int("retained", report.Retained),
+				slog.Int("demoted", report.Demoted),
 				slog.Int("candidates", report.Candidates),
 				slog.Int("eliminated", report.Eliminated),
 				slog.Int("failed", report.Failed),
+				slog.Int("concurrency", w.CurrentConfig().Concurrency),
+				slog.Int64("duration_ms", report.DurationMs),
 				slog.String("ruleset_hash", report.RulesetHash),
 			)
 		}
@@ -562,19 +721,21 @@ func decodeRescoreCommand(raw []byte) RescoreCommand {
 	return cmd
 }
 
-func computeRuntimeDigest(network string, rs FilterRuleset, lookbackDays int, interval time.Duration, maxCandidates int) string {
+func computeRuntimeDigest(network string, rs FilterRuleset, lookbackDays int, interval time.Duration, maxCandidates, concurrency int) string {
 	raw := MarshalRawJSON(struct {
 		Network       string `json:"network"`
 		RulesetHash   string `json:"ruleset_hash"`
 		LookbackDays  int    `json:"lookback_days"`
 		IntervalSec   int    `json:"interval_sec"`
 		MaxCandidates int    `json:"max_candidates"`
+		Concurrency   int    `json:"concurrency"`
 	}{
 		Network:       network,
 		RulesetHash:   rs.RulesetHash,
 		LookbackDays:  lookbackDays,
 		IntervalSec:   int(interval / time.Second),
 		MaxCandidates: maxCandidates,
+		Concurrency:   concurrency,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:8])

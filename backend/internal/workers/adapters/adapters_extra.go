@@ -113,11 +113,43 @@ func (a *TradeCollectorPGAdapter) ListSyncTargetTraders(ctx context.Context, net
 	return a.Store.ListAllSyncTargetTraders(ctx, network, limit)
 }
 
+// ListCandidatesForL2Check 列出待进行 L2 userFees+portfolio 预筛的候选地址。
+func (a *TradeCollectorPGAdapter) ListCandidatesForL2Check(ctx context.Context, network string, limit int32) ([]string, error) {
+	return a.Store.ListCandidatesForL2Check(ctx, network, limit)
+}
+
+// MarkCandidateL2Result 回写候选 L2 预筛结论、反作弊初筛原因、指标快照与优先级。
+func (a *TradeCollectorPGAdapter) MarkCandidateL2Result(ctx context.Context, network string, res trade_collector.L2ResultInput) error {
+	reasonsRaw, err := json.Marshal(res.AntiCheatReasons)
+	if err != nil || res.AntiCheatReasons == nil {
+		reasonsRaw = []byte("[]")
+	}
+	metricsRaw, err := json.Marshal(res.MetricsSnapshot)
+	if err != nil || res.MetricsSnapshot == nil {
+		metricsRaw = []byte("{}")
+	}
+	return a.Store.MarkTraderCandidateL2Result(ctx, pg.MarkTraderCandidateL2ResultParams{
+		Network:          network,
+		Address:          strings.ToLower(strings.TrimSpace(res.Address)),
+		BackfillStatus:   res.BackfillStatus,
+		StreamTakerRatio: res.TakerRatio,
+		AntiCheatStatus:  res.AntiCheatStatus,
+		AntiCheatReasons: reasonsRaw,
+		MetricsSnapshot:  metricsRaw,
+		PriorityScore:    res.PriorityScore,
+	})
+}
+
 // UpsertDiscoveredCandidate 幂等写入全网成交切片漏斗发现的活跃候选交易者。
 func (a *TradeCollectorPGAdapter) UpsertDiscoveredCandidate(ctx context.Context, network string, cand ch.DiscoveredTrader, source string) error {
 	priority := float64(cand.FillCount)
 	if ntl, ok := cand.TotalNotionalUSD.Float64(); ok && ntl > 0 {
 		priority = ntl
+	}
+	var takerRatio *float64
+	if cand.TakerRatio > 0 {
+		tr := cand.TakerRatio
+		takerRatio = &tr
 	}
 	_, err := a.Store.UpsertTraderCandidate(ctx, pg.UpsertTraderCandidateParams{
 		Network:                network,
@@ -130,6 +162,7 @@ func (a *TradeCollectorPGAdapter) UpsertDiscoveredCandidate(ctx context.Context,
 		StreamDistinctCoins24h: int32(min(cand.DistinctCoins, 2_000_000_000)), //nolint:gosec // 已做上限裁剪
 		StreamNotionalUsd24h:   cand.TotalNotionalUSD,
 		StreamMaxSingleNtlUsd:  cand.MaxSingleNtlUSD,
+		StreamTakerRatio:       takerRatio,
 		PriorityScore:          priority,
 		BackfillStatus:         "discovered",
 	})
@@ -137,6 +170,40 @@ func (a *TradeCollectorPGAdapter) UpsertDiscoveredCandidate(ctx context.Context,
 		return fmt.Errorf("upsert discovered candidate: %w", err)
 	}
 	return nil
+}
+
+// BatchUpsertDiscoveredCandidates 按分块事务批量幂等写入官榜、金库或实时切片发现的候选交易者。
+func (a *TradeCollectorPGAdapter) BatchUpsertDiscoveredCandidates(ctx context.Context, network string, cands []trade_collector.DiscoveredCandidateInput) (int, error) {
+	if len(cands) == 0 {
+		return 0, nil
+	}
+	params := make([]pg.UpsertTraderCandidateParams, 0, len(cands))
+	for _, c := range cands {
+		addr := strings.ToLower(strings.TrimSpace(c.Address))
+		if len(addr) != 42 || !strings.HasPrefix(addr, "0x") {
+			continue
+		}
+		src := strings.TrimSpace(c.DiscoverySource)
+		if src == "" {
+			src = "trades_slice_funnel"
+		}
+		params = append(params, pg.UpsertTraderCandidateParams{
+			Network:                network,
+			Address:                addr,
+			DiscoverySource:        src,
+			FirstSeenMs:            c.FirstSeenMs,
+			LastSeenMs:             c.LastSeenMs,
+			StreamFillCount24h:     c.FillCount24h,
+			StreamActiveMinutes24h: c.ActiveMinutes24h,
+			StreamDistinctCoins24h: c.DistinctCoins24h,
+			StreamNotionalUsd24h:   c.NotionalUSD24h,
+			StreamMaxSingleNtlUsd:  c.MaxSingleNtlUSD,
+			StreamTakerRatio:       c.TakerRatio,
+			PriorityScore:          c.PriorityScore,
+			BackfillStatus:         "discovered",
+		})
+	}
+	return a.Store.BatchUpsertTraderCandidates(ctx, params)
 }
 
 // MarkCandidateBackfilled 推进候选交易者状态至 'backfilled'。

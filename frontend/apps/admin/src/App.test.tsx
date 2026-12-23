@@ -62,7 +62,7 @@ describe("admin 治理控制台：6 大模块导航与渲染", () => {
         "research-bundle",
         "system.disks 双口径磁盘水位监控",
         "system.parts 表行数与压缩比",
-        "371 币全量同步监控",
+        "全量币种全量同步监控",
       ],
     },
     {
@@ -102,7 +102,7 @@ describe("admin 治理控制台：6 大模块导航与渲染", () => {
       tokens: [
         "运维告警事件列表",
         "DLQ_EVENTS",
-        "30d Agent 过期倒计时健康表",
+        "180d Agent 过期倒计时健康表",
         "强制轮换",
         "零私钥 / 零密文物理隔离展示",
       ],
@@ -266,7 +266,7 @@ describe("情报热配置与 DLQ 重放交互契约", () => {
   });
 });
 
-describe("30d Agent 健康表无敏感字段红线", () => {
+describe("180d Agent 健康表无敏感字段红线", () => {
   it("拒绝并阻断任何私钥/密文/助记词字段", () => {
     const leaked = {
       accountId: "acct-bad",

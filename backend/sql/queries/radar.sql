@@ -29,12 +29,12 @@ RETURNING *;
 
 -- name: UpsertWhale :one
 INSERT INTO radar.whales (
-    address, source, status, tier, style_tag, score, copyability_score,
+    address, source, status, tier, follow_direction, style_tag, score, copyability_score,
     anti_cheat_status, pnl_90d_usdc, win_rate, retention_rate_60s,
     max_drawdown, avg_leverage, ruleset_hash, demotion_reason, metrics_snapshot, updated_at
 )
 VALUES (
-    LOWER($1), $2, $3, $4, sqlc.narg('style_tag'), sqlc.narg('score'), sqlc.narg('copyability_score'),
+    LOWER($1), $2, $3, $4, $7, sqlc.narg('style_tag'), sqlc.narg('score'), sqlc.narg('copyability_score'),
     $5, sqlc.narg('pnl_90d_usdc'), sqlc.narg('win_rate'), sqlc.narg('retention_rate_60s'),
     sqlc.narg('max_drawdown'), sqlc.narg('avg_leverage'), sqlc.narg('ruleset_hash'), sqlc.narg('demotion_reason'), $6, NOW()
 )
@@ -42,6 +42,7 @@ ON CONFLICT (address) DO UPDATE
 SET source = EXCLUDED.source,
     status = EXCLUDED.status,
     tier = EXCLUDED.tier,
+    follow_direction = EXCLUDED.follow_direction,
     style_tag = EXCLUDED.style_tag,
     score = EXCLUDED.score,
     copyability_score = EXCLUDED.copyability_score,
@@ -71,8 +72,16 @@ LIMIT $3 OFFSET $4;
 SELECT * FROM radar.whales
 WHERE (cardinality($1::text[]) = 0 OR status = ANY($1::text[]))
   AND ($2::text = '' OR tier = $2)
-ORDER BY copyability_score DESC NULLS LAST, score DESC NULLS LAST
+ORDER BY ABS(COALESCE(pnl_90d_usdc, 0)) DESC, updated_at DESC
 LIMIT $3 OFFSET $4;
+
+-- name: ListWhalesByStatusesFilter :many
+SELECT * FROM radar.whales
+WHERE (cardinality($1::text[]) = 0 OR status = ANY($1::text[]))
+  AND ($2::text = '' OR tier = $2)
+  AND ($3::text = '' OR follow_direction = $3)
+ORDER BY ABS(COALESCE(pnl_90d_usdc, 0)) DESC, updated_at DESC
+LIMIT $4 OFFSET $5;
 
 -- name: ListFilterRulesets :many
 SELECT * FROM radar.filter_rulesets
@@ -95,20 +104,20 @@ VALUES (
 )
 ON CONFLICT (network, address) DO UPDATE
 SET last_seen_ms = GREATEST(radar.trader_candidates.last_seen_ms, EXCLUDED.last_seen_ms),
-    stream_fill_count_24h = EXCLUDED.stream_fill_count_24h,
-    stream_active_minutes_24h = EXCLUDED.stream_active_minutes_24h,
-    stream_distinct_coins_24h = EXCLUDED.stream_distinct_coins_24h,
-    stream_notional_usd_24h = EXCLUDED.stream_notional_usd_24h,
-    stream_max_single_ntl_usd = EXCLUDED.stream_max_single_ntl_usd,
-    stream_taker_ratio = EXCLUDED.stream_taker_ratio,
-    priority_score = EXCLUDED.priority_score,
+    stream_fill_count_24h = GREATEST(radar.trader_candidates.stream_fill_count_24h, EXCLUDED.stream_fill_count_24h),
+    stream_active_minutes_24h = GREATEST(radar.trader_candidates.stream_active_minutes_24h, EXCLUDED.stream_active_minutes_24h),
+    stream_distinct_coins_24h = GREATEST(radar.trader_candidates.stream_distinct_coins_24h, EXCLUDED.stream_distinct_coins_24h),
+    stream_notional_usd_24h = GREATEST(radar.trader_candidates.stream_notional_usd_24h, EXCLUDED.stream_notional_usd_24h),
+    stream_max_single_ntl_usd = GREATEST(radar.trader_candidates.stream_max_single_ntl_usd, EXCLUDED.stream_max_single_ntl_usd),
+    stream_taker_ratio = COALESCE(EXCLUDED.stream_taker_ratio, radar.trader_candidates.stream_taker_ratio),
+    priority_score = GREATEST(radar.trader_candidates.priority_score, EXCLUDED.priority_score),
     updated_at = NOW()
 RETURNING *;
 
 -- name: ListTraderCandidatesByQueue :many
 SELECT * FROM radar.trader_candidates
 WHERE network = $1 AND backfill_status = $2
-ORDER BY priority_score DESC
+ORDER BY last_evaluated_at ASC NULLS FIRST, priority_score DESC
 LIMIT $3;
 
 -- name: UpdateTraderCandidateEvaluation :one
@@ -167,17 +176,65 @@ SET backfill_status = CASE
     fills_truncated = radar.trader_candidates.fills_truncated OR $6::boolean,
     updated_at = NOW();
 
+-- name: ListCandidatesForL2Check :many
+SELECT address::text AS address
+FROM radar.trader_candidates
+WHERE network = $1
+  AND (
+      backfill_status = 'discovered'
+      OR (backfill_status = 'l2_pruned' AND updated_at < NOW() - INTERVAL '7 days')
+  )
+ORDER BY
+  CASE WHEN backfill_status = 'discovered' THEN 0 ELSE 1 END ASC,
+  priority_score DESC,
+  first_seen_ms ASC
+LIMIT $2;
+
+-- name: MarkTraderCandidateL2Result :exec
+UPDATE radar.trader_candidates
+SET backfill_status = $3,
+    stream_taker_ratio = COALESCE(sqlc.narg('stream_taker_ratio'), stream_taker_ratio),
+    anti_cheat_status = CASE WHEN $4::text <> '' THEN $4::text ELSE anti_cheat_status END,
+    anti_cheat_reasons = CASE WHEN $5::jsonb IS NOT NULL THEN $5::jsonb ELSE anti_cheat_reasons END,
+    metrics_snapshot = COALESCE(metrics_snapshot, '{}'::jsonb) || COALESCE($6::jsonb, '{}'::jsonb),
+    priority_score = CASE WHEN $7::double precision > 0 THEN $7::double precision ELSE priority_score END,
+    updated_at = NOW()
+WHERE network = $1
+  AND address = LOWER($2)
+  AND backfill_status IN ('discovered', 'queued', 'l2_checking', 'l2_pruned');
+
 -- name: ListAllSyncTargetTraders :many
 SELECT addr::text AS address FROM (
-    SELECT address AS addr,
-           CASE WHEN backfill_status IN ('discovered', 'queued', 'l2_passed', 'backfilling') THEN 0 ELSE 2 END AS prio,
-           priority_score AS weight
-    FROM radar.trader_candidates
-    WHERE network = $1 AND backfill_status <> 'excluded_pre_filter'
+    SELECT c.address AS addr,
+           0 AS prio,
+           c.priority_score AS weight
+    FROM radar.trader_candidates c
+    WHERE c.network = $1
+      AND c.backfill_status IN ('l2_passed', 'backfilling')
     UNION ALL
-    SELECT address AS addr, 1 AS prio, COALESCE(score, 0) AS weight
-    FROM radar.whales
-    WHERE status <> 'eliminated'
+    SELECT w.address AS addr,
+           CASE
+               WHEN COALESCE(sw.updated_at, TO_TIMESTAMP(0)) < NOW() - INTERVAL '10 minutes' THEN 1
+               ELSE 3
+           END AS prio,
+           -EXTRACT(EPOCH FROM COALESCE(sw.updated_at, TO_TIMESTAMP(0)))::double precision AS weight
+    FROM radar.whales w
+    LEFT JOIN collector.sync_watermarks sw
+      ON sw.task_type = 'hl_trader_fills'
+     AND sw.network = $1
+     AND sw.scope_key = w.address
+    WHERE w.status = 'whitelisted'
+    UNION ALL
+    SELECT c.address AS addr,
+           2 AS prio,
+           -EXTRACT(EPOCH FROM COALESCE(sw.updated_at, c.updated_at, TO_TIMESTAMP(0)))::double precision AS weight
+    FROM radar.trader_candidates c
+    LEFT JOIN collector.sync_watermarks sw
+      ON sw.task_type = 'hl_trader_fills'
+     AND sw.network = $1
+     AND sw.scope_key = c.address
+    WHERE c.network = $1
+      AND c.backfill_status = 'backfilled'
 ) t
 GROUP BY addr
 ORDER BY min(prio) ASC, max(weight) DESC, addr ASC

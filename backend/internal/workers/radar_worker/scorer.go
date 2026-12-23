@@ -29,7 +29,7 @@ func DefaultRuleset() FilterRuleset {
 			MaxSpotPerpHedgeRatio:    0.70,
 			MinAbsNetDeltaForHedge:   0.15,
 			MaxWashFlipRatio:         0.60,
-			MaxFundingDominance:      0.50,
+			MaxFundingDominance:      0.35,
 			MaxMakerRatioForMM:       0.85,
 			MaxMartingaleAddRatio:    0.45,
 			MaxUnrealizedLossRatio:   -0.35,
@@ -208,12 +208,43 @@ func classifyCandidateStyle(distinctCoins int, styleTag string, washFlipRatio fl
 	}
 }
 
-// EvaluateTrader 对单个候选交易者执行活跃度硬过滤、反作弊检测、有限指标计算与风格打标。
+// Fetch15mCandlesFn 为可选回调：按币种列表按需加载 15m 永续 K 线用于 L4 精验。
+type Fetch15mCandlesFn func(coins []string) (map[string][]CandleBar, error)
+
+// EvaluateTrader 对单个候选交易者执行活跃度硬过滤、反作弊检测、有限指标计算与风格打标（无外部 K 线）。
 func EvaluateTrader(
 	cand TraderCandidate,
 	fills []TraderFill,
 	fundings []FundingPayment,
 	snapshots []PositionSnapshot,
+	rc *RuntimeConfig,
+	asOfMs int64,
+) EvaluationResult {
+	return EvaluateTraderWithOptions(cand, fills, fundings, snapshots, nil, nil, "", rc, asOfMs)
+}
+
+// EvaluateTraderWithCandles 执行 L3 结构性去噪与 L4 1h 盲跟矩阵验证。
+func EvaluateTraderWithCandles(
+	cand TraderCandidate,
+	fills []TraderFill,
+	fundings []FundingPayment,
+	snapshots []PositionSnapshot,
+	candlesByCoin map[string][]CandleBar,
+	rc *RuntimeConfig,
+	asOfMs int64,
+) EvaluationResult {
+	return EvaluateTraderWithOptions(cand, fills, fundings, snapshots, candlesByCoin, nil, "", rc, asOfMs)
+}
+
+// EvaluateTraderWithOptions 执行完整 L3 去噪 + L4(1h 初筛 -> 15m+资金费精验) + 双阈值迟滞保级裁决。
+func EvaluateTraderWithOptions(
+	cand TraderCandidate,
+	fills []TraderFill,
+	fundings []FundingPayment,
+	snapshots []PositionSnapshot,
+	candles1h map[string][]CandleBar,
+	fetch15m Fetch15mCandlesFn,
+	existingDir string,
 	rc *RuntimeConfig,
 	asOfMs int64,
 ) EvaluationResult {
@@ -246,6 +277,7 @@ func EvaluateTrader(
 		takerCount     int
 		makerCount     int
 		distinctCoins  = make(map[string]struct{})
+		coinNotional   = make(map[string]float64)
 		earliestMs     int64
 		latestMs       int64
 		washFlipCount  int
@@ -272,6 +304,7 @@ func EvaluateTrader(
 		}
 		if f.Coin != "" {
 			distinctCoins[f.Coin] = struct{}{}
+			coinNotional[f.Coin] += math.Abs(f.NotionalUSD)
 		}
 		totalNotional += math.Abs(f.NotionalUSD)
 		totalFees += f.Fee
@@ -434,13 +467,34 @@ func EvaluateTrader(
 	}
 	expectancy30sBps := finiteClamp(expectancy15sBps-1.5, -5000, 5000)
 
-	// 反作弊与硬性活跃度门禁判定
+	// 按成交额取 Top 5 活跃币种
+	activeCoins := topCoinsByNotional(coinNotional, 5)
+
+	// 第一关：结构性不可跟单 & 僵尸空壳过滤（命中任意一条直接淘汰）
 	antiCheatStatus := AntiCheatPassed
-	reasons := make([]string, 0, 4)
+	reasons := make([]string, 0, 6)
 
 	if trades7d < rs.PreFilterConfig.MinTrades7d {
 		antiCheatStatus = AntiCheatRejectedInactive
 		reasons = append(reasons, "inactive_below_20_trades_7d")
+	}
+	if rs.PreFilterConfig.MinClosedTrades > 0 && closedTrades < rs.PreFilterConfig.MinClosedTrades {
+		if antiCheatStatus == AntiCheatPassed {
+			antiCheatStatus = AntiCheatRejectedLuckySparse
+		}
+		reasons = append(reasons, "closed_trades_below_min")
+	}
+	if rs.PreFilterConfig.MinAccountValueUSDC > 0 && lastAccountValue < rs.PreFilterConfig.MinAccountValueUSDC {
+		if antiCheatStatus == AntiCheatPassed {
+			antiCheatStatus = AntiCheatRejectedInactive
+		}
+		reasons = append(reasons, "account_value_below_min")
+	}
+	if rs.PreFilterConfig.MinNotionalUSD90d > 0 && totalNotional < rs.PreFilterConfig.MinNotionalUSD90d {
+		if antiCheatStatus == AntiCheatPassed {
+			antiCheatStatus = AntiCheatRejectedInactive
+		}
+		reasons = append(reasons, "notional_90d_below_min")
 	}
 	if maxSpotPerpHedge >= rs.AntiCheatThresholds.MaxSpotPerpHedgeRatio ||
 		(hasNetDelta && minAbsNetDelta <= rs.AntiCheatThresholds.MinAbsNetDeltaForHedge && len(snapshots) > 0) {
@@ -467,56 +521,23 @@ func EvaluateTrader(
 		}
 		reasons = append(reasons, "market_maker_rebate_fingerprint")
 	}
-	if martingaleAddRatio >= rs.AntiCheatThresholds.MaxMartingaleAddRatio && addCount >= 3 {
-		if antiCheatStatus == AntiCheatPassed {
-			antiCheatStatus = AntiCheatRejectedFloatingLoss
-		}
-		reasons = append(reasons, "high_martingale_add_ratio")
-	}
-	if minUnrealizedRatio <= rs.AntiCheatThresholds.MaxUnrealizedLossRatio {
-		if antiCheatStatus == AntiCheatPassed {
-			antiCheatStatus = AntiCheatRejectedFloatingLoss
-		}
-		reasons = append(reasons, "deep_floating_loss")
-	}
 
-	// 反扛单强化门禁（消除“S 级高胜率扛单幻觉”与 VIP 费率假盈利）：
+	// 计算双向扣除普通跟单摩擦（单边 6.5 bps = 4.5 taker + 2.0 滑点）后的边际期望与抗误杀风险统计
+	forwardEdgeBps := 0.0
+	reverseEdgeBps := 0.0
+	if totalNotional > 0 {
+		forwardEdgeBps = finiteClamp((realizedPnL/totalNotional)*10000.0-6.5, -5000, 5000)
+		reverseEdgeBps = finiteClamp((-realizedPnL/totalNotional)*10000.0-6.5, -5000, 5000)
+	}
+	takerFeeAdjustedEdgeBps := forwardEdgeBps
 	openToCloseRatio := 0.0
 	if closedTrades > 0 {
 		openToCloseRatio = finiteSanitize(float64(pureOpenCount) / float64(closedTrades))
 	}
 	lossAsymmetryRatio := computeBatchLossAsymmetry(closedBatches)
-	// 普通跟单者承受双边 13 bps（4.5 taker + 2.0 slip 每边）真实摩擦
-	takerFeeAdjustedEdgeBps := 0.0
-	if totalNotional > 0 {
-		takerFeeAdjustedEdgeBps = finiteClamp((realizedPnL/totalNotional)*10000.0-6.5, -5000, 5000)
-	}
-	if rs.AntiCheatThresholds.MaxOpenToCloseRatio > 0 && closedTrades >= 10 && openToCloseRatio > rs.AntiCheatThresholds.MaxOpenToCloseRatio {
-		if antiCheatStatus == AntiCheatPassed {
-			antiCheatStatus = AntiCheatRejectedFloatingLoss
-		}
-		reasons = append(reasons, "high_open_to_close_bagholder")
-	}
-	if rs.AntiCheatThresholds.MaxLossAsymmetryRatio > 0 && lossCount > 0 && winCount >= 5 && lossAsymmetryRatio > rs.AntiCheatThresholds.MaxLossAsymmetryRatio {
-		if antiCheatStatus == AntiCheatPassed {
-			antiCheatStatus = AntiCheatRejectedFloatingLoss
-		}
-		reasons = append(reasons, "severe_loss_asymmetry_bagholder")
-	}
-	if rs.AntiCheatThresholds.MinLossesForReliableEdge > 0 && closedTrades >= 20 && lossCount < rs.AntiCheatThresholds.MinLossesForReliableEdge {
-		if antiCheatStatus == AntiCheatPassed {
-			antiCheatStatus = AntiCheatRejectedLuckySparse
-		}
-		reasons = append(reasons, "insufficient_loss_samples_unverified")
-	}
-	if rs.AntiCheatThresholds.RequirePositiveTakerEdge && totalNotional > 0 && closedTrades >= 10 && takerFeeAdjustedEdgeBps <= 0 {
-		if antiCheatStatus == AntiCheatPassed {
-			antiCheatStatus = AntiCheatRejectedMM
-		}
-		reasons = append(reasons, "non_positive_taker_adjusted_edge")
-	}
+	p90LossAsymmetry, maxLossShare := computeLossDistributionStats(closedBatches)
 
-	// 计算综合评分与可跟单评分（均严格归一化到 [0, 100]）
+	// 计算综合参考分与风格标签（评分不再用于拦人入榜，仅作内部字段兼容与研究参考）
 	pfNorm := finiteClamp(profitFactor/rs.AntiCheatThresholds.MaxProfitFactorCap, 0, 1)
 	ddNorm := finiteClamp(1.0-maxDrawdown, 0, 1)
 	expNorm := finiteClamp((expectancy15sBps+20.0)/60.0, 0, 1)
@@ -528,46 +549,136 @@ func EvaluateTrader(
 		100,
 	)
 	score := finiteClamp((winRate*40.0)+(pfNorm*35.0)+(ddNorm*25.0), 0, 100)
-
-	// 交易风格标签（aggressive / balanced / conservative）
 	styleTag := ClassifyTradingStyle(avgLeverage, maxDrawdown, takerRatio, rs.StyleClassifierConfig)
 	candStyleTag := classifyCandidateStyle(len(distinctCoins), styleTag, washFlipRatio)
 
-	// 状态与分层判定：任一反作弊或 <20 笔命中直接淘汰，严禁进入活跃锦鲤池
+	// 第二关（L4）：1h 初筛 -> 15m+资金费精验 + 路线 2 双模式 + 跨期去极值 + 双阈值迟滞保级
 	status := WhaleStatusEliminated
 	tier := WhaleTierEliminated
+	followDirection := FollowDirectionNone
 	demotionReason := ""
+	fillsTruncated := cand.FillsTruncated || totalFills >= 2000
+	blindTested := false
+	hysteresisRetained := false
+	precision15mChecked := false
+	var blindSummary BlindSimSummary
+	verifiedModes := []string{}
+
 	if antiCheatStatus != AntiCheatPassed {
+		if existingDir != "" {
+			status = WhaleStatusDemoted
+		}
 		demotionReason = strings.Join(reasons, ",")
 	} else {
-		switch {
-		case copyabilityScore >= 75 && closedTrades >= rs.PreFilterConfig.MinClosedTrades && netPnL > 0:
-			status = WhaleStatusWhitelisted
-			tier = WhaleTierS
-		case copyabilityScore >= 60 && closedTrades >= rs.PreFilterConfig.MinClosedTrades && netPnL >= 0:
-			status = WhaleStatusWhitelisted
-			tier = WhaleTierA
-		default:
-			status = WhaleStatusCandidate
-			tier = WhaleTierB
+		isMartingale := martingaleAddRatio >= rs.AntiCheatThresholds.MaxMartingaleAddRatio && addCount >= 3
+		isDeepFloatLoss := minUnrealizedRatio <= rs.AntiCheatThresholds.MaxUnrealizedLossRatio
+		if isMartingale || isDeepFloatLoss {
+			tier = WhaleTierEliminated
+			followDirection = FollowDirectionNone
+			antiCheatStatus = AntiCheatRejectedFloatingLoss
+			if existingDir != "" {
+				status = WhaleStatusDemoted
+			} else {
+				status = WhaleStatusEliminated
+			}
+			if isMartingale {
+				reasons = append(reasons, "high_martingale_add_ratio")
+			}
+			if isDeepFloatLoss {
+				reasons = append(reasons, "deep_floating_loss")
+			}
+			demotionReason = strings.Join(reasons, ",")
+		} else {
+			blindTested = true
+			blindSummary = RunBlindCopyMatrix(sortedFills, fundings, lastAccountValue, candles1h, asOfMs, "1h")
+
+			// 若 1h 初筛存在任意方向可能入榜或同向保级，则按币种加载 15m K 线精验（缺 15m 的单个币回退 1h）。
+			if blindSummary.AnyCandidatePass(existingDir) && fetch15m != nil {
+				coins30d := recentFilteredCoins(sortedFills, asOfMs-thirtyDaysMs, asOfMs)
+				if len(coins30d) > 0 {
+					if c15m, err15 := fetch15m(coins30d); err15 == nil && len(c15m) > 0 {
+						merged := make(map[string][]CandleBar, len(coins30d))
+						for _, c := range coins30d {
+							if bars := c15m[c]; len(bars) > 0 {
+								merged[c] = bars
+							} else if bars1h := candles1h[c]; len(bars1h) > 0 {
+								merged[c] = bars1h
+							}
+						}
+						blindSummary = RunBlindCopyMatrix(sortedFills, fundings, lastAccountValue, merged, asOfMs, "15m")
+						precision15mChecked = true
+					}
+				}
+			}
+
+			switch {
+			case blindSummary.ForwardPass && (!blindSummary.ReversePass || blindSummary.FwdMinRet > blindSummary.RevMinRet):
+				status = WhaleStatusWhitelisted
+				tier = WhaleTierA
+				followDirection = FollowDirectionForward
+				antiCheatStatus = AntiCheatPassed
+				verifiedModes = blindSummary.FwdVerifiedModes
+			case blindSummary.ReversePass:
+				status = WhaleStatusWhitelisted
+				tier = WhaleTierB
+				followDirection = FollowDirectionReverse
+				antiCheatStatus = AntiCheatPassed
+				verifiedModes = blindSummary.RevVerifiedModes
+			case existingDir == FollowDirectionForward && blindSummary.ForwardRetainPass:
+				status = WhaleStatusWhitelisted
+				tier = WhaleTierA
+				followDirection = FollowDirectionForward
+				antiCheatStatus = AntiCheatPassed
+				hysteresisRetained = true
+				verifiedModes = blindSummary.FwdVerifiedModes
+			case existingDir == FollowDirectionReverse && blindSummary.ReverseRetainPass:
+				status = WhaleStatusWhitelisted
+				tier = WhaleTierB
+				followDirection = FollowDirectionReverse
+				antiCheatStatus = AntiCheatPassed
+				hysteresisRetained = true
+				verifiedModes = blindSummary.RevVerifiedModes
+			default:
+				tier = WhaleTierEliminated
+				followDirection = FollowDirectionNone
+				antiCheatStatus = AntiCheatRejectedMediocre
+				if existingDir != "" {
+					status = WhaleStatusDemoted
+					reasons = append(reasons, "demoted_blind_sim_degraded")
+				} else {
+					status = WhaleStatusEliminated
+					reasons = append(reasons, "blind_sim_not_consistently_profitable")
+				}
+				demotionReason = strings.Join(reasons, ",")
+			}
 		}
 	}
+	if verifiedModes == nil {
+		verifiedModes = []string{}
+	}
 
-	fillsTruncated := cand.FillsTruncated || totalFills >= 2000
 	primaryReason := ""
 	if len(reasons) > 0 {
 		primaryReason = reasons[0]
 	}
+	// 修复 ROI 分母：严禁除以低残值 lastAccountValue 放大成几十万%/负亿%！
 	var roiPct *float64
-	if lastAccountValue > 0 {
-		v := finiteSanitize(netPnL / lastAccountValue * 100.0)
-		roiPct = &v
+	roiReliable := false
+	capitalBase := max(peakEquity, lastAccountValue)
+	if capitalBase >= max(rs.PreFilterConfig.MinAccountValueUSDC, 100.0) && lastAccountValue >= max(rs.PreFilterConfig.MinAccountValueUSDC, 100.0) {
+		rawROI := finiteSanitize(netPnL / capitalBase * 100.0)
+		// 对异常出金导致的极端 ROI（绝对值 > 5000%）标不可靠避免前端失真
+		if math.Abs(rawROI) <= 5000 {
+			roiPct = &rawROI
+			roiReliable = true
+		}
 	}
 
 	metricsSnapshot := map[string]any{
 		"trades_7d":                   trades7d,
 		"trades_90d":                  totalFills,
 		"fills_truncated":             fillsTruncated,
+		"roi_reliable":                roiReliable,
 		"closed_trades":               closedTrades,
 		"win_count":                   winCount,
 		"loss_count":                  lossCount,
@@ -592,9 +703,46 @@ func EvaluateTrader(
 		"martingale_add_ratio":        martingaleAddRatio,
 		"open_to_close_ratio":         openToCloseRatio,
 		"loss_asymmetry_ratio":        lossAsymmetryRatio,
+		"p90_loss_asymmetry":          p90LossAsymmetry,
+		"max_loss_share":              maxLossShare,
+		"forward_edge_bps":            forwardEdgeBps,
+		"reverse_edge_bps":            reverseEdgeBps,
+		"follow_direction":            followDirection,
+		"previous_direction":          existingDir,
+		"hysteresis_retained":         hysteresisRetained,
+		"blind_tested":                blindTested,
+		"blind_precision":             blindSummary.Precision,
+		"blind_verified_modes":        verifiedModes,
+		"blind_fwd_pass":              blindSummary.ForwardPass,
+		"blind_fwd_retain_pass":       blindSummary.ForwardRetainPass,
+		"blind_fwd_verified_modes":    nonNilStrings(blindSummary.FwdVerifiedModes),
+		"blind_fwd_5x_ret_pct":        finiteSanitize(blindSummary.Fwd5xRet * 100),
+		"blind_fwd_min_ret_pct":       finiteSanitize(blindSummary.FwdMinRet * 100),
+		"blind_fwd_7d_ret_pct":        finiteSanitize(blindSummary.Fwd7dRet * 100),
+		"blind_fwd_h1_ret_pct":        finiteSanitize(blindSummary.FwdH1Ret * 100),
+		"blind_fwd_h2_ret_pct":        finiteSanitize(blindSummary.FwdH2Ret * 100),
+		"blind_fwd_ex_max_ret_pct":    finiteSanitize(blindSummary.FwdExMaxRet * 100),
+		"blind_fwd_max_dd_pct":        finiteSanitize(blindSummary.FwdMaxDD * 100),
+		"blind_fwd_liqs":              blindSummary.FwdLiqs,
+		"blind_fwd_trades":            blindSummary.FwdTrades,
+		"blind_fwd_fund_net_usdc":     finiteSanitize(blindSummary.FwdFundNet),
+		"blind_rev_pass":              blindSummary.ReversePass,
+		"blind_rev_retain_pass":       blindSummary.ReverseRetainPass,
+		"blind_rev_verified_modes":    nonNilStrings(blindSummary.RevVerifiedModes),
+		"blind_rev_5x_ret_pct":        finiteSanitize(blindSummary.Rev5xRet * 100),
+		"blind_rev_min_ret_pct":       finiteSanitize(blindSummary.RevMinRet * 100),
+		"blind_rev_7d_ret_pct":        finiteSanitize(blindSummary.Rev7dRet * 100),
+		"blind_rev_h1_ret_pct":        finiteSanitize(blindSummary.RevH1Ret * 100),
+		"blind_rev_h2_ret_pct":        finiteSanitize(blindSummary.RevH2Ret * 100),
+		"blind_rev_ex_max_ret_pct":    finiteSanitize(blindSummary.RevExMaxRet * 100),
+		"blind_rev_max_dd_pct":        finiteSanitize(blindSummary.RevMaxDD * 100),
+		"blind_rev_liqs":              blindSummary.RevLiqs,
+		"blind_rev_trades":            blindSummary.RevTrades,
+		"blind_rev_fund_net_usdc":     finiteSanitize(blindSummary.RevFundNet),
 		"taker_fee_adjusted_edge_bps": takerFeeAdjustedEdgeBps,
 		"min_unrealized_ratio":        finiteSanitize(minUnrealizedRatio),
 		"distinct_coins":              len(distinctCoins),
+		"active_coins":                activeCoins,
 		"style_tag":                   styleTag,
 		"primary_anti_cheat_reason":   primaryReason,
 		"anti_cheat_reasons":          reasons,
@@ -610,6 +758,7 @@ func EvaluateTrader(
 		Source:           source,
 		Status:           status,
 		Tier:             tier,
+		FollowDirection:  followDirection,
 		StyleTag:         styleTag,
 		Score:            score,
 		CopyabilityScore: copyabilityScore,
@@ -641,9 +790,6 @@ func EvaluateTrader(
 	backfillStatus := cand.BackfillStatus
 	if backfillStatus == "" {
 		backfillStatus = "backfilled"
-	}
-	if antiCheatStatus == AntiCheatRejectedInactive {
-		backfillStatus = "excluded_pre_filter"
 	}
 
 	updatedCand := TraderCandidate{
@@ -690,6 +836,7 @@ func EvaluateTrader(
 		Address:               addr,
 		Status:                status,
 		Tier:                  tier,
+		FollowDirection:       followDirection,
 		StyleTag:              styleTag,
 		CandidateStyleTag:     candStyleTag,
 		AntiCheatStatus:        antiCheatStatus,
@@ -725,6 +872,10 @@ func EvaluateTrader(
 		CopyabilityScore:      copyabilityScore,
 		NetExpectancy15sBps:   expectancy15sBps,
 		NetExpectancy30sBps:   expectancy30sBps,
+		BlindTested:           blindTested,
+		HysteresisRetained:    hysteresisRetained,
+		Precision15mChecked:   precision15mChecked,
+		BlindSummary:          blindSummary,
 		MetricsJSON:           metricsJSON,
 		Whale:                 whale,
 		Candidate:             updatedCand,
@@ -764,6 +915,71 @@ func computeBatchLossAsymmetry(batches []closedBatch) float64 {
 	return finiteSanitize(maxLossAbs / avgWin)
 }
 
+func computeLossDistributionStats(batches []closedBatch) (p90Asym float64, maxLossShare float64) {
+	var (
+		winBatches int
+		winSum     float64
+		losses     []float64
+		lossSum    float64
+		maxLoss    float64
+	)
+	for _, b := range batches {
+		if b.pnl > 0 {
+			winBatches++
+			winSum += b.pnl
+		} else if b.pnl < 0 {
+			abs := math.Abs(b.pnl)
+			losses = append(losses, abs)
+			lossSum += abs
+			if abs > maxLoss {
+				maxLoss = abs
+			}
+		}
+	}
+	if lossSum > 0 {
+		maxLossShare = finiteClamp(maxLoss/lossSum, 0, 1)
+	}
+	if len(losses) == 0 || winBatches == 0 || winSum <= 0 {
+		return 0, maxLossShare
+	}
+	slices.Sort(losses)
+	idx := int(math.Ceil(float64(len(losses))*0.90)) - 1
+	idx = max(0, min(idx, len(losses)-1))
+	avgWin := winSum / float64(winBatches)
+	if avgWin > 0 {
+		p90Asym = finiteSanitize(losses[idx] / avgWin)
+	}
+	return p90Asym, maxLossShare
+}
+
+func topCoinsByNotional(coinNotional map[string]float64, limit int) []string {
+	if len(coinNotional) == 0 || limit <= 0 {
+		return []string{}
+	}
+	type pair struct {
+		coin string
+		ntl  float64
+	}
+	items := make([]pair, 0, len(coinNotional))
+	for c, n := range coinNotional {
+		items = append(items, pair{coin: c, ntl: n})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].ntl != items[j].ntl {
+			return items[i].ntl > items[j].ntl
+		}
+		return items[i].coin < items[j].coin
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	out := make([]string, len(items))
+	for i := range items {
+		out[i] = items[i].coin
+	}
+	return out
+}
+
 func isPositionIncreasing(f TraderFill) bool {
 	if strings.Contains(strings.ToLower(f.Dir), "open") {
 		return true
@@ -782,6 +998,30 @@ func finiteSanitize(v float64) float64 {
 		return 0
 	}
 	return v
+}
+
+func recentFilteredCoins(fills []TraderFill, fromMs, toMs int64) []string {
+	seen := make(map[string]struct{}, 8)
+	out := make([]string, 0, 8)
+	for _, f := range fills {
+		if f.FillTimeMs < fromMs || f.FillTimeMs > toMs || isFilteredCoin(f.Coin) {
+			continue
+		}
+		if _, dup := seen[f.Coin]; dup {
+			continue
+		}
+		seen[f.Coin] = struct{}{}
+		out = append(out, f.Coin)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
 }
 
 func finiteClamp(v, minV, maxV float64) float64 {

@@ -1,6 +1,6 @@
 import { Button, Card, StatusBadge } from "@echelonfi/ui";
 import { AlertCircle, Eye, Pause, Play, ShieldAlert, Square, Zap } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   formatPct,
   formatProfitFactor,
@@ -63,9 +63,8 @@ export function CopyConsolePanel({
   selectedAddresses,
   activeSubscription,
   fundingAccount = null,
-  primaryCopyAccount = null,
   portfolio = null,
-  network = "mainnet",
+  network = "testnet",
   isLiveSession = false,
   defaultExecutionNetwork,
   operations,
@@ -93,8 +92,16 @@ export function CopyConsolePanel({
   const [maxOpenSlippageBps, setMaxOpenSlippageBps] = useState<SlippageLimitOption>(50);
   const [maxLeverage, setMaxLeverage] = useState("5");
   const [stopLossPct, setStopLossPct] = useState("3.5");
+  const [takeProfitPct, setTakeProfitPct] = useState("15");
+  const [dailyMaxLossPct, setDailyMaxLossPct] = useState("10");
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isLiveSession) {
+      setActionError(null);
+    }
+  }, [isLiveSession]);
 
   const quickSwitchPool = useMemo(() => {
     const selectedSet = new Set(selectedAddresses);
@@ -173,6 +180,7 @@ export function CopyConsolePanel({
     try {
       await onStartSubscription({
         targetTraderAddress: effectiveTarget,
+        followDirection: currentTrader?.followDirection === "reverse" ? "reverse" : "forward",
         allocationUsd: parsedAllocation,
         executionNetwork: defaultExecutionNetwork,
         sizingMode,
@@ -184,6 +192,8 @@ export function CopyConsolePanel({
         maxOpenSlippageBps,
         maxLeverage: Math.min(50, Math.max(1, Number(maxLeverage) || 5)),
         stopLossPct: Math.min(50, Math.max(0.5, Number(stopLossPct) || 3.5)),
+        takeProfitPct: Math.min(500, Math.max(0, Number(takeProfitPct) || 15)),
+        dailyMaxLossPct: Math.min(100, Math.max(1, Number(dailyMaxLossPct) || 10)),
       });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "启动智能跟单失败，请稍后重试");
@@ -407,8 +417,9 @@ export function CopyConsolePanel({
                 ) : (
                   quickSwitchPool.map((w) => (
                     <option key={w.address} value={w.address}>
-                      {shortenAddress(w.address)} · {styleLabel(w.style)} · 评分{" "}
-                      {w.copyabilityScore !== null ? w.copyabilityScore.toFixed(1) : "--"}
+                      {shortenAddress(w.address)} ·{" "}
+                      {w.followDirection === "reverse" ? "明灯" : "锦鲤"} ·{" "}
+                      {styleLabel(w.style)}
                       {selectedAddresses.includes(w.address) ? " [已选]" : ""}
                     </option>
                   ))
@@ -435,7 +446,16 @@ export function CopyConsolePanel({
                 </div>
               ) : null}
               {currentTrader ? (
-                <div className="grid grid-cols-4 gap-1 rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono text-[10px] tabular-nums text-[#8b98a8]">
+                <div className="grid grid-cols-5 gap-1 rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono text-[10px] tabular-nums text-[#8b98a8]">
+                  <span
+                    className={
+                      currentTrader.followDirection === "reverse"
+                        ? "text-[#d8b4fe]"
+                        : "text-[#34d399]"
+                    }
+                  >
+                    {currentTrader.followDirection === "reverse" ? "明灯" : "锦鲤"}
+                  </span>
                   <span>{styleLabel(currentTrader.style)}</span>
                   <span>胜率 {formatPct(currentTrader.winRate, true, 1)}</span>
                   <span>PF {formatProfitFactor(currentTrader.profitFactor)}</span>
@@ -628,7 +648,7 @@ export function CopyConsolePanel({
               </div>
             </div>
 
-            {/* 杠杆与止损 */}
+            {/* 杠杆、止损、止盈与单日熔断 */}
             <div className="grid grid-cols-2 gap-2.5">
               <label className="space-y-1">
                 <span className="block text-[#8b98a8]">最大杠杆 (x)</span>
@@ -653,6 +673,30 @@ export function CopyConsolePanel({
                   className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 />
               </label>
+              <label className="space-y-1">
+                <span className="block text-[#8b98a8]">止盈比例 (%)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="500"
+                  step="1"
+                  value={takeProfitPct}
+                  onChange={(e) => setTakeProfitPct(e.target.value)}
+                  className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[#8b98a8]">单日熔断 (%)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  step="1"
+                  value={dailyMaxLossPct}
+                  onChange={(e) => setDailyMaxLossPct(e.target.value)}
+                  className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+                />
+              </label>
             </div>
 
             {actionError ? (
@@ -662,6 +706,25 @@ export function CopyConsolePanel({
               >
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{actionError}</span>
+              </div>
+            ) : null}
+
+            {currentTrader?.followDirection === "reverse" ? (
+              <div className="rounded border border-[#a855f7]/35 bg-[#a855f7]/10 px-2.5 py-1.5 text-[11px] text-[#d8b4fe]">
+                当前目标为明灯：跟单时将自动<strong>反向操作</strong>，不可与锦鲤混组。
+              </div>
+            ) : null}
+
+            {activeSubscription?.status === "active" &&
+            currentTrader &&
+            (activeSubscription.followDirection ?? "forward") !==
+              (currentTrader.followDirection === "reverse" ? "reverse" : "forward") ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded border border-[#f43f5e]/40 bg-[#f43f5e]/10 px-2.5 py-2 text-[11px] text-[#f43f5e]"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>当前已有异向活跃订阅，锦鲤与明灯不可混组；请先停止现有订阅后再切换。</span>
               </div>
             ) : null}
 
@@ -703,7 +766,11 @@ export function CopyConsolePanel({
                   ) : (
                     <>
                       <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                      {submitting ? "正在启动跟单..." : "一键启动智能跟单"}
+                      {submitting
+                        ? "正在启动跟单..."
+                        : currentTrader?.followDirection === "reverse"
+                          ? "启动明灯跟单（自动反向）"
+                          : "一键启动锦鲤跟单"}
                     </>
                   )}
                 </Button>

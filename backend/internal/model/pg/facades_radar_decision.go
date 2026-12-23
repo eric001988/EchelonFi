@@ -16,6 +16,7 @@ type RadarWhale struct {
 	Source           string
 	Status           string
 	Tier             string
+	FollowDirection  string
 	StyleTag         string
 	Score            *float64
 	CopyabilityScore *float64
@@ -124,6 +125,7 @@ type UpsertWhaleParams struct {
 	Source           string
 	Status           string
 	Tier             string
+	FollowDirection  string
 	StyleTag         string
 	Score            *float64
 	CopyabilityScore *float64
@@ -210,11 +212,16 @@ type InsertPromptSkillParams struct {
 
 // UpsertWhale 写入或更新鲸鱼画像（自动感知 txCtx）。
 func (s *Store) UpsertWhale(ctx context.Context, arg UpsertWhaleParams) (RadarWhale, error) {
+	dir := arg.FollowDirection
+	if dir == "" {
+		dir = "forward"
+	}
 	row, err := s.Queries(ctx).UpsertWhale(ctx, sqlcdb.UpsertWhaleParams{
 		Lower:            arg.Address,
 		Source:           arg.Source,
 		Status:           arg.Status,
 		Tier:             arg.Tier,
+		FollowDirection:  dir,
 		AntiCheatStatus:  arg.AntiCheatStatus,
 		MetricsSnapshot:  normalizeJSON(arg.MetricsSnapshot, "{}"),
 		StyleTag:         OptionalText(arg.StyleTag),
@@ -263,17 +270,23 @@ func (s *Store) ListWhalesByStatusTier(ctx context.Context, status, tier string,
 
 // ListWhalesByStatusesTier 按多状态白名单（空切片表示不限）与可选 tier 分页列出鲸鱼（自动感知 txCtx）。
 func (s *Store) ListWhalesByStatusesTier(ctx context.Context, statuses []string, tier string, limit, offset int32) ([]RadarWhale, error) {
+	return s.ListWhalesByStatusesFilter(ctx, statuses, tier, "", limit, offset)
+}
+
+// ListWhalesByStatusesFilter 按多状态白名单、可选 tier 与 follow_direction 分页列出鲸鱼（自动感知 txCtx）。
+func (s *Store) ListWhalesByStatusesFilter(ctx context.Context, statuses []string, tier, followDirection string, limit, offset int32) ([]RadarWhale, error) {
 	if statuses == nil {
 		statuses = []string{}
 	}
-	rows, err := s.Queries(ctx).ListWhalesByStatusesTier(ctx, sqlcdb.ListWhalesByStatusesTierParams{
+	rows, err := s.Queries(ctx).ListWhalesByStatusesFilter(ctx, sqlcdb.ListWhalesByStatusesFilterParams{
 		Column1: statuses,
 		Column2: tier,
+		Column3: followDirection,
 		Limit:   limit,
 		Offset:  offset,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list whales by statuses tier: %w", err)
+		return nil, fmt.Errorf("list whales by statuses filter: %w", err)
 	}
 	out := make([]RadarWhale, len(rows))
 	for i := range rows {
@@ -368,6 +381,46 @@ func (s *Store) UpsertTraderCandidate(ctx context.Context, arg UpsertTraderCandi
 	return toRadarTraderCandidate(row), nil
 }
 
+// BatchUpsertTraderCandidates 按分块事务批量幂等写入发现的候选交易者（自动忽略已存在的 backfill_status）。
+func (s *Store) BatchUpsertTraderCandidates(ctx context.Context, args []UpsertTraderCandidateParams) (int, error) {
+	if len(args) == 0 {
+		return 0, nil
+	}
+	const chunkSize = 500
+	written := 0
+	for start := 0; start < len(args); start += chunkSize {
+		end := min(start+chunkSize, len(args))
+		err := s.RunInTx(ctx, func(txCtx context.Context) error {
+			q := s.Queries(txCtx)
+			for _, arg := range args[start:end] {
+				if _, uErr := q.UpsertTraderCandidate(txCtx, sqlcdb.UpsertTraderCandidateParams{
+					Network:                arg.Network,
+					Lower:                  arg.Address,
+					DiscoverySource:        arg.DiscoverySource,
+					FirstSeenMs:            arg.FirstSeenMs,
+					LastSeenMs:             arg.LastSeenMs,
+					StreamFillCount24h:     arg.StreamFillCount24h,
+					StreamActiveMinutes24h: arg.StreamActiveMinutes24h,
+					StreamDistinctCoins24h: arg.StreamDistinctCoins24h,
+					StreamNotionalUsd24h:   arg.StreamNotionalUsd24h,
+					StreamMaxSingleNtlUsd:  arg.StreamMaxSingleNtlUsd,
+					PriorityScore:          arg.PriorityScore,
+					BackfillStatus:         arg.BackfillStatus,
+					StreamTakerRatio:       float8FromPtr(arg.StreamTakerRatio),
+				}); uErr != nil {
+					return uErr
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return written, fmt.Errorf("batch upsert trader candidates [%d:%d]: %w", start, end, err)
+		}
+		written += end - start
+	}
+	return written, nil
+}
+
 // MarkTraderCandidateBackfilled 幂等 UPSERT 候选交易者回补状态至 'backfilled' 并更新覆盖时间窗与成交笔数（自动感知 txCtx）。
 func (s *Store) MarkTraderCandidateBackfilled(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32) error {
 	return s.MarkTraderCandidateBackfilledWithTruncated(ctx, network, address, earliestMs, latestMs, fillsCount, false)
@@ -388,7 +441,51 @@ func (s *Store) MarkTraderCandidateBackfilledWithTruncated(ctx context.Context, 
 	return nil
 }
 
-// ListAllSyncTargetTraders 按优先级合并目标地址：未回补的新候选(0) > 现有锦鲤(1) > 已回补候选续更(2)（自动感知 txCtx）。
+// ListCandidatesForL2Check 列出待进行 L2 userFees+portfolio 预筛的候选地址（优先 discovered，7 天冷却后允许重检 l2_pruned）。
+func (s *Store) ListCandidatesForL2Check(ctx context.Context, network string, limit int32) ([]string, error) {
+	if limit <= 0 {
+		limit = 16
+	}
+	out, err := s.Queries(ctx).ListCandidatesForL2Check(ctx, sqlcdb.ListCandidatesForL2CheckParams{
+		Network: network,
+		Limit:   limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list candidates for l2 check: %w", err)
+	}
+	return out, nil
+}
+
+// MarkTraderCandidateL2ResultParams 回写候选 L2 预筛结论参数。
+type MarkTraderCandidateL2ResultParams struct {
+	Network          string
+	Address          string
+	BackfillStatus   string // l2_passed | l2_pruned
+	StreamTakerRatio *float64
+	AntiCheatStatus  string
+	AntiCheatReasons []byte
+	MetricsSnapshot  []byte
+	PriorityScore    float64
+}
+
+// MarkTraderCandidateL2Result 回写候选 L2 预筛状态、反作弊初筛原因、指标快照与新优先级。
+func (s *Store) MarkTraderCandidateL2Result(ctx context.Context, arg MarkTraderCandidateL2ResultParams) error {
+	if err := s.Queries(ctx).MarkTraderCandidateL2Result(ctx, sqlcdb.MarkTraderCandidateL2ResultParams{
+		Network:          arg.Network,
+		Lower:            arg.Address,
+		BackfillStatus:   arg.BackfillStatus,
+		StreamTakerRatio: float8FromPtr(arg.StreamTakerRatio),
+		Column4:          arg.AntiCheatStatus,
+		Column5:          normalizeJSON(arg.AntiCheatReasons, "[]"),
+		Column6:          normalizeJSON(arg.MetricsSnapshot, "{}"),
+		Column7:          arg.PriorityScore,
+	}); err != nil {
+		return fmt.Errorf("mark trader candidate l2 result: %w", err)
+	}
+	return nil
+}
+
+// ListAllSyncTargetTraders 按优先级合并目标地址：已通过 L2 待回补(0) > 现有入榜标的(1) > 已回补候选续更(2)（自动感知 txCtx）。
 func (s *Store) ListAllSyncTargetTraders(ctx context.Context, network string, limit int32) ([]string, error) {
 	if limit <= 0 {
 		limit = 500
@@ -641,6 +738,7 @@ func toRadarWhale(r sqlcdb.RadarWhale) RadarWhale {
 		Source:           r.Source,
 		Status:           r.Status,
 		Tier:             r.Tier,
+		FollowDirection:  r.FollowDirection,
 		StyleTag:         textToString(r.StyleTag),
 		Score:            float8ToPtr(r.Score),
 		CopyabilityScore: float8ToPtr(r.CopyabilityScore),

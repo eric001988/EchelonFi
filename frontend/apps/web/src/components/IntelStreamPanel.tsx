@@ -20,6 +20,12 @@ export interface IntelStreamPanelProps {
 }
 
 const CATEGORIES = ["全部", "链上资金", "宏观利率", "交易所动态", "行业研报", "监管政策"] as const;
+const SEVERITY_OPTIONS = [
+  { id: "all", label: "全部严重度" },
+  { id: "high", label: "高" },
+  { id: "medium", label: "中" },
+  { id: "low", label: "低" },
+] as const;
 
 function changeColorClass(raw: string): string {
   const trimmed = raw.trim();
@@ -46,13 +52,21 @@ export function IntelStreamPanel({
   onRefresh,
 }: IntelStreamPanelProps) {
   const [selectedCategory, setSelectedCategory] = useState<(typeof CATEGORIES)[number]>("全部");
+  const [selectedSeverity, setSelectedSeverity] = useState<"all" | "high" | "medium" | "low">(
+    "all",
+  );
 
   const filteredEvents = useMemo(() => {
-    if (selectedCategory === "全部") {
-      return events;
-    }
-    return events.filter((ev) => ev.category === selectedCategory);
-  }, [events, selectedCategory]);
+    return events.filter((ev) => {
+      if (selectedCategory !== "全部" && ev.category !== selectedCategory) {
+        return false;
+      }
+      if (selectedSeverity !== "all" && ev.severity !== selectedSeverity) {
+        return false;
+      }
+      return true;
+    });
+  }, [events, selectedCategory, selectedSeverity]);
 
   const streamTone =
     streamState === "connected"
@@ -140,6 +154,23 @@ export function IntelStreamPanel({
                     ].join(" ")}
                   >
                     {cat}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1 rounded border border-[#1f2937] bg-[#0b0e14] p-0.5 text-[11px]">
+                {SEVERITY_OPTIONS.map((sev) => (
+                  <button
+                    key={sev.id}
+                    type="button"
+                    onClick={() => setSelectedSeverity(sev.id)}
+                    className={[
+                      "rounded px-1.5 py-0.5 transition-colors cursor-pointer",
+                      selectedSeverity === sev.id
+                        ? "bg-[#1c2635] text-[#f59e0b]"
+                        : "text-[#8b98a8] hover:text-[#e6edf3]",
+                    ].join(" ")}
+                  >
+                    {sev.label}
                   </button>
                 ))}
               </div>

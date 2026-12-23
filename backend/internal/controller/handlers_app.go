@@ -266,16 +266,20 @@ func (h *radarAppHandler) ListWatchedTraders(ctx context.Context, req *connect.R
 	if h.gw.deps.PG == nil {
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
-	limit, offset := parsePagination(req.Msg.GetPagination(), 50)
+	limit, offset := parsePagination(req.Msg.GetPagination(), 200)
+	dirFilter := normalizeDirectionFilter(req.Msg.GetDirectionFilter())
 	net := networkModeString(req.Msg.GetSignalNetwork())
 	if net == "" {
-		net = "mainnet"
+		net = strings.ToLower(strings.TrimSpace(h.gw.deps.DefaultSignalNetwork))
+		if net == "" {
+			net = "mainnet"
+		}
 	}
 	out := make([]*app.RadarCandidateItem, 0, int(limit))
 	seen := make(map[string]bool, int(limit))
 
-	// 优先合并 radar.whales 非淘汰锦鲤（完整 40 位地址与评估指标）。
-	whales, err := h.gw.deps.PG.ListWhalesByStatusesTier(ctx, []string{"whitelisted", "candidate", "demoted"}, "", limit, offset)
+	// 严禁把 eliminated 或不上不下的混子混入已登录锦鲤池。
+	whales, err := h.gw.deps.PG.ListWhalesByStatusesFilter(ctx, []string{"whitelisted"}, "", dirFilter, limit, offset)
 	if err != nil {
 		return nil, MapError(ctx, err)
 	}
@@ -286,6 +290,18 @@ func (h *radarAppHandler) ListWatchedTraders(ctx context.Context, req *connect.R
 		}
 		seen[addr] = true
 		snap := parseWhaleMetricsSnapshot(w.MetricsSnapshot)
+		dir := strings.ToLower(strings.TrimSpace(w.FollowDirection))
+		if dir != "reverse" {
+			if snap.FollowDirection == "reverse" {
+				dir = "reverse"
+			} else {
+				dir = "forward"
+			}
+		}
+		activeCoins := snap.ActiveCoins
+		if activeCoins == nil {
+			activeCoins = []string{}
+		}
 		out = append(out, &app.RadarCandidateItem{
 			TraderAddress:    w.Address,
 			SignalNetwork:    parseNetworkMode(net),
@@ -299,37 +315,17 @@ func (h *radarAppHandler) ListWatchedTraders(ctx context.Context, req *connect.R
 			AntiCheatPassed:  w.AntiCheatStatus == "passed",
 			RulesetHash:      w.RulesetHash,
 			UpdatedAtMs:      w.UpdatedAt.UTC().UnixMilli(),
+			Trades_7D:        snap.Trades7d,
+			Trades_90D:       snap.Trades90d,
+			SampleTrades:     snap.SampleTrades,
+			DistinctCoins:    snap.ActiveCoinCount,
+			NetPnlUsdc:       snap.NetPnlUSDC,
+			AccountValueUsdc: snap.AccountValueUSDC,
+			RoiReliable:      snap.ROIReliable,
+			FillsTruncated:   snap.FillsTruncated,
+			FollowDirection:  dir,
+			ActiveCoins:      activeCoins,
 		})
-	}
-
-	// 再补合并 backfilled 候选池，避免未入榜但已回补的候选丢失。
-	if len(out) < int(limit) {
-		rows, qErr := h.gw.deps.PG.ListTraderCandidatesByQueue(ctx, net, "backfilled", limit)
-		if qErr != nil {
-			return nil, MapError(ctx, qErr)
-		}
-		for _, r := range rows {
-			addr := strings.ToLower(strings.TrimSpace(r.Address))
-			if addr == "" || seen[addr] {
-				continue
-			}
-			seen[addr] = true
-			snap := parseWhaleMetricsSnapshot(r.MetricsSnapshot)
-			out = append(out, &app.RadarCandidateItem{
-				TraderAddress:    r.Address,
-				SignalNetwork:    parseNetworkMode(r.Network),
-				CopyabilityScore: formatFloatPtr(r.CopyabilityScore, 2),
-				ReturnRatio:      snap.ReturnRatio,
-				ProfitFactor:     snap.ProfitFactor,
-				StyleTags:        nonEmptySlice(r.StyleTag),
-				AntiCheatPassed:  r.AntiCheatStatus == "passed",
-				RulesetHash:      r.RulesetHash,
-				UpdatedAtMs:      r.UpdatedAt.UTC().UnixMilli(),
-			})
-			if len(out) >= int(limit) {
-				break
-			}
-		}
 	}
 	return connect.NewResponse(&app.ListWatchedTradersResponse{
 		Candidates: out,
@@ -389,6 +385,19 @@ func (h *copyAppHandler) CreateSubscription(ctx context.Context, req *connect.Re
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	execNet := networkModeString(req.Msg.GetExecutionNetwork())
+	if execNet == "" {
+		execNet = strings.ToLower(strings.TrimSpace(h.gw.deps.DefaultExecutionNetwork))
+		if execNet == "" {
+			execNet = "testnet"
+		}
+	}
+	sigNet := networkModeString(req.Msg.GetSignalNetwork())
+	if sigNet == "" {
+		sigNet = strings.ToLower(strings.TrimSpace(h.gw.deps.DefaultSignalNetwork))
+		if sigNet == "" {
+			sigNet = "mainnet"
+		}
+	}
 	accounts, err := h.gw.deps.PG.ListAccountsByUser(ctx, claims.SubjectID, execNet)
 	if err != nil {
 		return nil, MapError(ctx, err)
@@ -419,19 +428,56 @@ func (h *copyAppHandler) CreateSubscription(ctx context.Context, req *connect.Re
 	stopLoss := parseDecimalOrDefault(req.Msg.GetStopLossPct(), decimal.NewFromFloat(0.05))
 	dailyLoss := parseDecimalOrDefault(req.Msg.GetDailyMaxLossPct(), decimal.NewFromFloat(0.1))
 
+	maxSlipBps := int32(min(req.Msg.GetMaxOpenSlippageBps(), 150))
+	if maxSlipBps <= 0 {
+		maxSlipBps = 50
+	}
+	followDir := normalizeDirectionFilter(req.Msg.GetFollowDirection())
+	targetAddr := strings.ToLower(strings.TrimSpace(req.Msg.GetTargetTraderAddress()))
+	// 硬护栏：明灯必须强制反向跟单，锦鲤必须正向跟单（以雷达库真源为准）。
+	if w, wErr := h.gw.deps.PG.GetWhale(ctx, targetAddr); wErr == nil {
+		if dbDir := normalizeDirectionFilter(w.FollowDirection); dbDir != "" {
+			followDir = dbDir
+		}
+	}
+	if followDir == "" {
+		followDir = "forward"
+	}
+	// 硬护栏：同一跟单执行账户严禁同时混用锦鲤（正向）与明灯（反向）活跃订阅。
+	if existingSubs, sErr := h.gw.deps.PG.ListSubscriptionsByUser(ctx, claims.SubjectID); sErr == nil {
+		for _, es := range existingSubs {
+			if es.Status != "active" || es.CopyAccountID != chosen.ID || !strings.EqualFold(es.ExecutionNetwork, execNet) {
+				continue
+			}
+			esDir := normalizeDirectionFilter(es.FollowDirection)
+			if esDir == "" {
+				esDir = "forward"
+			}
+			if esDir != followDir {
+				return nil, NewConnectError(
+					connect.CodeFailedPrecondition,
+					"mixed_koi_beacon_subscription_not_allowed",
+					"同一跟单账户不能同时混用锦鲤（正向）与明灯（反向）订阅，请先停止现有异向订阅后再切换",
+					false,
+					RequestIDFromContext(ctx),
+				)
+			}
+		}
+	}
 	sub, err := h.gw.deps.PG.CreateSubscription(ctx, pg.CreateSubscriptionParams{
 		UserID:               claims.SubjectID,
 		CopyAccountID:        chosen.ID,
 		CopyAccountAddress:   chosen.Address,
-		WhaleAddress:         strings.ToLower(req.Msg.GetTargetTraderAddress()),
-		SignalNetwork:        networkModeString(req.Msg.GetSignalNetwork()),
+		WhaleAddress:         targetAddr,
+		SignalNetwork:        sigNet,
 		ExecutionNetwork:     execNet,
 		CopyMode:             copyModeString(req.Msg.GetCopyMode()),
+		FollowDirection:      followDir,
 		FixedMarginUsdc:      fixedMargin,
 		ProportionalRatio:    propRatio,
-		MaxLeverage:          int32(min(req.Msg.GetMaxLeverage(), 50)),
+		MaxLeverage:          int32(min(max(req.Msg.GetMaxLeverage(), 1), 50)),
 		MaxSingleMarginRatio: maxMarginRatio,
-		MaxOpenSlippageBps:   int32(min(req.Msg.GetMaxOpenSlippageBps(), 150)),
+		MaxOpenSlippageBps:   maxSlipBps,
 		AntiKnifeFloorBps:    int32(min(req.Msg.GetAntiKnifeFloorBps(), 1000)),
 		StopLossPct:          stopLoss,
 		DailyMaxLossPct:      dailyLoss,
@@ -533,41 +579,77 @@ func (h *copyAppHandler) StopSubscription(ctx context.Context, req *connect.Requ
 	taskID := uuid.NewString()
 	nowMs := time.Now().UTC().UnixMilli()
 	reqID := RequestIDFromContext(ctx)
-	wireJSON, marshalErr := json.Marshal(map[string]any{
-		"signal_id":       taskID,
-		"signal_network":  sub.SignalNetwork,
-		"whale_address":   sub.WhaleAddress,
-		"coin":            "ALL",
-		"signal_kind":     "manual_close",
-		"side":            "sell",
-		"whale_px":        "1",
-		"whale_sz":        "1",
-		"signal_time_ms":  nowMs,
-		"contract_digest": DefaultContractDigest,
-		"subscription_id": sub.ID,
-		"close_positions": req.Msg.GetCloseOpenPositions(),
-	})
-	if marshalErr != nil {
-		return nil, MapError(ctx, marshalErr)
+	coinsToClose := []string{}
+	if req.Msg.GetCloseOpenPositions() {
+		if allocs, aErr := h.gw.deps.PG.ListOpenAllocationsByAccount(ctx, sub.ExecutionNetwork, sub.CopyAccountAddress); aErr == nil {
+			seenCoin := make(map[string]struct{}, len(allocs))
+			for _, a := range allocs {
+				if a.SubscriptionID != sub.ID {
+					continue
+				}
+				c := strings.TrimSpace(a.Coin)
+				if c == "" {
+					continue
+				}
+				key := strings.ToUpper(c)
+				if _, dup := seenCoin[key]; !dup {
+					seenCoin[key] = struct{}{}
+					coinsToClose = append(coinsToClose, c)
+				}
+			}
+		}
+	}
+	if len(coinsToClose) == 0 && !req.Msg.GetCloseOpenPositions() {
+		coinsToClose = []string{"ALL"}
 	}
 	summaryJSON, marshalErr := json.Marshal(map[string]any{
 		"subscription_id":      sub.ID,
 		"close_open_positions": req.Msg.GetCloseOpenPositions(),
+		"coins_to_close":       coinsToClose,
 	})
 	if marshalErr != nil {
 		return nil, MapError(ctx, marshalErr)
 	}
 	info := buildinfo.Snapshot("gateway")
-	envBytes, envErr := envelope.Marshal(&internalpb.MessageEnvelope{
-		MessageId:         taskID,
-		ContentType:       "application/json",
-		SchemaFingerprint: DefaultContractDigest,
-		ProducedAtMs:      nowMs,
-		ProducerBuildSha:  info.GitSHA,
-		Payload:           wireJSON,
-	})
-	if envErr != nil {
-		return nil, MapError(ctx, envErr)
+	type closeOutboxMsg struct {
+		eventID  string
+		envBytes []byte
+	}
+	outboxMsgs := make([]closeOutboxMsg, 0, len(coinsToClose))
+	for i, coin := range coinsToClose {
+		evID := taskID
+		if i > 0 {
+			evID = uuid.NewString()
+		}
+		wireJSON, mErr := json.Marshal(map[string]any{
+			"signal_id":       evID,
+			"signal_network":  sub.SignalNetwork,
+			"whale_address":   sub.WhaleAddress,
+			"coin":            coin,
+			"signal_kind":     "manual_close",
+			"side":            "sell",
+			"whale_px":        "1",
+			"whale_sz":        "1",
+			"signal_time_ms":  nowMs,
+			"contract_digest": DefaultContractDigest,
+			"subscription_id": sub.ID,
+			"close_positions": req.Msg.GetCloseOpenPositions(),
+		})
+		if mErr != nil {
+			return nil, MapError(ctx, mErr)
+		}
+		eb, envErr := envelope.Marshal(&internalpb.MessageEnvelope{
+			MessageId:         evID,
+			ContentType:       "application/json",
+			SchemaFingerprint: DefaultContractDigest,
+			ProducedAtMs:      nowMs,
+			ProducerBuildSha:  info.GitSHA,
+			Payload:           wireJSON,
+		})
+		if envErr != nil {
+			return nil, MapError(ctx, envErr)
+		}
+		outboxMsgs = append(outboxMsgs, closeOutboxMsg{eventID: evID, envBytes: eb})
 	}
 	var receipt *common.AsyncTaskReceipt
 	txErr := h.gw.deps.PG.RunInTx(ctx, func(txCtx context.Context) error {
@@ -600,17 +682,19 @@ func (h *copyAppHandler) StopSubscription(ctx context.Context, req *connect.Requ
 			"trace_id": reqID,
 			"scope":    "copy_stop",
 		})
-		if _, outErr := h.gw.deps.PG.InsertMsgOutbox(txCtx, pg.InsertMsgOutboxParams{
-			EventID:           task.TaskID,
-			StreamName:        mq.StreamExecFast,
-			Subject:           "fast.copy.urgent",
-			ContractDigest:    DefaultContractDigest,
-			SchemaFingerprint: DefaultContractDigest,
-			ContentType:       contentTypeProtobuf,
-			HeadersJSON:       headersJSON,
-			PayloadPB:         envBytes,
-		}); outErr != nil && !pg.IsNotFound(outErr) {
-			return fmt.Errorf("insert copy_stop outbox: %w", outErr)
+		for _, msg := range outboxMsgs {
+			if _, outErr := h.gw.deps.PG.InsertMsgOutbox(txCtx, pg.InsertMsgOutboxParams{
+				EventID:           msg.eventID,
+				StreamName:        mq.StreamExecFast,
+				Subject:           "fast.copy.urgent",
+				ContractDigest:    DefaultContractDigest,
+				SchemaFingerprint: DefaultContractDigest,
+				ContentType:       contentTypeProtobuf,
+				HeadersJSON:       headersJSON,
+				PayloadPB:         msg.envBytes,
+			}); outErr != nil && !pg.IsNotFound(outErr) {
+				return fmt.Errorf("insert copy_stop outbox: %w", outErr)
+			}
 		}
 		receipt = taskToReceipt(task, reqID)
 		return nil
@@ -628,6 +712,12 @@ func (h *copyAppHandler) ListSignals(ctx context.Context, req *connect.Request[a
 	claims, ok := ClaimsFromContext(ctx)
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
+	}
+	if strings.TrimSpace(req.Msg.GetSubscriptionId()) == "" {
+		return connect.NewResponse(&app.ListSignalsResponse{
+			Signals:    []*app.SignalItem{},
+			Pagination: &common.PaginationMeta{},
+		}), nil
 	}
 	sub, err := h.ownedSubscription(ctx, claims.SubjectID, req.Msg.GetSubscriptionId())
 	if err != nil {
@@ -666,6 +756,12 @@ func (h *copyAppHandler) ListOrders(ctx context.Context, req *connect.Request[ap
 	claims, ok := ClaimsFromContext(ctx)
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
+	}
+	if strings.TrimSpace(req.Msg.GetSubscriptionId()) == "" {
+		return connect.NewResponse(&app.ListOrdersResponse{
+			Orders:     []*app.OrderItem{},
+			Pagination: &common.PaginationMeta{},
+		}), nil
 	}
 	sub, err := h.ownedSubscription(ctx, claims.SubjectID, req.Msg.GetSubscriptionId())
 	if err != nil {
@@ -721,6 +817,12 @@ func (h *copyAppHandler) ListExecutions(ctx context.Context, req *connect.Reques
 	claims, ok := ClaimsFromContext(ctx)
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
+	}
+	if strings.TrimSpace(req.Msg.GetSubscriptionId()) == "" {
+		return connect.NewResponse(&app.ListExecutionsResponse{
+			Executions: []*app.ExecutionItem{},
+			Pagination: &common.PaginationMeta{},
+		}), nil
 	}
 	sub, err := h.ownedSubscription(ctx, claims.SubjectID, req.Msg.GetSubscriptionId())
 	if err != nil {
@@ -1038,6 +1140,11 @@ func (h *backtestAppHandler) CreateBacktestJob(ctx context.Context, req *connect
 	if !ok {
 		return nil, NewConnectError(connect.CodeUnauthenticated, "token_missing", "authentication required", false, RequestIDFromContext(ctx))
 	}
+	// 入口硬护栏（在抢并发锁之前执行）：严禁混组锦鲤与明灯，且明灯强制锁定反向操作。
+	enforcedCfgJSON, dirErr := validateAndLockBacktestDirection(ctx, h.gw.deps.PG, req.Msg)
+	if dirErr != nil {
+		return nil, dirErr
+	}
 	// 单用户回测并发锁（Valkey SET NX PX 30m，提交失败 defer 安全释放 Lua）。
 	lockKey := "backtest:lock:" + claims.SubjectID
 	lockOwner := req.Msg.GetIdempotencyKey()
@@ -1093,12 +1200,14 @@ func (h *backtestAppHandler) CreateBacktestJob(ctx context.Context, req *connect
 	}
 
 	if h.gw.deps.Clients.Backtest != nil {
-		cfgJSON := mergeBacktestConfigSnapshot(req.Msg)
+		// 用户决策 2：全部历史回测数据统一来自主网，同时在快照里保留执行目标网。
+		signalNetEnum := stringToNetworkMode(h.gw.deps.DefaultSignalNetwork, common.NetworkMode_NETWORK_MODE_MAINNET)
+		cfgJSON := enforcedCfgJSON
 		resp, err := h.gw.deps.Clients.Backtest.SubmitBacktestJobInternal(ctx, connect.NewRequest(&internalpb.SubmitBacktestJobInternalRequest{
 			SubjectId:          claims.SubjectID,
 			IdempotencyKey:     req.Msg.GetIdempotencyKey(),
 			Name:               req.Msg.GetName(),
-			Network:            req.Msg.GetNetwork(),
+			Network:            signalNetEnum,
 			DatasetSplit:       req.Msg.GetDatasetSplit(),
 			TimeRange:          req.Msg.GetTimeRange(),
 			ConfigSnapshotJson: cfgJSON,
@@ -1476,6 +1585,7 @@ func toProtoSubscription(s pg.EngineSubscription) *app.Subscription {
 		ConfigDigest:         s.ConfigDigest,
 		CreatedAtMs:          s.CreatedAt.UTC().UnixMilli(),
 		UpdatedAtMs:          s.UpdatedAt.UTC().UnixMilli(),
+		FollowDirection:      s.FollowDirection,
 	}
 }
 
@@ -1719,6 +1829,79 @@ func slippageBandFromBps(bps int32) common.OpenSlippageBand {
 	default:
 		return common.OpenSlippageBand_OPEN_SLIPPAGE_BAND_EXTENDED
 	}
+}
+
+func validateAndLockBacktestDirection(ctx context.Context, store *pg.Store, req *app.CreateBacktestJobRequest) (string, error) {
+	merged := mergeBacktestConfigSnapshot(req)
+	m := make(map[string]any)
+	if err := json.Unmarshal([]byte(merged), &m); err != nil {
+		return merged, nil
+	}
+	rawAddrs, ok := m["whale_addresses"].([]any)
+	if !ok || len(rawAddrs) == 0 {
+		return merged, nil
+	}
+	reqDirs := make(map[string]string)
+	if dm, ok := m["whale_directions"].(map[string]any); ok {
+		for k, v := range dm {
+			if s, ok := v.(string); ok {
+				if d := normalizeDirectionFilter(s); d != "" {
+					reqDirs[strings.ToLower(strings.TrimSpace(k))] = d
+				}
+			}
+		}
+	}
+	lockedDirs := make(map[string]string, len(rawAddrs))
+	hasForward := false
+	hasReverse := false
+	for _, item := range rawAddrs {
+		s, ok := item.(string)
+		if !ok {
+			continue
+		}
+		addr := strings.ToLower(strings.TrimSpace(s))
+		if addr == "" {
+			continue
+		}
+		dir := ""
+		if store != nil {
+			if w, wErr := store.GetWhale(ctx, addr); wErr == nil {
+				dir = normalizeDirectionFilter(w.FollowDirection)
+			}
+		}
+		if dir == "" {
+			dir = reqDirs[addr]
+		}
+		if dir == "" {
+			dir = "forward"
+		}
+		lockedDirs[addr] = dir
+		if dir == "reverse" {
+			hasReverse = true
+		} else {
+			hasForward = true
+		}
+	}
+	if hasForward && hasReverse {
+		return "", NewConnectError(
+			connect.CodeInvalidArgument,
+			"mixed_koi_beacon_not_allowed",
+			"锦鲤（正向）与明灯（反向）不可混在同一组合中进行历史回测，请分开建组",
+			false,
+			RequestIDFromContext(ctx),
+		)
+	}
+	groupDir := "forward"
+	if hasReverse {
+		groupDir = "reverse"
+	}
+	m["follow_direction"] = groupDir
+	m["whale_directions"] = lockedDirs
+	out, err := json.Marshal(m)
+	if err != nil {
+		return merged, nil
+	}
+	return string(out), nil
 }
 
 func mergeBacktestConfigSnapshot(req *app.CreateBacktestJobRequest) string {

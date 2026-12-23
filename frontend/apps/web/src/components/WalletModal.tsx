@@ -45,7 +45,7 @@ export interface WalletModalProps {
 
 export function WalletModal({
   open,
-  network = "mainnet",
+  network = "testnet",
   session,
   fundingAccount,
   portfolio = null,
@@ -87,13 +87,27 @@ export function WalletModal({
     }
   }, [session?.walletAddress, withdrawDest]);
 
+  useEffect(() => {
+    if (!open) {
+      setLocalError(null);
+      setWithdrawNotice(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setLocalError(null);
+    setWithdrawNotice(null);
+  }, [network]);
+
   if (!open) {
     return null;
   }
 
   const hlBaseUrl =
     network === "mainnet" ? "https://app.hyperliquid.xyz" : "https://app.hyperliquid-testnet.xyz";
-  const walletTotal = portfolio?.walletHl?.totalUsdc ?? 0;
+  const walletTotal =
+    portfolio?.walletHl?.totalUsdc ??
+    (session?.mode === "demo" ? (fundingAccount?.availableUsdc ?? 0) : 0);
   const agentAuthorized =
     fundingAccount?.agentRenewState === "authorized" ||
     (fundingAccount?.agentStatus === "active" && Boolean(fundingAccount?.agentAddress));

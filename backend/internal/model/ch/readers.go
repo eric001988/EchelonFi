@@ -648,27 +648,42 @@ type DiscoveredTrader struct {
 	DistinctCoins    uint64
 	TotalNotionalUSD decimal.Decimal
 	MaxSingleNtlUSD  decimal.Decimal
+	TakerRatio       float64
 }
 
 const queryDiscoverActiveTradersSQL = `
 SELECT
-    taker_address AS addr,
+    addr,
     min(fill_time_ms) AS first_seen_ms,
     max(fill_time_ms) AS last_seen_ms,
     count() AS fill_cnt,
     uniq(intDiv(fill_time_ms, 60000)) AS active_mins,
     uniq(coin) AS distinct_coins,
     sum(notional_usd) AS total_ntl,
-    max(notional_usd) AS max_ntl
-FROM echelonfi.market_trades_slice
-WHERE network = @network
-  AND fill_time_ms >= @from_ms
-  AND length(taker_address) = 42
-  AND taker_address != '0x0000000000000000000000000000000000000000'
-GROUP BY taker_address
+    max(notional_usd) AS max_ntl,
+    if(count() > 0, countIf(is_taker = 1) / count(), 0) AS taker_ratio
+FROM (
+    SELECT taker_address AS addr, coin, notional_usd, fill_time_ms, 1 AS is_taker
+    FROM echelonfi.market_trades_slice
+    WHERE network = @network
+      AND fill_time_ms >= @from_ms
+      AND length(taker_address) = 42
+      AND taker_address != '0x0000000000000000000000000000000000000000'
+    UNION ALL
+    SELECT maker_address AS addr, coin, notional_usd, fill_time_ms, 0 AS is_taker
+    FROM echelonfi.market_trades_slice
+    WHERE network = @network
+      AND fill_time_ms >= @from_ms
+      AND length(maker_address) = 42
+      AND maker_address != '0x0000000000000000000000000000000000000000'
+)
+GROUP BY addr
 HAVING fill_cnt >= @min_fills
-ORDER BY total_ntl DESC, fill_cnt DESC
-LIMIT @limit`
+   AND taker_ratio >= 0.15
+   AND total_ntl <= 500000000
+ORDER BY active_mins DESC, total_ntl DESC, fill_cnt DESC
+LIMIT @limit
+SETTINGS max_bytes_before_external_group_by = 100000000, max_threads = 2`
 
 // DiscoverActiveTradersFromSlice 从 market_trades_slice 近窗口内发现活跃真实交易者（零 FINAL，按时间裁剪）。
 func (c *Client) DiscoverActiveTradersFromSlice(
@@ -709,6 +724,7 @@ func (c *Client) DiscoverActiveTradersFromSlice(
 			&item.DistinctCoins,
 			&item.TotalNotionalUSD,
 			&item.MaxSingleNtlUSD,
+			&item.TakerRatio,
 		); scanErr != nil {
 			return nil, fmt.Errorf("scan discovered trader: %w", scanErr)
 		}
@@ -1197,6 +1213,134 @@ func (c *Client) QueryTraderSnapshotsDedup(ctx context.Context, network, trader 
 	}
 	if iterErr := rows.Err(); iterErr != nil {
 		return nil, fmt.Errorf("iterate v_trader_position_snapshots_dedup rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+// RadarCandleBar 为雷达多参数盲跟模拟使用的 1h K 线极值与收盘精简结构。
+type RadarCandleBar struct {
+	Coin        string
+	CloseTimeMs int64
+	High        float64
+	Low         float64
+	Close       float64
+}
+
+const queryMarketCandles1hForRadarSQL = `
+SELECT
+    coin,
+    close_time_ms,
+    toFloat64(high),
+    toFloat64(low),
+    toFloat64(close)
+FROM (
+    SELECT coin, close_time_ms, high, low, close
+    FROM echelonfi.candles
+    WHERE network = @network
+      AND interval = '1h'
+      AND close_time_ms >= @from_ms
+      AND close_time_ms <= @to_ms
+      AND NOT startsWith(coin, '@')
+      AND NOT startsWith(coin, '#')
+    ORDER BY close_time_ms ASC
+    LIMIT 1 BY network, coin, interval, open_time_ms
+)
+ORDER BY coin ASC, close_time_ms ASC
+SETTINGS max_bytes_before_external_group_by = 100000000, max_threads = 2`
+
+// QueryMarketCandles1hForRadar 一次性只读加载指定时间窗内的去重 1h 永续 K 线（零裸 FINAL）。
+func (c *Client) QueryMarketCandles1hForRadar(ctx context.Context, network string, fromMs, toMs int64) (result []RadarCandleBar, retErr error) {
+	rows, err := c.conn.Query(ctx, queryMarketCandles1hForRadarSQL,
+		clickhouse.Named("network", defaultStr(network, "mainnet")),
+		clickhouse.Named("from_ms", fromMs),
+		clickhouse.Named("to_ms", toMs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query market candles 1h for radar: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close market candles 1h for radar rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]RadarCandleBar, 0, 16384)
+	for rows.Next() {
+		var item RadarCandleBar
+		if scanErr := rows.Scan(
+			&item.Coin,
+			&item.CloseTimeMs,
+			&item.High,
+			&item.Low,
+			&item.Close,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan market candles 1h for radar row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate market candles 1h for radar rows: %w", iterErr)
+	}
+	return result, nil
+}
+
+const queryMarketCandles15mForCoinsSQL = `
+SELECT
+    coin,
+    close_time_ms,
+    toFloat64(high),
+    toFloat64(low),
+    toFloat64(close)
+FROM (
+    SELECT coin, close_time_ms, high, low, close
+    FROM echelonfi.candles
+    WHERE network = @network
+      AND interval = '15m'
+      AND close_time_ms >= @from_ms
+      AND close_time_ms <= @to_ms
+      AND coin IN (@coins)
+    ORDER BY close_time_ms ASC
+    LIMIT 1 BY network, coin, interval, open_time_ms
+)
+ORDER BY coin ASC, close_time_ms ASC
+SETTINGS max_bytes_before_external_group_by = 100000000, max_threads = 2`
+
+// QueryMarketCandles15mForCoins 按币种列表只读加载指定时间窗内的去重 15m 永续 K 线（零裸 FINAL）。
+func (c *Client) QueryMarketCandles15mForCoins(ctx context.Context, network string, coins []string, fromMs, toMs int64) (result []RadarCandleBar, retErr error) {
+	if len(coins) == 0 {
+		return []RadarCandleBar{}, nil
+	}
+	rows, err := c.conn.Query(ctx, queryMarketCandles15mForCoinsSQL,
+		clickhouse.Named("network", defaultStr(network, "mainnet")),
+		clickhouse.Named("coins", coins),
+		clickhouse.Named("from_ms", fromMs),
+		clickhouse.Named("to_ms", toMs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query market candles 15m for coins: %w", err)
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close market candles 15m for coins rows: %w", closeErr)
+		}
+	}()
+
+	result = make([]RadarCandleBar, 0, len(coins)*2880)
+	for rows.Next() {
+		var item RadarCandleBar
+		if scanErr := rows.Scan(
+			&item.Coin,
+			&item.CloseTimeMs,
+			&item.High,
+			&item.Low,
+			&item.Close,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan market candles 15m for coins row: %w", scanErr)
+		}
+		result = append(result, item)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, fmt.Errorf("iterate market candles 15m for coins rows: %w", iterErr)
 	}
 	return result, nil
 }

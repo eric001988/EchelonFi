@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file echelon/public/radar.proto.
  */
 export const file_echelon_public_radar: GenFile = /*@__PURE__*/
-  fileDesc("ChplY2hlbG9uL3B1YmxpYy9yYWRhci5wcm90bxIOZWNoZWxvbi5wdWJsaWMizAEKFlB1YmxpY0xlYWRlcmJvYXJkRW50cnkSFgoObWFza2VkX2FkZHJlc3MYASABKAkSDAoEdGllchgCIAEoCRIZChFjb3B5YWJpbGl0eV9zY29yZRgDIAEoCRIUCgxyZXR1cm5fcmF0aW8YBCABKAkSGgoSbWF4X2RyYXdkb3duX3JhdGlvGAUgASgJEhIKCnN0eWxlX3RhZ3MYBiADKAkSFAoMcnVsZXNldF9oYXNoGAcgASgJEhUKDXNhbXBsZV90cmFkZXMYCCABKAQixgEKFkxpc3RMZWFkZXJib2FyZFJlcXVlc3QSNQoKcGFnaW5hdGlvbhgBIAEoCzIhLmVjaGVsb24uY29tbW9uLlBhZ2luYXRpb25SZXF1ZXN0Ej0KDnNpZ25hbF9uZXR3b3JrGAIgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCLpIBYIBAhABEhwKC3RpZXJfZmlsdGVyGAMgASgJQge6SARyAhgQEhgKB3NvcnRfYnkYBCABKAlCB7pIBHICGCAiuwEKF0xpc3RMZWFkZXJib2FyZFJlc3BvbnNlEjcKB2VudHJpZXMYASADKAsyJi5lY2hlbG9uLnB1YmxpYy5QdWJsaWNMZWFkZXJib2FyZEVudHJ5EjIKCnBhZ2luYXRpb24YAiABKAsyHi5lY2hlbG9uLmNvbW1vbi5QYWdpbmF0aW9uTWV0YRIbChNhY3RpdmVfcnVsZXNldF9oYXNoGAMgASgJEhYKDm9ic2VydmVkX2F0X21zGAQgASgDIn8KHUdldFRyYWRlclB1YmxpY1Byb2ZpbGVSZXF1ZXN0Eh8KDm1hc2tlZF9hZGRyZXNzGAEgASgJQge6SARyAhABEj0KDnNpZ25hbF9uZXR3b3JrGAIgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGVCCLpIBYIBAhABItEBCh5HZXRUcmFkZXJQdWJsaWNQcm9maWxlUmVzcG9uc2USNwoHc3VtbWFyeRgBIAEoCzImLmVjaGVsb24ucHVibGljLlB1YmxpY0xlYWRlcmJvYXJkRW50cnkSEAoId2luX3JhdGUYAiABKAkSGwoTYXZnX2hvbGRpbmdfc2Vjb25kcxgDIAEoBBIVCg1wcm9maXRfZmFjdG9yGAQgASgJEhkKEWFjdGl2ZV9jb2luX2NvdW50GAUgASgNEhUKDXVwZGF0ZWRfYXRfbXMYBiABKAMiIAoeR2V0QWN0aXZlUnVsZXNldFN1bW1hcnlSZXF1ZXN0InMKH0dldEFjdGl2ZVJ1bGVzZXRTdW1tYXJ5UmVzcG9uc2USFAoMcnVsZXNldF9oYXNoGAEgASgJEgwKBG5hbWUYAiABKAkSEwoLZGVzY3JpcHRpb24YAyABKAkSFwoPYWN0aXZhdGVkX2F0X21zGAQgASgDIhgKFkdldFN5c3RlbUJhbm5lclJlcXVlc3Qi1AEKF0dldFN5c3RlbUJhbm5lclJlc3BvbnNlEhQKDHN0YXR1c19sZXZlbBgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEjsKFmRlZmF1bHRfc2lnbmFsX25ldHdvcmsYAyABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZRI+ChlkZWZhdWx0X2V4ZWN1dGlvbl9uZXR3b3JrGAQgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGUSFQoNdXBkYXRlZF9hdF9tcxgFIAEoAzLRAwoSUmFkYXJQdWJsaWNTZXJ2aWNlEmIKD0xpc3RMZWFkZXJib2FyZBImLmVjaGVsb24ucHVibGljLkxpc3RMZWFkZXJib2FyZFJlcXVlc3QaJy5lY2hlbG9uLnB1YmxpYy5MaXN0TGVhZGVyYm9hcmRSZXNwb25zZRJ3ChZHZXRUcmFkZXJQdWJsaWNQcm9maWxlEi0uZWNoZWxvbi5wdWJsaWMuR2V0VHJhZGVyUHVibGljUHJvZmlsZVJlcXVlc3QaLi5lY2hlbG9uLnB1YmxpYy5HZXRUcmFkZXJQdWJsaWNQcm9maWxlUmVzcG9uc2USegoXR2V0QWN0aXZlUnVsZXNldFN1bW1hcnkSLi5lY2hlbG9uLnB1YmxpYy5HZXRBY3RpdmVSdWxlc2V0U3VtbWFyeVJlcXVlc3QaLy5lY2hlbG9uLnB1YmxpYy5HZXRBY3RpdmVSdWxlc2V0U3VtbWFyeVJlc3BvbnNlEmIKD0dldFN5c3RlbUJhbm5lchImLmVjaGVsb24ucHVibGljLkdldFN5c3RlbUJhbm5lclJlcXVlc3QaJy5lY2hlbG9uLnB1YmxpYy5HZXRTeXN0ZW1CYW5uZXJSZXNwb25zZUKZAQoSY29tLmVjaGVsb24ucHVibGljQgpSYWRhclByb3RvUAFaHGVjaGVsb25maS9nZW4vZWNoZWxvbi9wdWJsaWOiAgNFUFiqAg5FY2hlbG9uLlB1YmxpY8oCD0VjaGVsb25cUHVibGljX+ICG0VjaGVsb25cUHVibGljX1xHUEJNZXRhZGF0YeoCD0VjaGVsb246OlB1YmxpY2IGcHJvdG8z", [file_buf_validate_validate, file_echelon_common_types]);
+  fileDesc("ChplY2hlbG9uL3B1YmxpYy9yYWRhci5wcm90bxIOZWNoZWxvbi5wdWJsaWMi4gMKFlB1YmxpY0xlYWRlcmJvYXJkRW50cnkSFgoObWFza2VkX2FkZHJlc3MYASABKAkSDAoEdGllchgCIAEoCRIZChFjb3B5YWJpbGl0eV9zY29yZRgDIAEoCRIUCgxyZXR1cm5fcmF0aW8YBCABKAkSGgoSbWF4X2RyYXdkb3duX3JhdGlvGAUgASgJEhIKCnN0eWxlX3RhZ3MYBiADKAkSFAoMcnVsZXNldF9oYXNoGAcgASgJEhUKDXNhbXBsZV90cmFkZXMYCCABKAQSEAoId2luX3JhdGUYCSABKAkSFQoNcHJvZml0X2ZhY3RvchgKIAEoCRIRCgl0cmFkZXNfN2QYCyABKAQSEgoKdHJhZGVzXzkwZBgMIAEoBBIWCg5kaXN0aW5jdF9jb2lucxgNIAEoDRIbChNhdmdfaG9sZGluZ19zZWNvbmRzGA4gASgEEhQKDHJvaV9yZWxpYWJsZRgPIAEoCBIXCg9maWxsc190cnVuY2F0ZWQYECABKAgSFAoMbmV0X3BubF91c2RjGBEgASgJEhoKEmFjY291bnRfdmFsdWVfdXNkYxgSIAEoCRIYChBmb2xsb3dfZGlyZWN0aW9uGBMgASgJEhQKDGFjdGl2ZV9jb2lucxgUIAMoCSLpAQoWTGlzdExlYWRlcmJvYXJkUmVxdWVzdBI1CgpwYWdpbmF0aW9uGAEgASgLMiEuZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvblJlcXVlc3QSPQoOc2lnbmFsX25ldHdvcmsYAiABKA4yGy5lY2hlbG9uLmNvbW1vbi5OZXR3b3JrTW9kZUIIukgFggECEAESHAoLdGllcl9maWx0ZXIYAyABKAlCB7pIBHICGBASGAoHc29ydF9ieRgEIAEoCUIHukgEcgIYIBIhChBkaXJlY3Rpb25fZmlsdGVyGAUgASgJQge6SARyAhgQIrsBChdMaXN0TGVhZGVyYm9hcmRSZXNwb25zZRI3CgdlbnRyaWVzGAEgAygLMiYuZWNoZWxvbi5wdWJsaWMuUHVibGljTGVhZGVyYm9hcmRFbnRyeRIyCgpwYWdpbmF0aW9uGAIgASgLMh4uZWNoZWxvbi5jb21tb24uUGFnaW5hdGlvbk1ldGESGwoTYWN0aXZlX3J1bGVzZXRfaGFzaBgDIAEoCRIWCg5vYnNlcnZlZF9hdF9tcxgEIAEoAyJ/Ch1HZXRUcmFkZXJQdWJsaWNQcm9maWxlUmVxdWVzdBIfCg5tYXNrZWRfYWRkcmVzcxgBIAEoCUIHukgEcgIQARI9Cg5zaWduYWxfbmV0d29yaxgCIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlQgi6SAWCAQIQASLRAQoeR2V0VHJhZGVyUHVibGljUHJvZmlsZVJlc3BvbnNlEjcKB3N1bW1hcnkYASABKAsyJi5lY2hlbG9uLnB1YmxpYy5QdWJsaWNMZWFkZXJib2FyZEVudHJ5EhAKCHdpbl9yYXRlGAIgASgJEhsKE2F2Z19ob2xkaW5nX3NlY29uZHMYAyABKAQSFQoNcHJvZml0X2ZhY3RvchgEIAEoCRIZChFhY3RpdmVfY29pbl9jb3VudBgFIAEoDRIVCg11cGRhdGVkX2F0X21zGAYgASgDIiAKHkdldEFjdGl2ZVJ1bGVzZXRTdW1tYXJ5UmVxdWVzdCJzCh9HZXRBY3RpdmVSdWxlc2V0U3VtbWFyeVJlc3BvbnNlEhQKDHJ1bGVzZXRfaGFzaBgBIAEoCRIMCgRuYW1lGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhcKD2FjdGl2YXRlZF9hdF9tcxgEIAEoAyIYChZHZXRTeXN0ZW1CYW5uZXJSZXF1ZXN0ItQBChdHZXRTeXN0ZW1CYW5uZXJSZXNwb25zZRIUCgxzdGF0dXNfbGV2ZWwYASABKAkSDwoHbWVzc2FnZRgCIAEoCRI7ChZkZWZhdWx0X3NpZ25hbF9uZXR3b3JrGAMgASgOMhsuZWNoZWxvbi5jb21tb24uTmV0d29ya01vZGUSPgoZZGVmYXVsdF9leGVjdXRpb25fbmV0d29yaxgEIAEoDjIbLmVjaGVsb24uY29tbW9uLk5ldHdvcmtNb2RlEhUKDXVwZGF0ZWRfYXRfbXMYBSABKAMy0QMKElJhZGFyUHVibGljU2VydmljZRJiCg9MaXN0TGVhZGVyYm9hcmQSJi5lY2hlbG9uLnB1YmxpYy5MaXN0TGVhZGVyYm9hcmRSZXF1ZXN0GicuZWNoZWxvbi5wdWJsaWMuTGlzdExlYWRlcmJvYXJkUmVzcG9uc2USdwoWR2V0VHJhZGVyUHVibGljUHJvZmlsZRItLmVjaGVsb24ucHVibGljLkdldFRyYWRlclB1YmxpY1Byb2ZpbGVSZXF1ZXN0Gi4uZWNoZWxvbi5wdWJsaWMuR2V0VHJhZGVyUHVibGljUHJvZmlsZVJlc3BvbnNlEnoKF0dldEFjdGl2ZVJ1bGVzZXRTdW1tYXJ5Ei4uZWNoZWxvbi5wdWJsaWMuR2V0QWN0aXZlUnVsZXNldFN1bW1hcnlSZXF1ZXN0Gi8uZWNoZWxvbi5wdWJsaWMuR2V0QWN0aXZlUnVsZXNldFN1bW1hcnlSZXNwb25zZRJiCg9HZXRTeXN0ZW1CYW5uZXISJi5lY2hlbG9uLnB1YmxpYy5HZXRTeXN0ZW1CYW5uZXJSZXF1ZXN0GicuZWNoZWxvbi5wdWJsaWMuR2V0U3lzdGVtQmFubmVyUmVzcG9uc2VCmQEKEmNvbS5lY2hlbG9uLnB1YmxpY0IKUmFkYXJQcm90b1ABWhxlY2hlbG9uZmkvZ2VuL2VjaGVsb24vcHVibGljogIDRVBYqgIORWNoZWxvbi5QdWJsaWPKAg9FY2hlbG9uXFB1YmxpY1/iAhtFY2hlbG9uXFB1YmxpY19cR1BCTWV0YWRhdGHqAg9FY2hlbG9uOjpQdWJsaWNiBnByb3RvMw", [file_buf_validate_validate, file_echelon_common_types]);
 
 /**
  * 公开脱敏锦鲤榜单摘要条目。
@@ -76,6 +76,90 @@ export type PublicLeaderboardEntry = Message<"echelon.public.PublicLeaderboardEn
    * @generated from field: uint64 sample_trades = 8;
    */
   sampleTrades: bigint;
+
+  /**
+   * 真实胜率（0..1 十进制字符串）。
+   *
+   * @generated from field: string win_rate = 9;
+   */
+  winRate: string;
+
+  /**
+   * 有限盈亏比（十进制字符串）。
+   *
+   * @generated from field: string profit_factor = 10;
+   */
+  profitFactor: string;
+
+  /**
+   * 近 7 天交易笔数。
+   *
+   * @generated from field: uint64 trades_7d = 11;
+   */
+  trades7d: bigint;
+
+  /**
+   * 近 90 天交易笔数。
+   *
+   * @generated from field: uint64 trades_90d = 12;
+   */
+  trades90d: bigint;
+
+  /**
+   * 活跃交易币种数量。
+   *
+   * @generated from field: uint32 distinct_coins = 13;
+   */
+  distinctCoins: number;
+
+  /**
+   * 平均持仓时长（秒）。
+   *
+   * @generated from field: uint64 avg_holding_seconds = 14;
+   */
+  avgHoldingSeconds: bigint;
+
+  /**
+   * ROI 基数是否可靠（低残值/无有效资本基数时为 false）。
+   *
+   * @generated from field: bool roi_reliable = 15;
+   */
+  roiReliable: boolean;
+
+  /**
+   * 历史成交样本是否被截断。
+   *
+   * @generated from field: bool fills_truncated = 16;
+   */
+  fillsTruncated: boolean;
+
+  /**
+   * 净盈亏（USDC 十进制字符串）。
+   *
+   * @generated from field: string net_pnl_usdc = 17;
+   */
+  netPnlUsdc: string;
+
+  /**
+   * 账户权益（USDC 十进制字符串）。
+   *
+   * @generated from field: string account_value_usdc = 18;
+   */
+  accountValueUsdc: string;
+
+  /**
+   * 跟单方向（forward 正向跟单 / reverse 反向跟单）。
+   *
+   * @generated from field: string follow_direction = 19;
+   */
+  followDirection: string;
+
+  /**
+   * 活跃交易币种 Top 5。
+   *
+   * @generated from field: repeated string active_coins = 20;
+   */
+  activeCoins: string[];
 };
 
 /**
@@ -114,6 +198,13 @@ export type ListLeaderboardRequest = Message<"echelon.public.ListLeaderboardRequ
    * @generated from field: string sort_by = 4;
    */
   sortBy: string;
+
+  /**
+   * 可选跟单方向筛选（forward / reverse）。
+   *
+   * @generated from field: string direction_filter = 5;
+   */
+  directionFilter: string;
 };
 
 /**

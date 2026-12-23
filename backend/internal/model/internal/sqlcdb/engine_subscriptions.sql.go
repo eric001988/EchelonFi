@@ -15,7 +15,7 @@ import (
 const createSubscription = `-- name: CreateSubscription :one
 INSERT INTO engine.subscriptions (
     user_id, copy_account_id, copy_account_address, whale_address,
-    signal_network, execution_network, status, copy_mode,
+    signal_network, execution_network, status, copy_mode, follow_direction,
     fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio,
     max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct,
     daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce,
@@ -23,13 +23,13 @@ INSERT INTO engine.subscriptions (
 )
 VALUES (
     $1, $2, LOWER($3), LOWER($4),
-    $5, $6, 'active', $7,
+    $5, $6, 'active', $7, $22,
     $8, $9, $10, $11,
-    $12, $13, $14, $22,
+    $12, $13, $14, $23,
     $15, $16, $17, $18,
     $19, $20, $21
 )
-RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at
+RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction
 `
 
 type CreateSubscriptionParams struct {
@@ -54,6 +54,7 @@ type CreateSubscriptionParams struct {
 	CoinAccountRoutes    []byte              `json:"coin_account_routes"`
 	DecoupledCoins       []byte              `json:"decoupled_coins"`
 	ConfigDigest         string              `json:"config_digest"`
+	FollowDirection      string              `json:"follow_direction"`
 	TakeProfitPct        decimal.NullDecimal `json:"take_profit_pct"`
 }
 
@@ -80,6 +81,7 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		arg.CoinAccountRoutes,
 		arg.DecoupledCoins,
 		arg.ConfigDigest,
+		arg.FollowDirection,
 		arg.TakeProfitPct,
 	)
 	var i EngineSubscription
@@ -110,12 +112,13 @@ func (q *Queries) CreateSubscription(ctx context.Context, arg CreateSubscription
 		&i.ConfigDigest,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FollowDirection,
 	)
 	return i, err
 }
 
 const getSubscriptionByID = `-- name: GetSubscriptionByID :one
-SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at FROM engine.subscriptions WHERE id = $1
+SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction FROM engine.subscriptions WHERE id = $1
 `
 
 func (q *Queries) GetSubscriptionByID(ctx context.Context, id pgtype.UUID) (EngineSubscription, error) {
@@ -148,12 +151,13 @@ func (q *Queries) GetSubscriptionByID(ctx context.Context, id pgtype.UUID) (Engi
 		&i.ConfigDigest,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FollowDirection,
 	)
 	return i, err
 }
 
 const listActiveSubscriptionsBySignalWhale = `-- name: ListActiveSubscriptionsBySignalWhale :many
-SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at FROM engine.subscriptions
+SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction FROM engine.subscriptions
 WHERE signal_network = $1
   AND whale_address = LOWER($2)
   AND status = 'active'
@@ -201,6 +205,7 @@ func (q *Queries) ListActiveSubscriptionsBySignalWhale(ctx context.Context, arg 
 			&i.ConfigDigest,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.FollowDirection,
 		); err != nil {
 			return nil, err
 		}
@@ -245,7 +250,7 @@ func (q *Queries) ListActiveWhales(ctx context.Context) ([]ListActiveWhalesRow, 
 }
 
 const listSubscriptionsByUser = `-- name: ListSubscriptionsByUser :many
-SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at FROM engine.subscriptions
+SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction FROM engine.subscriptions
 WHERE user_id = $1
 ORDER BY updated_at DESC
 `
@@ -286,6 +291,7 @@ func (q *Queries) ListSubscriptionsByUser(ctx context.Context, userID pgtype.UUI
 			&i.ConfigDigest,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.FollowDirection,
 		); err != nil {
 			return nil, err
 		}
@@ -302,7 +308,7 @@ UPDATE engine.subscriptions
 SET coin_account_routes = $2,
     updated_at = NOW()
 WHERE id = $1
-RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at
+RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction
 `
 
 type UpdateSubscriptionCoinRoutesParams struct {
@@ -340,6 +346,7 @@ func (q *Queries) UpdateSubscriptionCoinRoutes(ctx context.Context, arg UpdateSu
 		&i.ConfigDigest,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FollowDirection,
 	)
 	return i, err
 }
@@ -359,7 +366,7 @@ SET max_leverage = $3,
     config_digest = $12,
     updated_at = NOW()
 WHERE id = $1 AND user_id = $2
-RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at
+RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction
 `
 
 type UpdateSubscriptionRiskParams struct {
@@ -422,6 +429,7 @@ func (q *Queries) UpdateSubscriptionRisk(ctx context.Context, arg UpdateSubscrip
 		&i.ConfigDigest,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FollowDirection,
 	)
 	return i, err
 }
@@ -431,7 +439,7 @@ UPDATE engine.subscriptions
 SET status = $3,
     updated_at = NOW()
 WHERE id = $1 AND user_id = $2
-RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at
+RETURNING id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction
 `
 
 type UpdateSubscriptionStatusParams struct {
@@ -470,6 +478,7 @@ func (q *Queries) UpdateSubscriptionStatus(ctx context.Context, arg UpdateSubscr
 		&i.ConfigDigest,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FollowDirection,
 	)
 	return i, err
 }

@@ -526,6 +526,18 @@ func (s *HLMarketSource) FetchPositionSnapshot(ctx context.Context, network, tra
 	}, nil
 }
 
+// FetchUserFees 拉取用户近 14~15 天成交量拆分与费率档位（固定 20 weight）。
+func (s *HLMarketSource) FetchUserFees(ctx context.Context, trader string) (hlsdk.UserFeesResponse, error) {
+	info, _ := s.snapshotClients()
+	return info.UserFees(ctx, trader)
+}
+
+// FetchPortfolio 拉取用户多周期权益、盈亏曲线与成交量（固定 20 weight）。
+func (s *HLMarketSource) FetchPortfolio(ctx context.Context, trader string) (hlsdk.PortfolioResponse, error) {
+	info, _ := s.snapshotClients()
+	return info.Portfolio(ctx, trader)
+}
+
 // SubscribeTrades 启动 WS 连接并订阅指定币种 trades 频道。
 func (s *HLMarketSource) SubscribeTrades(ctx context.Context, coins []string, onTrade func(MarketTrade)) error {
 	s.optMu.RLock()

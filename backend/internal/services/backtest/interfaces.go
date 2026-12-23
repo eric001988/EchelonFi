@@ -20,6 +20,7 @@ import (
 	"echelonfi/internal/model/valkey"
 	"echelonfi/internal/platform/config"
 	"echelonfi/internal/platform/logging"
+	"echelonfi/pkg/hlsdk"
 )
 
 const (
@@ -410,7 +411,14 @@ func BuildRuntimeFromEnv(ctx context.Context, logger *slog.Logger) (*Runtime, er
 		)
 	}
 
-	backfiller := NewHLHistoryBackfiller(nil, nil, logger)
+	var mainnetCli, testnetCli *hlsdk.InfoClient
+	if u := strings.TrimSpace(config.String("HL_MAINNET_API_URL", "")); u != "" {
+		mainnetCli = hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: u})
+	}
+	if u := strings.TrimSpace(config.String("HL_TESTNET_API_URL", "")); u != "" {
+		testnetCli = hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: u})
+	}
+	backfiller := NewHLHistoryBackfiller(mainnetCli, testnetCli, logger)
 	backfiller.SetRuntimeConfigLoader(func(loadCtx context.Context, namespace string) ([]byte, error) {
 		row, err := pgStore.GetActiveRuntimeConfig(loadCtx, namespace)
 		if err != nil {

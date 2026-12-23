@@ -105,7 +105,23 @@ func (a *DecisionPGAdapter) InsertOutbox(ctx context.Context, rec decision_worke
 // RadarPGAdapter 将 pg.Store 适配为 radar_worker.RadarStore。
 type RadarPGAdapter struct{ Store *pg.Store }
 
-var _ radar_worker.RadarStore = (*RadarPGAdapter)(nil)
+var (
+	_ radar_worker.RadarStore        = (*RadarPGAdapter)(nil)
+	_ radar_worker.WhitelistedReader = (*RadarPGAdapter)(nil)
+)
+
+// ListWhitelistedDirections 返回当前 PG 中在榜标的（lowercase address -> follow_direction）。
+func (a *RadarPGAdapter) ListWhitelistedDirections(ctx context.Context) (map[string]string, error) {
+	rows, err := a.Store.ListWhalesByStatusesFilter(ctx, []string{"whitelisted"}, "", "", 1000, 0)
+	if err != nil {
+		return nil, fmt.Errorf("list whitelisted directions: %w", err)
+	}
+	out := make(map[string]string, len(rows))
+	for i := range rows {
+		out[strings.ToLower(strings.TrimSpace(rows[i].Address))] = rows[i].FollowDirection
+	}
+	return out, nil
+}
 
 func (a *RadarPGAdapter) GetActiveFilterRuleset(ctx context.Context) (*radar_worker.FilterRuleset, error) {
 	row, err := a.Store.GetActiveFilterRuleset(ctx)
@@ -213,6 +229,7 @@ func (a *RadarPGAdapter) UpsertWhale(ctx context.Context, w radar_worker.WhaleRe
 		Source:           w.Source,
 		Status:           w.Status,
 		Tier:             w.Tier,
+		FollowDirection:  w.FollowDirection,
 		StyleTag:         w.StyleTag,
 		Score:            &score,
 		CopyabilityScore: &copyScore,
@@ -332,7 +349,49 @@ func (a *RadarPGAdapter) InsertCandidatePoolDailySnapshot(ctx context.Context, s
 // RadarCHAdapter 将 ch.Client 适配为 radar_worker.CHViewReader。
 type RadarCHAdapter struct{ Client *ch.Client }
 
-var _ radar_worker.CHViewReader = (*RadarCHAdapter)(nil)
+var (
+	_ radar_worker.CHViewReader    = (*RadarCHAdapter)(nil)
+	_ radar_worker.CandleBarReader = (*RadarCHAdapter)(nil)
+	_ radar_worker.Candle15mReader = (*RadarCHAdapter)(nil)
+)
+
+// QueryMarketCandles15mForCoins 按币种列表只读加载去重 15m 永续 K 线并按币种分组。
+func (a *RadarCHAdapter) QueryMarketCandles15mForCoins(ctx context.Context, network string, coins []string, fromMs, toMs int64) (map[string][]radar_worker.CandleBar, error) {
+	rows, err := a.Client.QueryMarketCandles15mForCoins(ctx, network, coins, fromMs, toMs)
+	if err != nil {
+		return nil, fmt.Errorf("query market candles 15m for coins: %w", err)
+	}
+	out := make(map[string][]radar_worker.CandleBar, len(coins))
+	for i := range rows {
+		c := rows[i].Coin
+		out[c] = append(out[c], radar_worker.CandleBar{
+			CloseTimeMs: rows[i].CloseTimeMs,
+			High:        rows[i].High,
+			Low:         rows[i].Low,
+			Close:       rows[i].Close,
+		})
+	}
+	return out, nil
+}
+
+// QueryMarketCandles1hForRadar 一次性只读加载去重 1h 永续 K 线并按币种分组。
+func (a *RadarCHAdapter) QueryMarketCandles1hForRadar(ctx context.Context, network string, fromMs, toMs int64) (map[string][]radar_worker.CandleBar, error) {
+	rows, err := a.Client.QueryMarketCandles1hForRadar(ctx, network, fromMs, toMs)
+	if err != nil {
+		return nil, fmt.Errorf("query market candles 1h for radar: %w", err)
+	}
+	out := make(map[string][]radar_worker.CandleBar, 256)
+	for i := range rows {
+		c := rows[i].Coin
+		out[c] = append(out[c], radar_worker.CandleBar{
+			CloseTimeMs: rows[i].CloseTimeMs,
+			High:        rows[i].High,
+			Low:         rows[i].Low,
+			Close:       rows[i].Close,
+		})
+	}
+	return out, nil
+}
 
 func (a *RadarCHAdapter) QueryTraderFillsDedup(ctx context.Context, network, trader string, fromMs, toMs int64) ([]radar_worker.TraderFill, error) {
 	rows, err := a.Client.ReadWhaleFillsPIT(ctx, ch.WhaleFillsPITQuery{

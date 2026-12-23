@@ -42,6 +42,9 @@ const (
 	// IntelPublicServiceGetIntelSummaryProcedure is the fully-qualified name of the
 	// IntelPublicService's GetIntelSummary RPC.
 	IntelPublicServiceGetIntelSummaryProcedure = "/echelon.public.IntelPublicService/GetIntelSummary"
+	// IntelPublicServiceListCandlesProcedure is the fully-qualified name of the IntelPublicService's
+	// ListCandles RPC.
+	IntelPublicServiceListCandlesProcedure = "/echelon.public.IntelPublicService/ListCandles"
 )
 
 // IntelPublicServiceClient is a client for the echelon.public.IntelPublicService service.
@@ -52,6 +55,8 @@ type IntelPublicServiceClient interface {
 	ListAssetCategoryEvents(context.Context, *connect.Request[public.ListAssetCategoryEventsRequest]) (*connect.Response[public.ListAssetCategoryEventsResponse], error)
 	// 获取情报态势概览与分类统计。
 	GetIntelSummary(context.Context, *connect.Request[public.GetIntelSummaryRequest]) (*connect.Response[public.GetIntelSummaryResponse], error)
+	// 查询主网已收盘历史 K 线序列（供回测与复盘图表渲染）。
+	ListCandles(context.Context, *connect.Request[public.ListCandlesRequest]) (*connect.Response[public.ListCandlesResponse], error)
 }
 
 // NewIntelPublicServiceClient constructs a client for the echelon.public.IntelPublicService
@@ -83,6 +88,12 @@ func NewIntelPublicServiceClient(httpClient connect.HTTPClient, baseURL string, 
 			connect.WithSchema(intelPublicServiceMethods.ByName("GetIntelSummary")),
 			connect.WithClientOptions(opts...),
 		),
+		listCandles: connect.NewClient[public.ListCandlesRequest, public.ListCandlesResponse](
+			httpClient,
+			baseURL+IntelPublicServiceListCandlesProcedure,
+			connect.WithSchema(intelPublicServiceMethods.ByName("ListCandles")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -91,6 +102,7 @@ type intelPublicServiceClient struct {
 	listMacroIndices        *connect.Client[public.ListMacroIndicesRequest, public.ListMacroIndicesResponse]
 	listAssetCategoryEvents *connect.Client[public.ListAssetCategoryEventsRequest, public.ListAssetCategoryEventsResponse]
 	getIntelSummary         *connect.Client[public.GetIntelSummaryRequest, public.GetIntelSummaryResponse]
+	listCandles             *connect.Client[public.ListCandlesRequest, public.ListCandlesResponse]
 }
 
 // ListMacroIndices calls echelon.public.IntelPublicService.ListMacroIndices.
@@ -108,6 +120,11 @@ func (c *intelPublicServiceClient) GetIntelSummary(ctx context.Context, req *con
 	return c.getIntelSummary.CallUnary(ctx, req)
 }
 
+// ListCandles calls echelon.public.IntelPublicService.ListCandles.
+func (c *intelPublicServiceClient) ListCandles(ctx context.Context, req *connect.Request[public.ListCandlesRequest]) (*connect.Response[public.ListCandlesResponse], error) {
+	return c.listCandles.CallUnary(ctx, req)
+}
+
 // IntelPublicServiceHandler is an implementation of the echelon.public.IntelPublicService service.
 type IntelPublicServiceHandler interface {
 	// 查询宏观指数 PIT 序列。
@@ -116,6 +133,8 @@ type IntelPublicServiceHandler interface {
 	ListAssetCategoryEvents(context.Context, *connect.Request[public.ListAssetCategoryEventsRequest]) (*connect.Response[public.ListAssetCategoryEventsResponse], error)
 	// 获取情报态势概览与分类统计。
 	GetIntelSummary(context.Context, *connect.Request[public.GetIntelSummaryRequest]) (*connect.Response[public.GetIntelSummaryResponse], error)
+	// 查询主网已收盘历史 K 线序列（供回测与复盘图表渲染）。
+	ListCandles(context.Context, *connect.Request[public.ListCandlesRequest]) (*connect.Response[public.ListCandlesResponse], error)
 }
 
 // NewIntelPublicServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -143,6 +162,12 @@ func NewIntelPublicServiceHandler(svc IntelPublicServiceHandler, opts ...connect
 		connect.WithSchema(intelPublicServiceMethods.ByName("GetIntelSummary")),
 		connect.WithHandlerOptions(opts...),
 	)
+	intelPublicServiceListCandlesHandler := connect.NewUnaryHandler(
+		IntelPublicServiceListCandlesProcedure,
+		svc.ListCandles,
+		connect.WithSchema(intelPublicServiceMethods.ByName("ListCandles")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/echelon.public.IntelPublicService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case IntelPublicServiceListMacroIndicesProcedure:
@@ -151,6 +176,8 @@ func NewIntelPublicServiceHandler(svc IntelPublicServiceHandler, opts ...connect
 			intelPublicServiceListAssetCategoryEventsHandler.ServeHTTP(w, r)
 		case IntelPublicServiceGetIntelSummaryProcedure:
 			intelPublicServiceGetIntelSummaryHandler.ServeHTTP(w, r)
+		case IntelPublicServiceListCandlesProcedure:
+			intelPublicServiceListCandlesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -170,4 +197,8 @@ func (UnimplementedIntelPublicServiceHandler) ListAssetCategoryEvents(context.Co
 
 func (UnimplementedIntelPublicServiceHandler) GetIntelSummary(context.Context, *connect.Request[public.GetIntelSummaryRequest]) (*connect.Response[public.GetIntelSummaryResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.public.IntelPublicService.GetIntelSummary is not implemented"))
+}
+
+func (UnimplementedIntelPublicServiceHandler) ListCandles(context.Context, *connect.Request[public.ListCandlesRequest]) (*connect.Response[public.ListCandlesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.public.IntelPublicService.ListCandles is not implemented"))
 }

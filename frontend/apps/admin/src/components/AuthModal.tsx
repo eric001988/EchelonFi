@@ -125,7 +125,10 @@ export function AuthModal({ open, session, onClose, onAuthenticated, onLogout }:
           <div className="grid grid-cols-2 gap-1 rounded-lg border border-ops-border bg-ops-canvas p-1">
             <button
               type="button"
-              onClick={() => setTab("siwe")}
+              onClick={() => {
+                setError(null);
+                setTab("siwe");
+              }}
               className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
                 tab === "siwe"
                   ? "bg-ops-panel-alt text-terminal-text"
@@ -137,7 +140,10 @@ export function AuthModal({ open, session, onClose, onAuthenticated, onLogout }:
             </button>
             <button
               type="button"
-              onClick={() => setTab("bearer")}
+              onClick={() => {
+                setError(null);
+                setTab("bearer");
+              }}
               className={`flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
                 tab === "bearer"
                   ? "bg-ops-panel-alt text-terminal-text"
@@ -160,7 +166,7 @@ export function AuthModal({ open, session, onClose, onAuthenticated, onLogout }:
               <Button
                 variant="primary"
                 className="w-full"
-                onClick={handleSiweLogin}
+                onClick={() => void handleSiweLogin()}
                 disabled={loading}
               >
                 {loading ? "等待钱包签名…" : "连接管理员钱包并签名"}

@@ -46,10 +46,12 @@ type Dependencies struct {
 	AuditSink      AuditSink
 	Logger         *slog.Logger
 	Metrics        *metrics.Registry
-	AllowedOrigins []string
-	WebOrigins     []string
-	WikiDir        string
-	DailyQuota     int64
+	AllowedOrigins          []string
+	WebOrigins              []string
+	WikiDir                 string
+	DailyQuota              int64
+	DefaultSignalNetwork    string
+	DefaultExecutionNetwork string
 }
 
 // Gateway 持有全量 14 个外部 ConnectRPC Service 与共享 /ws/stream 处理器。

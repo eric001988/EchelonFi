@@ -106,9 +106,9 @@ export function OpsAlertsModule({
   const openForceRotate = (agent: AgentHealthView) => {
     if (!canMutate) return;
     onRequestConfirm({
-      title: `强制轮换 30d Agent：${agent.accountId}`,
+      title: `强制轮换 180d Agent：${agent.accountId}`,
       description:
-        "调用账户金库 ForceRotateAgent 在内部安全边界内签发新 Agent 授权；前端不会接触或展示任何私钥或密文。",
+        "调用账户金库 ForceRotateAgent 生成待签 Agent 密钥，需用户主钱包亲签 ApproveAgent 生效；前端不会接触或展示任何私钥或密文。",
       tone: "danger",
       confirmLabel: "确认强制轮换",
       requireReason: true,
@@ -349,7 +349,7 @@ export function OpsAlertsModule({
       </div>
 
       <Card
-        title="30d Agent 过期倒计时健康表"
+        title="180d Agent 过期倒计时健康表"
         action={
           <span className="inline-flex items-center gap-1.5 rounded border border-ops-ok/40 bg-ops-ok/10 px-2 py-0.5 font-mono text-[11px] text-ops-ok">
             <ShieldCheck className="h-3.5 w-3.5" />
@@ -376,7 +376,7 @@ export function OpsAlertsModule({
               {safeAgents.length === 0 && (
                 <tr>
                   <td colSpan={8} className="py-6 text-center text-xs text-terminal-muted">
-                    暂无后端数据 / 待接入 30d Agent 健康列表接口
+                    暂无后端数据 / 待接入 180d Agent 健康列表接口
                   </td>
                 </tr>
               )}

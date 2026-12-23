@@ -1,0 +1,206 @@
+syntax = "proto3";
+
+package echelon.app;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+import "echelon/stream/envelope.proto";
+
+// 回测任务状态枚举。
+enum BacktestJobStatus {
+  BACKTEST_JOB_STATUS_UNSPECIFIED = 0;
+  BACKTEST_JOB_STATUS_CREATED = 1;
+  BACKTEST_JOB_STATUS_RUNNING = 2;
+  BACKTEST_JOB_STATUS_PAUSED = 3;
+  BACKTEST_JOB_STATUS_COMPLETED = 4;
+  BACKTEST_JOB_STATUS_CANCELLED = 5;
+  BACKTEST_JOB_STATUS_FAILED = 6;
+}
+
+// 回测任务详情视图。
+message BacktestJob {
+  string job_id = 1;
+  string name = 2;
+  echelon.common.NetworkMode network = 3;
+  string dataset_split = 4;
+  BacktestJobStatus status = 5;
+  echelon.common.TimeRange time_range = 6;
+  string config_snapshot_json = 7;
+  // 完成百分比（十进制精确字符串，0.00..100.00）。
+  string progress_pct = 8;
+  uint64 processed_events = 9;
+  uint64 total_events_est = 10;
+  uint64 state_epoch = 11;
+  string artifact_path = 12;
+  string summary_metrics_json = 13;
+  string error_message = 14;
+  int64 started_at_ms = 15;
+  int64 completed_at_ms = 16;
+  int64 created_at_ms = 17;
+  int64 updated_at_ms = 18;
+}
+
+// 回测单步操作追踪记录。
+message BacktestOperationItem {
+  int64 seq = 1;
+  string event_type = 2;
+  string coin = 3;
+  string action = 4;
+  // 价格与数量（十进制精确字符串）。
+  string px = 5;
+  string sz = 6;
+  string realized_pnl_usdc = 7;
+  string fee_usdc = 8;
+  uint32 effective_slippage_bps = 9;
+  string payload_json = 10;
+  int64 created_at_ms = 11;
+}
+
+// 创建回测任务请求（身份一律由网关 JWT 注入）。
+message CreateBacktestJobRequest {
+  string name = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 128
+  }];
+  echelon.common.NetworkMode network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string dataset_split = 3 [(buf.validate.field).string = {
+    in: [
+      "train",
+      "validation",
+      "sealed_holdout"
+    ]
+  }];
+  echelon.common.TimeRange time_range = 4 [(buf.validate.field).required = true];
+  // 初始资金（十进制 USDC 字符串）。
+  string initial_equity_usdc = 5 [(buf.validate.field).string.pattern = "^[0-9]+(\\.[0-9]+)?$"];
+  echelon.common.OpenSlippageBand slippage_band = 6 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [
+      0,
+      5
+    ]
+  }];
+  // 必填开仓追价滑点上限（非 optional，单位 bps：1..150）。
+  uint32 max_open_slippage_bps = 7 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 150
+  }];
+  // 单笔保证金占比上限（十进制精确字符串）。
+  string max_single_margin_ratio = 8;
+  string config_snapshot_json = 9;
+  string idempotency_key = 10 [(buf.validate.field).string.min_len = 1];
+}
+
+// 创建回测任务响应。
+message CreateBacktestJobResponse {
+  BacktestJob job = 1;
+  echelon.common.AsyncTaskReceipt receipt = 2;
+}
+
+// 查询单个回测任务请求。
+message GetBacktestJobRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// 查询单个回测任务响应。
+message GetBacktestJobResponse {
+  BacktestJob job = 1;
+}
+
+// 分页查询回测任务列表请求。
+message ListBacktestJobsRequest {
+  echelon.common.PaginationRequest pagination = 1;
+  BacktestJobStatus status_filter = 2 [(buf.validate.field).enum.defined_only = true];
+  echelon.common.NetworkMode network_filter = 3 [(buf.validate.field).enum.defined_only = true];
+}
+
+// 分页查询回测任务列表响应。
+message ListBacktestJobsResponse {
+  repeated BacktestJob jobs = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 暂停回测任务请求。
+message PauseBacktestJobRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 暂停回测任务响应。
+message PauseBacktestJobResponse {
+  BacktestJobStatus status = 1;
+  uint64 state_epoch = 2;
+}
+
+// 恢复回测任务请求。
+message ResumeBacktestJobRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 恢复回测任务响应。
+message ResumeBacktestJobResponse {
+  BacktestJobStatus status = 1;
+  uint64 state_epoch = 2;
+}
+
+// 取消回测任务请求。
+message CancelBacktestJobRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  string reason = 2 [(buf.validate.field).string.max_len = 256];
+  string idempotency_key = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// 取消回测任务响应。
+message CancelBacktestJobResponse {
+  BacktestJobStatus status = 1;
+  uint64 state_epoch = 2;
+}
+
+// 查询回测操作追踪流水请求。
+message ListBacktestOperationsRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  string event_type_filter = 2 [(buf.validate.field).string.max_len = 64];
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询回测操作追踪流水响应。
+message ListBacktestOperationsResponse {
+  repeated BacktestOperationItem operations = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 订阅回测任务实时进度与日志流请求。
+message WatchBacktestJobRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  // 断线续传游标；首次订阅留空。
+  string last_event_id = 2;
+}
+
+// 订阅回测任务实时进度与日志流响应（统一复用 StreamEnvelope）。
+message WatchBacktestJobResponse {
+  echelon.stream.StreamEnvelope envelope = 1;
+}
+
+// 应用端组合回测服务（需合法会话 JWT）。
+service BacktestService {
+  // 创建并异步受理回测任务。
+  rpc CreateBacktestJob(CreateBacktestJobRequest) returns (CreateBacktestJobResponse);
+  // 查询单个回测任务详情。
+  rpc GetBacktestJob(GetBacktestJobRequest) returns (GetBacktestJobResponse);
+  // 分页查询本人回测任务列表。
+  rpc ListBacktestJobs(ListBacktestJobsRequest) returns (ListBacktestJobsResponse);
+  // 暂停回测任务并刷写断点。
+  rpc PauseBacktestJob(PauseBacktestJobRequest) returns (PauseBacktestJobResponse);
+  // 从断点恢复回测任务。
+  rpc ResumeBacktestJob(ResumeBacktestJobRequest) returns (ResumeBacktestJobResponse);
+  // 取消回测任务。
+  rpc CancelBacktestJob(CancelBacktestJobRequest) returns (CancelBacktestJobResponse);
+  // 分页查询回测模拟操作追踪流水。
+  rpc ListBacktestOperations(ListBacktestOperationsRequest) returns (ListBacktestOperationsResponse);
+  // 订阅回测任务实时进度与事件流（支持 last_event_id 无损补帧）。
+  rpc WatchBacktestJob(WatchBacktestJobRequest) returns (stream WatchBacktestJobResponse);
+}

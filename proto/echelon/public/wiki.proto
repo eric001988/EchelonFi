@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package echelon.public;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 公开知识页索引条目。
+message WikiPageSummary {
+  string slug = 1;
+  string title = 2;
+  string category = 3;
+  string content_digest = 4;
+  int64 updated_at_ms = 5;
+}
+
+// 查询知识页列表请求。
+message ListWikiPagesRequest {
+  string category_filter = 1 [(buf.validate.field).string.max_len = 64];
+  string query = 2 [(buf.validate.field).string.max_len = 128];
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 查询知识页列表响应。
+message ListWikiPagesResponse {
+  repeated WikiPageSummary pages = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 获取单个知识页详情请求。
+message GetWikiPageRequest {
+  string slug = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 200
+  }];
+}
+
+// 获取单个知识页详情响应。
+message GetWikiPageResponse {
+  WikiPageSummary meta = 1;
+  // 脱敏 Markdown 正文。
+  string markdown_body = 2;
+}
+
+// 已公开研究实验摘要条目。
+message PublicExperimentSummary {
+  string round_code = 1;
+  string experiment_type = 2;
+  string conclusion = 3;
+  // 相对盲跟基线指标增量 JSON（已脱敏）。
+  string delta_summary_json = 4;
+  string wiki_slug = 5;
+  int64 completed_at_ms = 6;
+}
+
+// 查询已公开研究实验摘要请求。
+message ListExperimentReportsRequest {
+  string experiment_type_filter = 1 [(buf.validate.field).string.max_len = 64];
+  echelon.common.PaginationRequest pagination = 2;
+}
+
+// 查询已公开研究实验摘要响应。
+message ListExperimentReportsResponse {
+  repeated PublicExperimentSummary reports = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 公开知识库与实验报告服务（免登录只读，仅展示已脱敏归档内容）。
+service WikiPublicService {
+  // 分页查询 LLM Wiki 知识页索引。
+  rpc ListWikiPages(ListWikiPagesRequest) returns (ListWikiPagesResponse);
+  // 按 slug 获取脱敏知识页正文。
+  rpc GetWikiPage(GetWikiPageRequest) returns (GetWikiPageResponse);
+  // 分页查询已公开研究实验摘要。
+  rpc ListExperimentReports(ListExperimentReportsRequest) returns (ListExperimentReportsResponse);
+}

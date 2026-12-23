@@ -1,0 +1,46 @@
+# 环境变量与本地密钥（严禁提交）
+env
+.env
+.env.*
+!.env.example
+!.env.secrets.example
+.tmp-dev-builder.json
+*.pem
+*.key
+
+# 待导库历史参考缓存（严禁提交）
+docs/legacy-data-ref/
+
+# 运行时日志、临时二进制与缓存
+.tmp-logs/
+.tmp-bin/
+.tmp-backups/
+artifacts/
+backend/.tmp-backtest-artifacts/
+.cache/
+*.log
+*.pid
+
+# Go 构建与测试产物
+backend/bin/
+coverage.out
+*.test
+
+# Node.js / Yarn v4 / Turborepo / Vite
+node_modules/
+dist/
+.turbo/
+**/.yarn/cache/
+**/.yarn/unplugged/
+**/.yarn/install-state.gz
+
+# Playwright E2E 产物
+e2e/test-results/
+e2e/playwright-report/
+playwright-report/
+test-results/
+
+# 系统与编辑器文件
+.DS_Store
+.idea/
+.vscode/

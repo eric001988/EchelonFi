@@ -1,0 +1,23 @@
+title = "EchelonFi gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude generated code, vendored/historical references, lockfiles, and local dev placeholders"
+paths = [
+  '''^docs/legacy-data-ref/''',
+  '''^docs/legacy-schema-ref/''',
+  '''^backend/gen/''',
+  '''^frontend/packages/proto-client/gen/''',
+  '''^frontend/node_modules/''',
+  '''^frontend/\.yarn/''',
+  '''\.yarn/cache/''',
+  '''(^|/)go\.sum$''',
+  '''(^|/)yarn\.lock$''',
+]
+regexes = [
+  '''echelonfi_dev_pass''',
+  '''echelonfi_ch_dev''',
+  '''echelonfi_ro_dev''',
+]

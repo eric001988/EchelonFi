@@ -1,0 +1,51 @@
+@import "tailwindcss";
+@import "@echelonfi/ui/theme.css";
+@source "../../../packages/ui/src";
+
+@theme {
+  --color-ops-canvas: #090c12;
+  --color-ops-panel: #10151e;
+  --color-ops-panel-alt: #151c28;
+  --color-ops-border: #1e2838;
+  --color-ops-border-strong: #2d3b52;
+
+  --color-ops-p0: #f43f5e;
+  --color-ops-p1: #f59e0b;
+  --color-ops-p2: #38bdf8;
+  --color-ops-ok: #10b981;
+  --color-ops-teal: #2dd4bf;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #090c12;
+    color: #e6edf3;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    color-scheme: dark;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2d3b52 #090c12;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #090c12;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: #2d3b52;
+    border-radius: 3px;
+  }
+}
+
+.ops-tabular {
+  font-variant-numeric: tabular-nums;
+}

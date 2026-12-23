@@ -1,0 +1,437 @@
+version: "2"
+
+run:
+  timeout: 3m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errcheck
+    - errorlint
+    - exhaustive
+    - gosec
+    - govet
+    - nilerr
+    - noctx
+    - sloglint
+    - sqlclosecheck
+    - staticcheck
+    - wrapcheck
+  settings:
+    errcheck:
+      check-blank: true
+      check-type-assertions: true
+    govet:
+      enable:
+        - shadow
+    exhaustive:
+      default-signifies-exhaustive: true
+    sloglint:
+      no-mixed-args: true
+      attr-only: true
+    wrapcheck:
+      ignore-sigs:
+        - .Errorf(
+        - errors.New(
+        - errors.Unwrap(
+        - errors.Join(
+    depguard:
+      rules:
+        forbidden-stdlib-and-legacy:
+          list-mode: lax
+          deny:
+            - pkg: io/ioutil
+              desc: "已废弃包，改用 os 或 io"
+            - pkg: github.com/pkg/errors
+              desc: "禁引旧错误库，改用标准库 errors 与 fmt.Errorf"
+            - pkg: log$
+              desc: "禁引标准库 log，统一使用 log/slog 与 internal/platform/logging"
+            - pkg: math/rand$
+              desc: "禁用旧 math/rand，加密随机用 crypto/rand，普通随机用新版随机包"
+        storage-drivers-only-in-model:
+          list-mode: lax
+          files:
+            - "$all"
+            - "!**/internal/model/**"
+          deny:
+            - pkg: github.com/jackc/pgx/v5
+              desc: "L6 驱动仅限 internal/model 导入"
+            - pkg: github.com/ClickHouse/clickhouse-go/v2
+              desc: "L6 驱动仅限 internal/model 导入"
+            - pkg: github.com/valkey-io/valkey-go
+              desc: "L6 驱动仅限 internal/model 导入"
+            - pkg: github.com/nats-io/nats.go
+              desc: "L6 驱动仅限 internal/model 导入"
+        no-exec-outside-archive:
+          list-mode: lax
+          files:
+            - "$all"
+            - "!**/internal/model/archive/**"
+          deny:
+            - pkg: os/exec
+              desc: "os/exec 仅限 internal/model/archive 调用 duckdb CLI"
+        pkg-no-import-internal:
+          list-mode: lax
+          files:
+            - "**/pkg/**"
+          deny:
+            - pkg: echelonfi/internal/**
+              desc: "pkg 层严禁反向依赖 internal"
+            - pkg: echelonfi/services/**
+              desc: "pkg 层严禁反向依赖 services"
+        model-no-import-upper-layers:
+          list-mode: lax
+          files:
+            - "**/internal/model/**"
+            - "**/internal/platform/**"
+          deny:
+            - pkg: echelonfi/services/**
+              desc: "底座 internal/model 与 internal/platform 严禁反向依赖任何业务服务"
+        service-isolation-gateway:
+          list-mode: lax
+          files:
+            - "**/services/gateway/**"
+          deny:
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-copy-engine:
+          list-mode: lax
+          files:
+            - "**/services/copy-engine/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-radar-worker:
+          list-mode: lax
+          files:
+            - "**/services/radar-worker/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-whale-ingest:
+          list-mode: lax
+          files:
+            - "**/services/whale-ingest/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-outbox-relay:
+          list-mode: lax
+          files:
+            - "**/services/outbox-relay/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-trade-collector:
+          list-mode: lax
+          files:
+            - "**/services/trade-collector/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-decision-worker:
+          list-mode: lax
+          files:
+            - "**/services/decision-worker/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-intel-scraper:
+          list-mode: lax
+          files:
+            - "**/services/intel-scraper/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-audit-logger:
+          list-mode: lax
+          files:
+            - "**/services/audit-logger/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-backtest-service:
+          list-mode: lax
+          files:
+            - "**/services/backtest-service/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-account-vault:
+          list-mode: lax
+          files:
+            - "**/services/account-vault/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/ai-research-service/**
+            - pkg: echelonfi/services/ai-research-service$
+        service-isolation-ai-research-service:
+          list-mode: lax
+          files:
+            - "**/services/ai-research-service/**"
+          deny:
+            - pkg: echelonfi/services/gateway/**
+            - pkg: echelonfi/services/gateway$
+            - pkg: echelonfi/services/copy-engine/**
+            - pkg: echelonfi/services/copy-engine$
+            - pkg: echelonfi/services/radar-worker/**
+            - pkg: echelonfi/services/radar-worker$
+            - pkg: echelonfi/services/whale-ingest/**
+            - pkg: echelonfi/services/whale-ingest$
+            - pkg: echelonfi/services/outbox-relay/**
+            - pkg: echelonfi/services/outbox-relay$
+            - pkg: echelonfi/services/trade-collector/**
+            - pkg: echelonfi/services/trade-collector$
+            - pkg: echelonfi/services/decision-worker/**
+            - pkg: echelonfi/services/decision-worker$
+            - pkg: echelonfi/services/intel-scraper/**
+            - pkg: echelonfi/services/intel-scraper$
+            - pkg: echelonfi/services/audit-logger/**
+            - pkg: echelonfi/services/audit-logger$
+            - pkg: echelonfi/services/backtest-service/**
+            - pkg: echelonfi/services/backtest-service$
+            - pkg: echelonfi/services/account-vault/**
+            - pkg: echelonfi/services/account-vault$
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+          - noctx
+          - wrapcheck
+      - path: internal/model/internal/sqlcdb/
+        linters:
+          - wrapcheck
+          - exhaustive
+          - gosec
+      - path: gen/
+        linters:
+          - errcheck
+          - exhaustive
+          - gosec
+          - govet
+          - staticcheck
+          - wrapcheck

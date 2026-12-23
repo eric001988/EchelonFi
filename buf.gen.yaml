@@ -1,0 +1,23 @@
+version: v2
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: echelonfi/gen
+    - file_option: go_package
+      path: echelon/internal/envelope.proto
+      value: echelonfi/gen/echelon/internalpb;internalpb
+  disable:
+    - module: buf.build/bufbuild/protovalidate
+      file_option: go_package_prefix
+plugins:
+  - remote: buf.build/protocolbuffers/go:v1.36.5
+    out: backend/gen
+    opt: module=echelonfi/gen
+  - remote: buf.build/connectrpc/go:v1.18.1
+    out: backend/gen
+    opt: module=echelonfi/gen
+  - remote: buf.build/bufbuild/es:v2.2.5
+    out: frontend/packages/proto-client/gen
+    opt: target=ts
+    include_imports: true

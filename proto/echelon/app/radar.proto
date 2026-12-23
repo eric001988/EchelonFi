@@ -1,0 +1,95 @@
+syntax = "proto3";
+
+package echelon.app;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 登录态交易员候选详情。
+message RadarCandidateItem {
+  string trader_address = 1;
+  echelon.common.NetworkMode signal_network = 2;
+  string tier = 3;
+  // 综合可跟单评分（十进制精确字符串）。
+  string copyability_score = 4;
+  // 收益与回撤指标（十进制精确字符串）。
+  string return_ratio = 5;
+  string max_drawdown_ratio = 6;
+  string win_rate = 7;
+  string profit_factor = 8;
+  repeated string style_tags = 9;
+  bool anti_cheat_passed = 10;
+  string ruleset_hash = 11;
+  bool watched = 12;
+  int64 updated_at_ms = 13;
+  uint64 trades_7d = 14;
+  uint64 trades_90d = 15;
+  uint64 sample_trades = 16;
+  uint32 distinct_coins = 17;
+  string net_pnl_usdc = 18;
+  string account_value_usdc = 19;
+  bool roi_reliable = 20;
+  bool fills_truncated = 21;
+  // 跟单方向（forward / reverse）。
+  string follow_direction = 22;
+  // 活跃交易币种 Top 5。
+  repeated string active_coins = 23;
+}
+
+// 查询关注列表与候选池请求。
+message ListWatchedTradersRequest {
+  echelon.common.NetworkMode signal_network = 1 [(buf.validate.field).enum.defined_only = true];
+  bool watched_only = 2;
+  echelon.common.PaginationRequest pagination = 3;
+  // 可选跟单方向筛选（forward / reverse）。
+  string direction_filter = 4 [(buf.validate.field).string.max_len = 16];
+}
+
+// 查询关注列表与候选池响应。
+message ListWatchedTradersResponse {
+  repeated RadarCandidateItem candidates = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 查询候选交易员详情请求。
+message GetCandidateDetailRequest {
+  string trader_address = 1 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  echelon.common.NetworkMode signal_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+}
+
+// 查询候选交易员详情响应。
+message GetCandidateDetailResponse {
+  RadarCandidateItem candidate = 1;
+  string anti_cheat_summary_json = 2;
+  string metrics_breakdown_json = 3;
+}
+
+// 切换交易员关注状态请求。
+message ToggleTraderWatchlistRequest {
+  string trader_address = 1 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  echelon.common.NetworkMode signal_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  bool watched = 3;
+}
+
+// 切换交易员关注状态响应。
+message ToggleTraderWatchlistResponse {
+  string trader_address = 1;
+  bool watched = 2;
+  int64 updated_at_ms = 3;
+}
+
+// 应用端雷达服务（需合法会话 JWT）。
+service RadarAppService {
+  // 分页查询当前用户关注的交易员与候选池条目。
+  rpc ListWatchedTraders(ListWatchedTradersRequest) returns (ListWatchedTradersResponse);
+  // 查询指定候选交易员的多维评分与反作弊明细。
+  rpc GetCandidateDetail(GetCandidateDetailRequest) returns (GetCandidateDetailResponse);
+  // 加入或移出个人交易员关注列表。
+  rpc ToggleTraderWatchlist(ToggleTraderWatchlistRequest) returns (ToggleTraderWatchlistResponse);
+}

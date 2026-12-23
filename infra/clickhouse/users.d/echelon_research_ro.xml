@@ -1,0 +1,30 @@
+<!--
+  AI 研究中心与回测专属只读账号（echelon_research_ro）
+  说明：
+  1. 密码通过环境变量 CH_RO_PASSWORD 注入（见 infra/docker-compose.yml），严禁硬编码生产凭据。
+  2. readonly=1 内核级禁止 DDL/DML；allow_databases 仅放行 echelonfi，物理阻断 echelonfi_raw 等未授权库。
+  3. 该用户由 XML 存储托管（users_xml），后续 goose SQL 迁移请勿对其执行 CREATE/ALTER/GRANT USER。
+-->
+<clickhouse>
+    <profiles>
+        <research_ro>
+            <readonly>1</readonly>
+            <max_memory_usage>1000000000</max_memory_usage>
+            <max_execution_time>30</max_execution_time>
+        </research_ro>
+    </profiles>
+    <users>
+        <echelon_research_ro>
+            <password from_env="CH_RO_PASSWORD" />
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>research_ro</profile>
+            <quota>default</quota>
+            <access_management>0</access_management>
+            <allow_databases>
+                <database>echelonfi</database>
+            </allow_databases>
+        </echelon_research_ro>
+    </users>
+</clickhouse>

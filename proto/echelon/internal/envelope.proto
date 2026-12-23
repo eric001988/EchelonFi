@@ -1,0 +1,527 @@
+syntax = "proto3";
+
+package echelon.internal;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 零业务版本号异步消息信封，供 PG Outbox 与 NATS JetStream 统一承载。
+// 禁止复用旧字段改变语义或单位；禁止 DiscardUnknown 后回写残缺消息。
+message MessageEnvelope {
+  // 全局唯一幂等消息标识，投递 NATS 时映射为 Nats-Msg-Id。
+  string message_id = 1 [(buf.validate.field).string.min_len = 1];
+  // 载荷内容类型（例如 application/x-protobuf）。
+  string content_type = 2 [(buf.validate.field).string.min_len = 1];
+  // 排序规范化 FileDescriptorProto 去注释后的 SHA-256 前 16 位 hex 指纹。
+  string schema_fingerprint = 3 [(buf.validate.field).string.len = 16];
+  // 单调递增栅栏令牌（来源于 PG 真源）；无栅栏语义消息为 0。
+  uint64 fence_token = 4;
+  // 生产者写入时间戳（UTC 毫秒）。
+  int64 produced_at_ms = 5;
+  // 生产者构建 Git SHA。
+  string producer_build_sha = 6;
+  // 能力标签集合，用于 Expand 阶段消费端与生产端兼容性协商。
+  repeated string caps = 7;
+  // 序列化后的具体业务消息载荷。
+  bytes payload = 8;
+}
+
+// 内部服务运行态枚举。
+enum InternalServiceState {
+  INTERNAL_SERVICE_STATE_UNSPECIFIED = 0;
+  INTERNAL_SERVICE_STATE_STARTING = 1;
+  INTERNAL_SERVICE_STATE_READY = 2;
+  INTERNAL_SERVICE_STATE_RUNNING = 3;
+  INTERNAL_SERVICE_STATE_DRAINING = 4;
+  INTERNAL_SERVICE_STATE_EXITED = 5;
+}
+
+// 签发会话令牌内部请求（仅限 L2 网关经 HMAC 调用 L4 account-vault）。
+message IssueSessionTokenRequest {
+  string subject_id = 1 [(buf.validate.field).string.min_len = 1];
+  string wallet_address = 2;
+  repeated string roles = 3;
+  int64 ttl_seconds = 4 [(buf.validate.field).int64.gt = 0];
+  string request_id = 5;
+}
+
+// 签发会话令牌内部响应。
+message IssueSessionTokenResponse {
+  string access_token = 1;
+  int64 expires_at_ms = 2;
+  string key_id = 3;
+}
+
+// 获取 RS256 公钥集合内部请求。
+message GetJwksRequest {}
+
+// 获取 RS256 公钥集合内部响应。
+message GetJwksResponse {
+  string jwks_json = 1;
+  int64 fetched_at_ms = 2;
+}
+
+// 金库内部签发 SIWE nonce 请求。
+message VaultIssueSiweNonceRequest {
+  string wallet_address = 1 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  string domain = 2 [(buf.validate.field).string.min_len = 1];
+  uint64 chain_id = 3 [(buf.validate.field).uint64.gt = 0];
+}
+
+// 金库内部签发 SIWE nonce 响应。
+message VaultIssueSiweNonceResponse {
+  string nonce = 1;
+  string message = 2;
+  int64 expires_at_ms = 3;
+}
+
+// 金库核销 nonce 并验签签发令牌请求。
+message VerifySiweAndIssueTokenRequest {
+  string message = 1 [(buf.validate.field).string.min_len = 1];
+  string signature = 2 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]+$"];
+  string request_id = 3;
+}
+
+// 金库核销 nonce 并验签签发令牌响应。
+message VerifySiweAndIssueTokenResponse {
+  string access_token = 1;
+  string refresh_token = 2;
+  int64 expires_at_ms = 3;
+  string subject_id = 4;
+  string wallet_address = 5;
+  repeated string roles = 6;
+  string key_id = 7;
+}
+
+// 按需幂等创建托管主账户与初始 Agent 请求。
+message EnsureTradingAccountsRequest {
+  string subject_id = 1 [(buf.validate.field).string.min_len = 1];
+  string wallet_address = 2 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  echelon.common.NetworkMode execution_network = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string idempotency_key = 4 [(buf.validate.field).string.min_len = 1];
+}
+
+// 按需幂等创建托管主账户与初始 Agent 响应。
+message EnsureTradingAccountsResponse {
+  string funding_account_id = 1;
+  string funding_address = 2;
+  string primary_copy_account_id = 3;
+  string primary_copy_address = 4;
+  string agent_address = 5;
+  int64 agent_valid_until_ms = 6;
+  bool created = 7;
+}
+
+// 同币冲突时派生隔离子账户请求。
+message ProvisionIsolatedAccountRequest {
+  string subject_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string coin = 3 [(buf.validate.field).string.min_len = 1];
+  string subscription_id = 4 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 同币冲突时派生隔离子账户响应。
+message ProvisionIsolatedAccountResponse {
+  string isolated_account_id = 1;
+  string isolated_address = 2;
+  string agent_address = 3;
+  int64 agent_valid_until_ms = 4;
+}
+
+// 隔离子账户资金回收归集请求。
+message ReclaimIsolatedAccountRequest {
+  string subject_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string source_account_id = 3 [(buf.validate.field).string.min_len = 1];
+  string target_funding_address = 4 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  string idempotency_key = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 隔离子账户资金回收归集响应。
+message ReclaimIsolatedAccountResponse {
+  string status = 1;
+  // 实际回收金额（十进制 USDC 字符串）。
+  string reclaimed_amount_usdc = 2;
+  string transfer_tx_hash = 3;
+}
+
+// 强校验签名提现内部请求。
+message ExecuteWithdrawRequest {
+  string subject_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // 提现金额（十进制 USDC 字符串，必须 > 0）。
+  string amount_usdc = 3 [(buf.validate.field).string.min_len = 1];
+  string destination_address = 4 [(buf.validate.field).string.pattern = "^0x[0-9a-fA-F]{40}$"];
+  string owner_signature = 5 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 6 [(buf.validate.field).string.min_len = 1];
+}
+
+// 强校验签名提现内部响应。
+message ExecuteWithdrawResponse {
+  string transfer_id = 1;
+  string status = 2;
+  string tx_hash = 3;
+  int64 submitted_at_ms = 4;
+}
+
+// 获取指定账户 Agent 健康状态内部请求。
+message VaultGetAgentHealthRequest {
+  string subject_id = 1 [(buf.validate.field).string.min_len = 1];
+  string account_id = 2 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+}
+
+// 获取指定账户 Agent 健康状态内部响应（契约物理不含私钥与密文）。
+message VaultGetAgentHealthResponse {
+  string account_id = 1;
+  string agent_address = 2;
+  string status = 3;
+  int64 valid_until_ms = 4;
+  string renew_state = 5;
+  string last_renew_error = 6;
+}
+
+// 强制触发单账户 Agent 续签内部请求。
+message VaultForceRotateAgentRequest {
+  string account_id = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode execution_network = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string actor = 3 [(buf.validate.field).string.min_len = 1];
+  string reason = 4;
+  string idempotency_key = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 强制触发单账户 Agent 续签内部响应。
+message VaultForceRotateAgentResponse {
+  string account_id = 1;
+  string renew_state = 2;
+  uint64 fence_token = 3;
+  echelon.common.AsyncTaskReceipt receipt = 4;
+}
+
+// 金库内部服务（仅对 L2 网关暴露，经 HMAC 签名鉴权，严禁 L3 与前端直连）。
+service VaultInternalService {
+  // 签发用户或管理员会话 JWT（私钥永不出金库）。
+  rpc IssueSessionToken(IssueSessionTokenRequest) returns (IssueSessionTokenResponse);
+  // 暴露 RS256 公钥集合供网关本地验签。
+  rpc GetJwks(GetJwksRequest) returns (GetJwksResponse);
+  // 签发并落库 SIWE nonce。
+  rpc VaultIssueSiweNonce(VaultIssueSiweNonceRequest) returns (VaultIssueSiweNonceResponse);
+  // 核销 nonce、验签 EIP-4361 并签发 JWT。
+  rpc VerifySiweAndIssueToken(VerifySiweAndIssueTokenRequest) returns (VerifySiweAndIssueTokenResponse);
+  // 幂等创建 Privy 托管钱包与初始 30d Agent。
+  rpc EnsureTradingAccounts(EnsureTradingAccountsRequest) returns (EnsureTradingAccountsResponse);
+  // 同币冲突时按需派生隔离子账户。
+  rpc ProvisionIsolatedAccount(ProvisionIsolatedAccountRequest) returns (ProvisionIsolatedAccountResponse);
+  // 回收隔离子账户资金回主资金账户。
+  rpc ReclaimIsolatedAccount(ReclaimIsolatedAccountRequest) returns (ReclaimIsolatedAccountResponse);
+  // 校验主钱包显式签名后执行提现。
+  rpc ExecuteWithdraw(ExecuteWithdrawRequest) returns (ExecuteWithdrawResponse);
+  // 返回 Agent 元数据健康状态（绝不包含密文或私钥）。
+  rpc VaultGetAgentHealth(VaultGetAgentHealthRequest) returns (VaultGetAgentHealthResponse);
+  // 经标准租约与栅栏协议强制续签指定账户 Agent。
+  rpc VaultForceRotateAgent(VaultForceRotateAgentRequest) returns (VaultForceRotateAgentResponse);
+}
+
+// 获取内部引擎健康态请求。
+message GetEngineHealthRequest {}
+
+// 获取内部引擎健康态响应。
+message GetEngineHealthResponse {
+  string service_name = 1;
+  string instance_id = 2;
+  InternalServiceState state = 3;
+  string build_sha = 4;
+  string config_digest = 5;
+  int64 observed_at_ms = 6;
+}
+
+// 触发优雅排水请求。
+message RequestDrainRequest {
+  string reason = 1;
+  int64 drain_timeout_ms = 2;
+}
+
+// 触发优雅排水响应。
+message RequestDrainResponse {
+  bool accepted = 1;
+  InternalServiceState state = 2;
+}
+
+// 查询资金栅栏状态请求（只读诊断）。
+message GetPositionEpochStateRequest {
+  echelon.common.NetworkMode execution_network = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string account_addr = 2 [(buf.validate.field).string.min_len = 1];
+  string coin = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// 查询资金栅栏状态响应。
+message GetPositionEpochStateResponse {
+  uint64 open_epoch = 1;
+  uint32 pending_risk_cnt = 2;
+  uint64 fence_token = 3;
+  string lease_owner = 4;
+  int64 lease_expires_at_ms = 5;
+}
+
+// 查询待处理止损修复任务请求（只读诊断）。
+message ListPendingRepairTasksRequest {
+  uint32 limit = 1 [(buf.validate.field).uint32.lte = 200];
+}
+
+// 止损修复任务摘要。
+message RepairTaskSummary {
+  string task_id = 1;
+  string subscription_id = 2;
+  string account_addr = 3;
+  string coin = 4;
+  string remaining_sz = 5;
+  string target_stop_px = 6;
+  string status = 7;
+  uint32 attempt_count = 8;
+}
+
+// 查询待处理止损修复任务响应。
+message ListPendingRepairTasksResponse {
+  repeated RepairTaskSummary tasks = 1;
+}
+
+// 执行引擎内部控制面与只读诊断服务（严禁暴露给公网与前端，禁止绕过 NATS 下发开仓命令）。
+service EngineInternalService {
+  // 查询引擎实例生命周期与构建摘要。
+  rpc GetEngineHealth(GetEngineHealthRequest) returns (GetEngineHealthResponse);
+  // 通知引擎实例进入优雅排水态，停止拉取新消息并等待在途完成。
+  rpc RequestDrain(RequestDrainRequest) returns (RequestDrainResponse);
+  // 只读查询指定仓位资金栅栏状态。
+  rpc GetPositionEpochState(GetPositionEpochStateRequest) returns (GetPositionEpochStateResponse);
+  // 只读查询待处理止损修复任务。
+  rpc ListPendingRepairTasks(ListPendingRepairTasksRequest) returns (ListPendingRepairTasksResponse);
+}
+
+// 内部回测服务提交任务请求。
+message SubmitBacktestJobInternalRequest {
+  string subject_id = 1 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 2 [(buf.validate.field).string.min_len = 1];
+  string name = 3 [(buf.validate.field).string.min_len = 1];
+  echelon.common.NetworkMode network = 4 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  string dataset_split = 5 [(buf.validate.field).string.min_len = 1];
+  echelon.common.TimeRange time_range = 6;
+  string config_snapshot_json = 7 [(buf.validate.field).string.min_len = 2];
+}
+
+// 内部回测服务提交任务响应。
+message SubmitBacktestJobInternalResponse {
+  string job_id = 1;
+  uint64 state_epoch = 2;
+  echelon.common.AsyncTaskReceipt receipt = 3;
+}
+
+// 内部回测状态控制请求（暂停）。
+message PauseBacktestJobInternalRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  string subject_id = 2 [(buf.validate.field).string.min_len = 1];
+  string reason = 3;
+}
+
+// 内部回测状态控制响应（暂停）。
+message PauseBacktestJobInternalResponse {
+  string job_id = 1;
+  string status = 2;
+  uint64 state_epoch = 3;
+}
+
+// 内部回测状态控制请求（恢复）。
+message ResumeBacktestJobInternalRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  string subject_id = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+// 内部回测状态控制响应（恢复）。
+message ResumeBacktestJobInternalResponse {
+  string job_id = 1;
+  string status = 2;
+  uint64 state_epoch = 3;
+}
+
+// 内部回测状态控制请求（取消）。
+message CancelBacktestJobInternalRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+  string subject_id = 2 [(buf.validate.field).string.min_len = 1];
+  string reason = 3;
+}
+
+// 内部回测状态控制响应（取消）。
+message CancelBacktestJobInternalResponse {
+  string job_id = 1;
+  string status = 2;
+  uint64 state_epoch = 3;
+}
+
+// 查询回测任务内部状态请求。
+message GetBacktestJobStatusRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// 查询回测任务内部状态响应。
+message GetBacktestJobStatusResponse {
+  string job_id = 1;
+  string status = 2;
+  string progress_pct = 3;
+  uint64 processed_events = 4;
+  uint64 state_epoch = 5;
+  string owner_instance_id = 6;
+  string artifact_path = 7;
+  string error_message = 8;
+}
+
+// 查询回测断点快照请求。
+message GetBacktestCheckpointRequest {
+  string job_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// 查询回测断点快照响应。
+message GetBacktestCheckpointResponse {
+  string job_id = 1;
+  uint64 state_epoch = 2;
+  int64 cursor_time_ms = 3;
+  string cursor_signal_id = 4;
+  uint64 processed_events = 5;
+  string portfolio_state_json = 6;
+}
+
+// 回测引擎内部服务（仅对 L2 网关经 HMAC 暴露）。
+service BacktestInternalService {
+  // 提交并持久化回测任务。
+  rpc SubmitBacktestJobInternal(SubmitBacktestJobInternalRequest) returns (SubmitBacktestJobInternalResponse);
+  // 暂停回测任务并刷写断点。
+  rpc PauseBacktestJobInternal(PauseBacktestJobInternalRequest) returns (PauseBacktestJobInternalResponse);
+  // 从断点恢复回测任务。
+  rpc ResumeBacktestJobInternal(ResumeBacktestJobInternalRequest) returns (ResumeBacktestJobInternalResponse);
+  // 取消回测任务。
+  rpc CancelBacktestJobInternal(CancelBacktestJobInternalRequest) returns (CancelBacktestJobInternalResponse);
+  // 查询回测任务运行状态。
+  rpc GetBacktestJobStatus(GetBacktestJobStatusRequest) returns (GetBacktestJobStatusResponse);
+  // 读取回测断点快照。
+  rpc GetBacktestCheckpoint(GetBacktestCheckpointRequest) returns (GetBacktestCheckpointResponse);
+}
+
+// 内部触发研究轮次请求。
+message TriggerResearchRoundInternalRequest {
+  string experiment_type = 1 [(buf.validate.field).string.min_len = 1];
+  string dataset_split = 2 [(buf.validate.field).string.min_len = 1];
+  echelon.common.TimeRange time_range = 3;
+  string hypothesis = 4 [(buf.validate.field).string.min_len = 1];
+  string actor = 5 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 6 [(buf.validate.field).string.min_len = 1];
+}
+
+// 内部触发研究轮次响应。
+message TriggerResearchRoundInternalResponse {
+  string round_id = 1;
+  string round_code = 2;
+  echelon.common.AsyncTaskReceipt receipt = 3;
+}
+
+// 内部推进提案进入发布态请求。
+message ApproveProposalReleaseRequest {
+  string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
+  string expected_digest = 2 [(buf.validate.field).string.min_len = 1];
+  string actor = 3 [(buf.validate.field).string.min_len = 1];
+  string comment = 4;
+}
+
+// 内部推进提案进入发布态响应。
+message ApproveProposalReleaseResponse {
+  string proposal_id = 1;
+  string status = 2;
+  string git_branch = 3;
+  echelon.common.AsyncTaskReceipt receipt = 4;
+}
+
+// 内部驳回提案请求。
+message RejectProposalInternalRequest {
+  string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
+  string actor = 2 [(buf.validate.field).string.min_len = 1];
+  string reason = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// 内部驳回提案响应。
+message RejectProposalInternalResponse {
+  string proposal_id = 1;
+  string status = 2;
+}
+
+// 内部回滚提案请求。
+message RollbackProposalRequest {
+  string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
+  string actor = 2 [(buf.validate.field).string.min_len = 1];
+  string reason = 3 [(buf.validate.field).string.min_len = 1];
+}
+
+// 内部回滚提案响应。
+message RollbackProposalResponse {
+  string proposal_id = 1;
+  string target_commit_sha = 2;
+  string status = 3;
+  echelon.common.AsyncTaskReceipt receipt = 4;
+}
+
+// 部署器 HMAC 回调发布结果请求。
+message NotifyRolloutResultRequest {
+  string proposal_id = 1 [(buf.validate.field).string.min_len = 1];
+  // deployed 或 rolled_back。
+  string outcome = 2 [(buf.validate.field).string = {
+    in: [
+      "deployed",
+      "rolled_back"
+    ]
+  }];
+  string git_commit_sha = 3;
+  string prev_commit_sha = 4;
+  string deployed_image_tag = 5;
+  string rollback_reason = 6;
+}
+
+// 部署器 HMAC 回调发布结果响应。
+message NotifyRolloutResultResponse {
+  bool accepted = 1;
+  string status = 2;
+}
+
+// AI 研究编排内部服务（仅对 L2 网关经 HMAC 暴露）。
+service ResearchInternalService {
+  // 触发新一轮研究与评审编排。
+  rpc TriggerResearchRoundInternal(TriggerResearchRoundInternalRequest) returns (TriggerResearchRoundInternalResponse);
+  // 审批通过并将提案状态 CAS 置为 releasing。
+  rpc ApproveProposalRelease(ApproveProposalReleaseRequest) returns (ApproveProposalReleaseResponse);
+  // 驳回提案并写入审计事件。
+  rpc RejectProposalInternal(RejectProposalInternalRequest) returns (RejectProposalInternalResponse);
+  // 发起提案对应模型或规则集回滚。
+  rpc RollbackProposal(RollbackProposalRequest) returns (RollbackProposalResponse);
+  // 接收部署器 HMAC 回调记录最终部署或回滚结果。
+  rpc NotifyRolloutResult(NotifyRolloutResultRequest) returns (NotifyRolloutResultResponse);
+}

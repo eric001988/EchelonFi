@@ -1,0 +1,135 @@
+version: '3'
+
+vars:
+  COMPOSE_FILE: infra/docker-compose.yml
+  AIR_BIN:
+    sh: command -v air 2>/dev/null || echo /Users/qwusr/go/bin/air
+
+tasks:
+  infra:up:
+    desc: 启动 echelonfi-next 独立 L6 基础设施（4 容器，与 0.0.1 完全隔离）
+    cmds:
+      - docker compose -f {{.COMPOSE_FILE}} up -d --wait
+
+  infra:stop:
+    desc: 停止 echelonfi-next 独立 L6 基础设施（保留数据卷）
+    cmds:
+      - docker compose -f {{.COMPOSE_FILE}} stop
+
+  gen:
+    desc: 按严格顺序执行代码生成（1. sqlc generate -> 2. buf generate）
+    # 必须串行执行：先刷新数据访问层 SQL 代码，再刷新跨语言 Protobuf 契约生成物，避免并发竞态与契约滞后。
+    cmds:
+      - |
+        if [ -d backend/sql/queries ] && [ -n "$(find backend/sql/queries -name '*.sql' -print -quit 2>/dev/null)" ]; then
+          echo "[gen] 1/2 sqlc generate"
+          (cd backend && sqlc generate)
+        else
+          echo "[gen] 1/2 sqlc generate 跳过（backend/sql/queries 暂无 .sql 查询文件）"
+        fi
+      - |
+        echo "[gen] 2/2 buf generate"
+        buf generate
+
+  check:gitleaks:
+    desc: 扫描当前分支已追踪及工作区未忽略文件中的秘密信息与私钥
+    # 说明：使用 git ls-files -co --exclude-standard，既避开 .gitignore 本地密钥（如 env），
+    # 也不受已封存的 0.0.1 历史 commit 中旧 TS 单测占位串影响；新增 commit 可配合 gitleaks git --pre-commit。
+    cmds:
+      - |
+        tmp_scan="$(mktemp -d)"
+        repo_root="$(pwd)"
+        trap 'rm -rf "$tmp_scan"' EXIT
+        git ls-files -co --exclude-standard | while IFS= read -r f; do
+          if [ -f "$f" ]; then
+            mkdir -p "$tmp_scan/$(dirname "$f")"
+            cp "$f" "$tmp_scan/$f"
+          fi
+        done
+        (cd "$tmp_scan" && gitleaks dir . --config "$repo_root/.gitleaks.toml" --redact)
+
+  check:no-version:
+    desc: 检查代码、proto 与前端路由中的零业务版本号铁律
+    cmds:
+      - bash scripts/check-no-version.sh
+
+  check:migrations:
+    desc: 检查 PG/CH 迁移脚本 Expand-Contract 兼容性
+    cmds:
+      - bash scripts/check-migrations-compat.sh
+
+  check:proto:
+    desc: 校验 Protobuf lint（若存在 main 分支基线则附加 breaking 检查）
+    cmds:
+      - |
+        if [ -d proto ] && [ -n "$(find proto -name '*.proto' -print -quit 2>/dev/null)" ]; then
+          buf lint
+          if git rev-parse --verify main >/dev/null 2>&1 && [ -n "$(git ls-tree -r --name-only main -- proto/ 2>/dev/null)" ]; then
+            buf breaking --against '.git#branch=main'
+          else
+            echo "[check:proto] main 分支暂无 proto 基线，跳过 buf breaking"
+          fi
+        else
+          echo "[check:proto] 跳过（proto/ 暂无 .proto 文件）"
+        fi
+
+  check:sqlc:
+    desc: 校验 sqlc 查询契约（Phase 0 无 SQL 文件时自动跳过）
+    cmds:
+      - |
+        if [ -d backend/sql/queries ] && [ -n "$(find backend/sql/queries -name '*.sql' -print -quit 2>/dev/null)" ]; then
+          (cd backend && sqlc vet)
+        else
+          echo "[check:sqlc] 跳过（backend/sql/queries 暂无 .sql 查询文件，Phase 1 起自动强检）"
+        fi
+
+  check:backend:
+    desc: 校验 Go 后端（golangci-lint + race 测试 + 编译全部 ./services/*/cmd 与 ./cmd/...）
+    dir: backend
+    cmds:
+      - golangci-lint run ./...
+      - go test -race -count=1 ./...
+      - |
+        tmp_bin_dir="$(mktemp -d)"
+        trap 'rm -rf "$tmp_bin_dir"' EXIT
+        for svc_cmd in ./services/*/cmd; do
+          svc="$(basename "$(dirname "$svc_cmd")")"
+          go build -o "$tmp_bin_dir/$svc" "$svc_cmd"
+        done
+        go build -o "$tmp_bin_dir/" ./cmd/...
+
+  check:frontend:
+    desc: 校验前端双端（Biome + Turborepo typecheck/test/build）
+    dir: frontend
+    cmds:
+      - yarn biome check .
+      - yarn turbo typecheck test build
+
+  check:isolation:
+    desc: 校验前端 web 构建产物未泄露 admin/internal 特权符号
+    cmds:
+      - bash scripts/check-bundle-isolation.sh
+
+  check-all:
+    desc: 全链路 fail-fast 串行质量门禁
+    cmds:
+      - task: check:gitleaks
+      - task: check:no-version
+      - task: check:migrations
+      - task: check:proto
+      - task: check:sqlc
+      - task: check:backend
+      - task: check:frontend
+      - task: check:isolation
+
+  check-ci:
+    desc: CI 合并前总门禁入口
+    cmds:
+      - task: check-all
+
+  dev:
+    desc: 启动 echelonfi-next 本地聚合开发编排（需已启动 L6 基础设施）
+    env:
+      AIR_BIN: '{{.AIR_BIN}}'
+    cmds:
+      - go run ./scripts/dev-ctl.go

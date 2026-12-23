@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package echelon.app;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+import "echelon/stream/envelope.proto";
+
+// 签发一次性 WS 流票据请求。
+message IssueStreamTicketRequest {
+  // 期望订阅的主题集合（网关严格按会话权限过滤）。
+  repeated string topics = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 32
+  }];
+}
+
+// 签发一次性 WS 流票据响应。
+message IssueStreamTicketResponse {
+  // 30s 一次性不透明票据（base64url），严禁在 URL Query 中传 JWT。
+  string ticket = 1;
+  int64 expires_at_ms = 2;
+  repeated string accepted_topics = 3;
+}
+
+// 查询本人异步任务状态请求。
+message GetMyTaskRequest {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// 查询本人异步任务状态响应。
+message GetMyTaskResponse {
+  string task_id = 1;
+  string scope = 2;
+  echelon.common.AsyncTaskStatus status = 3;
+  uint32 progress_pct = 4;
+  string progress_message = 5;
+  string result_summary_json = 6;
+  echelon.common.ErrorDetail error = 7;
+  int64 created_at_ms = 8;
+  int64 updated_at_ms = 9;
+}
+
+// 订阅本人实时事件流请求。
+message WatchMyEventsRequest {
+  repeated string topics = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 32
+  }];
+  string last_event_id = 2;
+}
+
+// 订阅本人实时事件流响应（统一复用 StreamEnvelope）。
+message WatchMyEventsResponse {
+  echelon.stream.StreamEnvelope envelope = 1;
+}
+
+// 应用端流票据与异步任务服务（需合法会话 JWT）。
+service StreamTicketService {
+  // 签发 30s 一次性 /ws/stream 握手票据（Valkey GETDEL 核销）。
+  rpc IssueStreamTicket(IssueStreamTicketRequest) returns (IssueStreamTicketResponse);
+  // 查询本人异步任务状态与进度。
+  rpc GetMyTask(GetMyTaskRequest) returns (GetMyTaskResponse);
+  // 经 Connect Server Streaming 订阅本人成交、告警与任务事件。
+  rpc WatchMyEvents(WatchMyEventsRequest) returns (stream WatchMyEventsResponse);
+}

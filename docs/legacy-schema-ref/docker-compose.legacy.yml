@@ -1,0 +1,61 @@
+services:
+  postgres:
+    image: postgres:18.3
+    container_name: echelonfi-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:15432:5432"
+    environment:
+      POSTGRES_DB: ${PG_DATABASE:-echelonfi}
+      POSTGRES_USER: ${PG_USER:-echelonfi}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-echelonfi_dev_pass}
+    volumes:
+      - echelonfi_pg_data:/var/lib/postgresql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-echelonfi} -d ${PG_DATABASE:-echelonfi}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: echelonfi-clickhouse
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18123:8123"
+      - "127.0.0.1:19000:9000"
+    environment:
+      CLICKHOUSE_DB: ${CH_DATABASE:-echelonfi}
+      CLICKHOUSE_USER: ${CH_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CH_PASSWORD:-echelonfi_ch_dev}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CH_RO_PASSWORD: ${CH_RO_PASSWORD:-echelonfi_ro_dev}
+    volumes:
+      - echelonfi_ch_data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user=${CH_USER:-default} --password=${CH_PASSWORD:-echelonfi_ch_dev} --query='SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: echelonfi-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - echelonfi_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  echelonfi_pg_data:
+  echelonfi_ch_data:
+  echelonfi_redis_data:

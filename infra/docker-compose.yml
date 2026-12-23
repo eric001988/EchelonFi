@@ -1,30 +1,44 @@
+name: echelonfi-next
+
 services:
   postgres:
     image: postgres:18.3
-    container_name: echelonfi-postgres
+    container_name: echelonfi-next-postgres
     restart: unless-stopped
+    mem_limit: 768m
     ports:
-      - "127.0.0.1:15432:5432"
+      - "127.0.0.1:25432:5432"
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - max_connections=150
     environment:
       POSTGRES_DB: ${PG_DATABASE:-echelonfi}
       POSTGRES_USER: ${PG_USER:-echelonfi}
       POSTGRES_PASSWORD: ${PG_PASSWORD:-echelonfi_dev_pass}
     volumes:
-      - echelonfi_pg_data:/var/lib/postgresql
-      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+      - echelonfi_next_pg_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-echelonfi} -d ${PG_DATABASE:-echelonfi}"]
       interval: 5s
       timeout: 5s
       retries: 10
+      start_period: 10s
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
-    container_name: echelonfi-clickhouse
+    container_name: echelonfi-next-clickhouse
     restart: unless-stopped
+    mem_limit: 2g
     ports:
-      - "127.0.0.1:18123:8123"
-      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:28123:8123"
+      - "127.0.0.1:29000:9000"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
     environment:
       CLICKHOUSE_DB: ${CH_DATABASE:-echelonfi}
       CLICKHOUSE_USER: ${CH_USER:-default}
@@ -32,30 +46,63 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
       CH_RO_PASSWORD: ${CH_RO_PASSWORD:-echelonfi_ro_dev}
     volumes:
-      - echelonfi_ch_data:/var/lib/clickhouse
-      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+      - echelonfi_next_ch_data:/var/lib/clickhouse
+      - ./clickhouse/config.d/memory.xml:/etc/clickhouse-server/config.d/memory.xml:ro
+      - ./clickhouse/users.d/echelon_research_ro.xml:/etc/clickhouse-server/users.d/echelon_research_ro.xml:ro
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --user=${CH_USER:-default} --password=${CH_PASSWORD:-echelonfi_ch_dev} --query='SELECT 1'"]
       interval: 5s
       timeout: 5s
       retries: 12
+      start_period: 15s
 
-  redis:
-    image: redis:7-alpine
-    container_name: echelonfi-redis
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: echelonfi-next-valkey
     restart: unless-stopped
+    mem_limit: 256m
     ports:
-      - "127.0.0.1:16379:6379"
-    command: ["redis-server", "--appendonly", "yes"]
+      - "127.0.0.1:26379:6379"
+    command:
+      - valkey-server
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - noeviction
+      - --appendonly
+      - "yes"
     volumes:
-      - echelonfi_redis_data:/data
+      - echelonfi_next_valkey_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 5s
+
+  nats:
+    image: nats:2.11-alpine
+    container_name: echelonfi-next-nats
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:24222:4222"
+      - "127.0.0.1:28222:8222"
+    environment:
+      GOMEMLIMIT: "200MiB"
+    command: ["-c", "/etc/nats/nats-server.conf"]
+    volumes:
+      - echelonfi_next_nats_data:/data
+      - ./nats-server.conf:/etc/nats/nats-server.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8222/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
 volumes:
-  echelonfi_pg_data:
-  echelonfi_ch_data:
-  echelonfi_redis_data:
+  echelonfi_next_pg_data:
+  echelonfi_next_ch_data:
+  echelonfi_next_valkey_data:
+  echelonfi_next_nats_data:

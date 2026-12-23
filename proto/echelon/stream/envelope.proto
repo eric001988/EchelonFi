@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package echelon.stream;
+
+import "buf/validate/validate.proto";
+
+// 实时流统一信封，供 /ws/stream（二进制与调试 JSON 共用）及 Connect Server Streaming 复用。
+message StreamEnvelope {
+  // 单调递增或可比较的事件游标，供断线重连 last_event_id 无损补帧。
+  string event_id = 1;
+  // 主题标识（例如 task.<task_id>、copy.fill、ops.alerts）。
+  string topic = 2;
+  // 主题内真源单调序号，供升序去重补帧。
+  int64 seq = 3;
+  // 服务端发出时间戳（UTC 毫秒）。
+  int64 emitted_at_ms = 4;
+  // 排序规范化 FileDescriptorProto 去注释后的 SHA-256 前 16 位 hex 指纹。
+  string schema_fingerprint = 5;
+  // 控制帧或业务事件载荷。
+  oneof event {
+    Heartbeat heartbeat = 10;
+    ResyncRequired resync_required = 11;
+    AuthFrame auth_frame = 12;
+    SubscribeFrame subscribe = 13;
+    UnsubscribeFrame unsubscribe = 14;
+    CancelTaskFrame cancel_task = 15;
+    ReconnectSoon reconnect_soon = 16;
+    AuthAck auth_ack = 17;
+    PingFrame ping = 18;
+    bytes payload = 20;
+  }
+}
+
+// 客户端向 /ws/stream 发送的上行控制帧。
+message ClientStreamFrame {
+  oneof body {
+    AuthFrame auth = 1;
+    SubscribeFrame subscribe = 2;
+    UnsubscribeFrame unsubscribe = 3;
+    CancelTaskFrame cancel_task = 4;
+    PingFrame ping = 5;
+  }
+}
+
+// 心跳控制帧（服务端默认 15s 下发一次）。
+message Heartbeat {
+  int64 server_time_ms = 1;
+  uint64 seq = 2;
+}
+
+// 客户端慢消费或游标过期时下发的强制重同步通知。
+message ResyncRequired {
+  string topic = 1;
+  // 原因码（例如 buffer_overflow、cursor_expired、epoch_gap）。
+  string reason = 2;
+  string earliest_available_event_id = 3;
+  int64 earliest_available_seq = 4;
+  string latest_event_id = 5;
+}
+
+// 连接建立后首帧认证（严禁将 JWT 放在 URL 查询参数中）。
+message AuthFrame {
+  oneof credential {
+    // IssueStreamTicket 签发的 30s 一次性不透明流票据（推荐默认路径）。
+    string stream_ticket = 1;
+    // 可选会话令牌（仅限受控场景，绝不放 URL Query）。
+    string bearer_token = 2;
+  }
+  // 断线续传游标；首次建连留空。
+  string last_event_id = 3;
+  // 首帧期望订阅的主题列表。
+  repeated string topics = 4;
+}
+
+// 认证成功确认帧。
+message AuthAck {
+  string session_id = 1;
+  int64 expires_at_ms = 2;
+  repeated string accepted_topics = 3;
+}
+
+// 动态增加主题订阅控制帧。
+message SubscribeFrame {
+  repeated string topics = 1 [(buf.validate.field).repeated.min_items = 1];
+  string last_event_id = 2;
+}
+
+// 动态取消主题订阅控制帧。
+message UnsubscribeFrame {
+  repeated string topics = 1 [(buf.validate.field).repeated.min_items = 1];
+}
+
+// 通过实时流发送的取消异步任务控制帧。
+message CancelTaskFrame {
+  string task_id = 1 [(buf.validate.field).string.min_len = 1];
+  string idempotency_key = 2;
+  string reason = 3 [(buf.validate.field).string.max_len = 256];
+}
+
+// 节点进入优雅排水阶段时下发的平滑重连提示帧。
+message ReconnectSoon {
+  int64 deadline_ms = 1;
+  // 随机抖动重连上限（毫秒），防止多副本切换惊群。
+  int32 jitter_max_ms = 2;
+  // 原因（例如 draining、policy_refresh）。
+  string reason = 3;
+}
+
+// 客户端心跳探测帧。
+message PingFrame {
+  int64 client_ts_ms = 1;
+}

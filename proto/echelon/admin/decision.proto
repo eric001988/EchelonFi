@@ -1,0 +1,90 @@
+syntax = "proto3";
+
+package echelon.admin;
+
+import "buf/validate/validate.proto";
+import "echelon/common/types.proto";
+
+// 决策提示词技能配置项。
+message PromptSkillItem {
+  string skill_id = 1;
+  string skill_digest = 2;
+  string title = 3;
+  string content_markdown = 4;
+  bool is_active = 5;
+  int64 updated_at_ms = 6;
+}
+
+// 决策推理缓存摘要项。
+message PromptCacheEntry {
+  string prompt_hash = 1;
+  string model_name = 2;
+  string questions_hash = 3;
+  uint64 hit_count = 4;
+  int64 cached_at_ms = 5;
+  int64 last_hit_at_ms = 6;
+}
+
+// 查询决策提示词技能列表请求。
+message ListPromptSkillsRequest {
+  bool active_only = 1;
+  echelon.common.PaginationRequest pagination = 2;
+}
+
+// 查询决策提示词技能列表响应。
+message ListPromptSkillsResponse {
+  repeated PromptSkillItem skills = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 新增或更新决策提示词技能请求。
+message UpsertPromptSkillRequest {
+  string skill_id = 1 [(buf.validate.field).string.min_len = 1];
+  string title = 2 [(buf.validate.field).string.min_len = 1];
+  string content_markdown = 3 [(buf.validate.field).string.min_len = 1];
+  bool activate = 4;
+  string reason = 5 [(buf.validate.field).string.min_len = 1];
+}
+
+// 新增或更新决策提示词技能响应。
+message UpsertPromptSkillResponse {
+  PromptSkillItem skill = 1;
+}
+
+// 分页查询决策缓存条目请求。
+message ListPromptCacheEntriesRequest {
+  string model_name_filter = 1 [(buf.validate.field).string.max_len = 64];
+  string questions_hash_filter = 2 [(buf.validate.field).string.max_len = 64];
+  echelon.common.PaginationRequest pagination = 3;
+}
+
+// 分页查询决策缓存条目响应。
+message ListPromptCacheEntriesResponse {
+  repeated PromptCacheEntry entries = 1;
+  echelon.common.PaginationMeta pagination = 2;
+}
+
+// 触发离线决策评估任务请求。
+message TriggerDecisionEvalRequest {
+  string dataset_split = 1 [(buf.validate.field).string.min_len = 1];
+  echelon.common.TimeRange time_range = 2 [(buf.validate.field).required = true];
+  repeated string skill_digests = 3;
+  string idempotency_key = 4 [(buf.validate.field).string.min_len = 1];
+}
+
+// 触发离线决策评估任务响应。
+message TriggerDecisionEvalResponse {
+  echelon.common.AsyncTaskReceipt receipt = 1;
+}
+
+// 管理后台 AI 决策配置与评估服务（仅限管理员 RBAC 角色）。
+service DecisionAdminService {
+  // 分页查询决策提示词技能。
+  rpc ListPromptSkills(ListPromptSkillsRequest) returns (ListPromptSkillsResponse);
+  // 新增或更新决策提示词技能并计算内容摘要。
+  rpc UpsertPromptSkill(UpsertPromptSkillRequest) returns (UpsertPromptSkillResponse);
+  // 分页查询 decision.prompt_cache 命中统计。
+  rpc ListPromptCacheEntries(ListPromptCacheEntriesRequest) returns (ListPromptCacheEntriesResponse);
+  // 投递异步离线决策评估任务。
+  rpc TriggerDecisionEval(TriggerDecisionEvalRequest) returns (TriggerDecisionEvalResponse);
+}

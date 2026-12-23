@@ -84,7 +84,7 @@ tasks:
         fi
 
   check:backend:
-    desc: 校验 Go 后端（golangci-lint + race 测试 + 编译全部 ./cmd/...）
+    desc: 校验 Go 后端（golangci-lint + race 测试 + 编译全部 ./services/*/cmd 与 ./cmd/...）
     dir: backend
     cmds:
       - golangci-lint run ./...
@@ -92,6 +92,10 @@ tasks:
       - |
         tmp_bin_dir="$(mktemp -d)"
         trap 'rm -rf "$tmp_bin_dir"' EXIT
+        for svc_cmd in ./services/*/cmd; do
+          svc="$(basename "$(dirname "$svc_cmd")")"
+          go build -o "$tmp_bin_dir/$svc" "$svc_cmd"
+        done
         go build -o "$tmp_bin_dir/" ./cmd/...
 
   check:frontend:

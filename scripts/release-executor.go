@@ -345,7 +345,7 @@ func (e *executor) resolveBinary(ctx context.Context, service, version, gitSHA s
 	}
 	outPath := filepath.Join(e.binDir, fmt.Sprintf("%s-%s", service, version))
 	ldflags := fmt.Sprintf("-X echelonfi/internal/platform/buildinfo.Version=%s -X echelonfi/internal/platform/buildinfo.GitSHA=%s", version, gitSHA)
-	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", ldflags, "-o", outPath, "./cmd/"+service)
+	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", ldflags, "-o", outPath, "./services/"+service+"/cmd")
 	cmd.Dir = filepath.Join(e.repoRoot, "backend")
 	cmd.Env = os.Environ()
 	output, err := cmd.CombinedOutput()

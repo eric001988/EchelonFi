@@ -36,11 +36,11 @@ type serviceSpec struct {
 
 // 拓扑启动顺序；停服按逆序执行（gateway -> copy-engine -> worker-bundle -> research-bundle -> account-vault）。
 var devServices = []serviceSpec{
-	{Name: "account-vault", Pkg: "./cmd/account-vault", Ports: []int{4202}},
+	{Name: "account-vault", Pkg: "./services/account-vault/cmd", Ports: []int{4202}},
 	{Name: "research-bundle", Pkg: "./cmd/research-bundle", Ports: []int{4207}},
 	{Name: "worker-bundle", Pkg: "./cmd/worker-bundle", Ports: []int{4218}},
-	{Name: "copy-engine", Pkg: "./cmd/copy-engine", Ports: []int{4206}},
-	{Name: "gateway", Pkg: "./cmd/gateway", Ports: []int{4200, 4205, 14200}},
+	{Name: "copy-engine", Pkg: "./services/copy-engine/cmd", Ports: []int{4206}},
+	{Name: "gateway", Pkg: "./services/gateway/cmd", Ports: []int{4200, 4205, 14200}},
 }
 
 type processEntry struct {

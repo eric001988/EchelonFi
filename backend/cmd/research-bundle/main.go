@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,8 +18,8 @@ import (
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
-	"echelonfi/internal/services/ai_research"
-	"echelonfi/internal/services/backtest"
+	airesearchservice "echelonfi/services/ai-research-service"
+	backtestservice "echelonfi/services/backtest-service"
 )
 
 type bundleTask struct {
@@ -39,81 +38,29 @@ func main() {
 	reg := metrics.NewRegistry(service)
 	reg.Gauge("echelon_service_up", "服务运行状态").Set(1)
 
-	initCtx, cancelInit := context.WithTimeout(context.Background(), 15*time.Second)
-	btRT, btErr := backtest.BuildRuntimeFromEnv(initCtx, logger)
-	if btErr != nil {
-		if isProduction() {
-			cancelInit()
-			logger.Error("init backtest runtime failed", slog.String("error", btErr.Error()))
-			os.Exit(1)
-		}
-		logger.Warn("backtest runtime unavailable in dev mode, running degraded", slog.String("error", btErr.Error()))
-	}
-	if btRT != nil {
-		defer btRT.Close()
-	}
-
-	resRT, resErr := ai_research.BuildRuntimeFromEnv(initCtx, logger)
-	cancelInit()
-	if resErr != nil {
-		if errors.Is(resErr, ai_research.ErrUnsafeClickHouseUser) || isProduction() {
-			logger.Error("init ai-research runtime failed", slog.String("error", resErr.Error()))
-			os.Exit(1)
-		}
-		logger.Warn("ai-research runtime unavailable in dev mode, running degraded", slog.String("error", resErr.Error()))
-	}
-	if resRT != nil {
-		defer resRT.Close()
-	}
-
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
 
-	if btRT != nil {
-		btSecret, sErr := copyOrDevHMACSecret(btRT.Cfg.HMACSecret.Bytes(), "BACKTEST_INTERNAL_HMAC_SECRET", logger)
-		if sErr != nil {
-			logger.Error("backtest hmac secret error", slog.String("error", sErr.Error()))
-			os.Exit(1)
-		}
-		defer clear(btSecret)
-		btPath, mErr := backtest.RegisterInternalRPC(mux, btRT.Service, btSecret, time.Now)
-		if mErr != nil {
-			logger.Error("mount backtest internal rpc failed", slog.String("error", mErr.Error()))
-			os.Exit(1)
-		}
-		logger.Info("mounted backtest internal rpc handler", slog.String("path", btPath))
+	initCtx, cancelInit := context.WithTimeout(context.Background(), 15*time.Second)
+	btRun, btClose, btErr := backtestservice.MountForBundle(initCtx, mux, isProduction(), copyOrDevHMACSecret, logger)
+	if btErr != nil {
+		cancelInit()
+		logger.Error("mount backtest service failed", slog.String("error", btErr.Error()))
+		os.Exit(1)
 	}
+	defer btClose()
 
-	if resRT != nil {
-		resSecret, sErr := copyOrDevHMACSecret(resRT.HMACSecret(), "RESEARCH_INTERNAL_HMAC_SECRET", logger)
-		if sErr != nil {
-			logger.Error("ai-research hmac secret error", slog.String("error", sErr.Error()))
-			os.Exit(1)
-		}
-		defer clear(resSecret)
-		resPath, mErr := ai_research.RegisterInternalRPC(mux, resRT.Service, resSecret, time.Now)
-		if mErr != nil {
-			logger.Error("mount ai-research internal rpc failed", slog.String("error", mErr.Error()))
-			os.Exit(1)
-		}
-		logger.Info("mounted ai-research internal rpc handler", slog.String("path", resPath))
+	resRun, resClose, resErr := airesearchservice.MountForBundle(initCtx, mux, isProduction(), copyOrDevHMACSecret, logger)
+	cancelInit()
+	if resErr != nil {
+		logger.Error("mount ai-research service failed", slog.String("error", resErr.Error()))
+		os.Exit(1)
 	}
+	defer resClose()
 
-	var btRunner *backtest.Runner
-	if btRT != nil {
-		btRunner = btRT.Runner
-	}
 	tasks := []bundleTask{
-		{
-			name: "backtest-service",
-			run: func(ctx context.Context, l *slog.Logger) error {
-				return backtest.RunService(ctx, btRunner, l)
-			},
-		},
-		{
-			name: "ai-research-service",
-			run:  ai_research.Run,
-		},
+		{name: "backtest-service", run: btRun},
+		{name: "ai-research-service", run: resRun},
 	}
 
 	var wg sync.WaitGroup

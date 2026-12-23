@@ -18,14 +18,13 @@ import (
 	"echelonfi/internal/platform/lifecycle"
 	"echelonfi/internal/platform/logging"
 	"echelonfi/internal/platform/metrics"
-	"echelonfi/internal/workers/adapters"
-	"echelonfi/internal/workers/audit_logger"
-	"echelonfi/internal/workers/decision_worker"
-	"echelonfi/internal/workers/intel_scraper"
-	"echelonfi/internal/workers/outbox_relay"
-	"echelonfi/internal/workers/radar_worker"
-	"echelonfi/internal/workers/trade_collector"
-	"echelonfi/internal/workers/whale_ingest"
+	auditlogger "echelonfi/services/audit-logger"
+	decisionworker "echelonfi/services/decision-worker"
+	intelscraper "echelonfi/services/intel-scraper"
+	outboxrelay "echelonfi/services/outbox-relay"
+	radarworker "echelonfi/services/radar-worker"
+	tradecollector "echelonfi/services/trade-collector"
+	whaleingest "echelonfi/services/whale-ingest"
 )
 
 type bundleTask struct {
@@ -151,152 +150,30 @@ func buildBundleTasks(
 	reg *metrics.Registry,
 	logger *slog.Logger,
 ) ([]bundleTask, error) {
-	auditConsumer, err := mqClient.NewPullConsumer(ctx, mq.ConsumerConfig{
-		Stream:        mq.StreamAuditLog,
-		Durable:       config.String("AUDIT_DURABLE", "audit-logger"),
-		FilterSubject: "audit.>",
-	})
+	auditRun, err := auditlogger.BuildBundleRunner(ctx, chClient, mqClient, reg)
 	if err != nil {
-		return nil, fmt.Errorf("create audit consumer: %w", err)
+		return nil, err
 	}
-	intelCmdConsumer, err := mqClient.NewPullConsumer(ctx, mq.ConsumerConfig{
-		Stream:        intel_scraper.StreamCmdWork,
-		Durable:       config.String("INTEL_CMD_DURABLE", "intel-scraper-cmd"),
-		FilterSubject: intel_scraper.SubjectCmdIntelScrape,
-	})
+	intelRun, err := intelscraper.BuildBundleRunner(ctx, pgStore, chClient, mqClient, reg)
 	if err != nil {
-		return nil, fmt.Errorf("create intel cmd consumer: %w", err)
+		return nil, err
 	}
-	decisionCmdConsumer, err := mqClient.NewPullConsumer(ctx, mq.ConsumerConfig{
-		Stream:        decision_worker.StreamCmdWork,
-		Durable:       decision_worker.DurableDecisionConsumer,
-		FilterSubject: decision_worker.SubjectDecisionEvaluate,
-	})
+	decisionRun, err := decisionworker.BuildBundleRunner(ctx, pgStore, chClient, vkClient, mqClient, reg, logger)
 	if err != nil {
-		return nil, fmt.Errorf("create decision cmd consumer: %w", err)
+		return nil, err
 	}
-	radarCmdConsumer, err := mqClient.NewPullConsumer(ctx, mq.ConsumerConfig{
-		Stream:        radar_worker.StreamCmdWork,
-		Durable:       config.String("RADAR_CMD_DURABLE", "radar-worker-cmd"),
-		FilterSubject: radar_worker.SubjectCmdRadarRescore,
-	})
+	radarRun, err := radarworker.BuildBundleRunner(ctx, pgStore, chClient, mqClient, reg)
 	if err != nil {
-		return nil, fmt.Errorf("create radar cmd consumer: %w", err)
+		return nil, err
 	}
 
-	tcCfg, tcErr := trade_collector.LoadConfigFromEnv()
-	if tcErr != nil {
-		logger.Warn("trade-collector env config invalid, using defaults", slog.String("error", tcErr.Error()))
-		tcCfg = trade_collector.DefaultConfig()
-	}
-	wiCfg, wiErr := whale_ingest.LoadConfigFromEnv()
-	if wiErr != nil {
-		logger.Warn("whale-ingest env config invalid, using defaults", slog.String("error", wiErr.Error()))
-		wiCfg = whale_ingest.DefaultConfig()
-	}
-	orCfg := outbox_relay.DefaultConfig()
-	alCfg := audit_logger.DefaultConfig()
-	decCfg, decErr := decision_worker.LoadConfigFromEnv()
-	if decErr != nil {
-		logger.Warn("decision-worker env config invalid, using degraded defaults", slog.String("error", decErr.Error()))
-		decCfg = decision_worker.Config{}
-	}
-	if decCfg.GeminiAPIKey.Len() == 0 {
-		logger.Warn("GEMINI_API_KEY not configured; decision-worker running in degraded rule-only mode")
-	}
-
-	intelPG := &adapters.IntelPGAdapter{Store: pgStore}
-	decPG := &adapters.DecisionPGAdapter{Store: pgStore}
-	radarPG := &adapters.RadarPGAdapter{Store: pgStore}
-
-	tasks := []bundleTask{
-		{
-			name: "trade-collector",
-			run: func(wCtx context.Context, l *slog.Logger) error {
-				return trade_collector.RunWorker(wCtx, tcCfg, trade_collector.Deps{
-					LeaseStore:   &adapters.TradeCollectorPGAdapter{Store: pgStore},
-					CHWriter:     &adapters.TradeCollectorCHAdapter{Client: chClient},
-					MarketSource: trade_collector.NewHLMarketSource(config.String("HL_MAINNET_API_URL", ""), config.String("HL_MAINNET_WS_URL", "")),
-					Metrics:      reg,
-				}, l)
-			},
-		},
-		{
-			name: "whale-ingest",
-			run: func(wCtx context.Context, l *slog.Logger) error {
-				return whale_ingest.RunWorker(wCtx, wiCfg, whale_ingest.Deps{
-					Store:           &adapters.WhaleIngestPGAdapter{Store: pgStore},
-					WSFactory:       whale_ingest.NewHLWSConnFactory(config.String("HL_MAINNET_WS_URL", "")),
-					BackfillFetcher: whale_ingest.NewHLBackfillFetcher(config.String("HL_MAINNET_API_URL", "")),
-					Metrics:         reg,
-				}, l)
-			},
-		},
-		{
-			name: "intel-scraper",
-			run: func(wCtx context.Context, l *slog.Logger) error {
-				return intel_scraper.Run(wCtx, intel_scraper.Config{}, intel_scraper.Deps{
-					ConfigLoader: intelPG,
-					MediaWriter:  &adapters.IntelCHAdapter{Client: chClient},
-					OutboxWriter: intelPG,
-					UnitOfWork:   pgStore,
-					Publisher:    mqClient,
-					CmdConsumer:  intelCmdConsumer,
-					Metrics:      reg,
-				}, l)
-			},
-		},
-		{
-			name: "decision-worker",
-			run: func(wCtx context.Context, l *slog.Logger) error {
-				return decision_worker.Run(wCtx, decCfg, decision_worker.Deps{
-					Consumer:     decisionCmdConsumer,
-					Skills:       decPG,
-					Cache:        decPG,
-					Quota:        vkClient,
-					Features:     decision_worker.NewCHFeatureReader(chClient),
-					DecisionLogs: decision_worker.NewCHDecisionLogWriter(chClient),
-					Outbox:       decPG,
-					UoW:          pgStore,
-					Metrics:      decision_worker.NewMetrics(reg),
-				}, l)
-			},
-		},
-		{
-			name: "radar-worker",
-			run: func(wCtx context.Context, l *slog.Logger) error {
-				return radar_worker.Run(wCtx, radar_worker.Config{
-					Network: config.String("SIGNAL_NETWORK", config.String("ECHELON_NETWORK", radar_worker.DefaultNetwork)),
-				}, radar_worker.Deps{
-					CHReader:    &adapters.RadarCHAdapter{Client: chClient},
-					Store:       radarPG,
-					UnitOfWork:  pgStore,
-					Publisher:   mqClient,
-					CmdConsumer: radarCmdConsumer,
-					Metrics:     reg,
-				}, l)
-			},
-		},
-		{
-			name: "audit-logger",
-			run: func(wCtx context.Context, l *slog.Logger) error {
-				return audit_logger.RunWorker(wCtx, alCfg, audit_logger.Deps{
-					Consumer: auditConsumer,
-					CHWriter: &adapters.AuditCHAdapter{Client: chClient},
-					Metrics:  reg,
-				}, l)
-			},
-		},
-		{
-			name: "outbox-relay",
-			run: func(wCtx context.Context, l *slog.Logger) error {
-				return outbox_relay.RunWorker(wCtx, orCfg, outbox_relay.Deps{
-					Store:     &adapters.OutboxStoreAdapter{Store: pgStore},
-					Publisher: mqClient,
-					Metrics:   reg,
-				}, l)
-			},
-		},
-	}
-	return tasks, nil
+	return []bundleTask{
+		{name: "trade-collector", run: tradecollector.BuildBundleRunner(pgStore, chClient, reg, logger)},
+		{name: "whale-ingest", run: whaleingest.BuildBundleRunner(pgStore, reg, logger)},
+		{name: "intel-scraper", run: intelRun},
+		{name: "decision-worker", run: decisionRun},
+		{name: "radar-worker", run: radarRun},
+		{name: "audit-logger", run: auditRun},
+		{name: "outbox-relay", run: outboxrelay.BuildBundleRunner(pgStore, mqClient, reg)},
+	}, nil
 }

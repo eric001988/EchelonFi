@@ -558,3 +558,352 @@ func (s *Store) ListRecentBacktestJobsAdmin(ctx context.Context, limit int32) ([
 	}
 	return out, nil
 }
+
+// CopyTradeAssetSummary 对应全站跟单核心资产汇总统计。
+type CopyTradeAssetSummary struct {
+	ActiveSubscriptions    int64
+	TotalSubscriptions     int64
+	TotalSignals           int64
+	TotalOrders            int64
+	FilledOrders           int64
+	FailedOrRejectedOrders int64
+	TotalExecutions        int64
+	TotalVolumeUsdc        decimal.Decimal
+	TotalBuilderFeeUsdc    decimal.Decimal
+}
+
+// AdminSubscriptionRecord 对应管理端跟单订阅明细行。
+type AdminSubscriptionRecord struct {
+	ID                 string
+	UserWallet         string
+	CopyAccountAddress string
+	WhaleAddress       string
+	SignalNetwork      string
+	ExecutionNetwork   string
+	Status             string
+	CopyMode           string
+	FollowDirection    string
+	FixedMarginUsdc    decimal.Decimal
+	ProportionalRatio  decimal.Decimal
+	MaxLeverage        int32
+	RiskPreference     string
+	DecisionEnabled    bool
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+// AdminSignalRecord 对应管理端带单信号明细行。
+type AdminSignalRecord struct {
+	ID             string
+	SignalNetwork  string
+	WhaleAddress   string
+	Coin           string
+	SignalKind     string
+	Side           string
+	WhalePx        decimal.Decimal
+	WhaleSz        decimal.Decimal
+	DispatchLane   string
+	DispatchStatus string
+	SignalTimeMs   int64
+	CreatedAt      time.Time
+}
+
+// AdminOrderRecord 对应管理端跟单订单明细行。
+type AdminOrderRecord struct {
+	ID               string
+	SubscriptionID   string
+	SignalID         string
+	UserWallet       string
+	ExecutionNetwork string
+	AccountAddr      string
+	Coin             string
+	Leg              string
+	Side             string
+	OrderType        string
+	ReduceOnly       bool
+	LimitPx          decimal.Decimal
+	RequestedSz      decimal.Decimal
+	FilledSz         decimal.Decimal
+	AvgFillPx        *decimal.Decimal
+	Status           string
+	DecisionID       string
+	ErrorCode        string
+	ErrorMessage     string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// AdminExecutionRecord 对应管理端跟单成交回报明细行。
+type AdminExecutionRecord struct {
+	ID               string
+	OrderID          string
+	SubscriptionID   string
+	ExecutionNetwork string
+	AccountAddr      string
+	Coin             string
+	Side             string
+	Px               decimal.Decimal
+	Sz               decimal.Decimal
+	FeeUsdc          decimal.Decimal
+	BuilderFeeUsdc   decimal.Decimal
+	HlTid            int64
+	ExecutedAt       time.Time
+}
+
+// BacktestAssetSummary 对应全站历史回测与决策缓存核心资产汇总。
+type BacktestAssetSummary struct {
+	TotalJobs               int64
+	RunningJobs             int64
+	QueuedJobs              int64
+	CompletedJobs           int64
+	FailedJobs              int64
+	CancelledJobs           int64
+	TotalJobEvents          int64
+	TotalPromptCacheEntries int64
+}
+
+// AdminBacktestJobRecord 对应管理端历史回测任务与资产明细行。
+type AdminBacktestJobRecord struct {
+	ID              string
+	UserID          string
+	UserWallet      string
+	Name            string
+	Network         string
+	DatasetSplit    string
+	Status          string
+	WindowStartMs   int64
+	WindowEndMs     int64
+	ProgressPct     decimal.Decimal
+	ProcessedEvents int64
+	TotalEventsEst  *int64
+	OwnerInstanceID string
+	ConfigSnapshot  []byte
+	SummaryMetrics  []byte
+	ErrorMessage    string
+	StartedAt       *time.Time
+	CompletedAt     *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// GetCopyTradeAssetSummary 汇总指定网络（空字符串表示全网）的跟单核心资产统计。
+func (s *Store) GetCopyTradeAssetSummary(ctx context.Context, executionNetwork string) (CopyTradeAssetSummary, error) {
+	r, err := s.Queries(ctx).GetCopyTradeAssetSummary(ctx, executionNetwork)
+	if err != nil {
+		return CopyTradeAssetSummary{}, fmt.Errorf("get copy trade asset summary: %w", err)
+	}
+	return CopyTradeAssetSummary{
+		ActiveSubscriptions:    r.ActiveSubscriptions,
+		TotalSubscriptions:     r.TotalSubscriptions,
+		TotalSignals:           r.TotalSignals,
+		TotalOrders:            r.TotalOrders,
+		FilledOrders:           r.FilledOrders,
+		FailedOrRejectedOrders: r.FailedOrRejectedOrders,
+		TotalExecutions:        r.TotalExecutions,
+		TotalVolumeUsdc:        r.TotalVolumeUsdc,
+		TotalBuilderFeeUsdc:    r.TotalBuilderFeeUsdc,
+	}, nil
+}
+
+// ListAdminSubscriptions 查询全站跟单订阅明细。
+func (s *Store) ListAdminSubscriptions(ctx context.Context, executionNetwork, statusFilter, query string, limit int32) ([]AdminSubscriptionRecord, error) {
+	rows, err := s.Queries(ctx).ListAdminSubscriptions(ctx, sqlcdb.ListAdminSubscriptionsParams{
+		ExecutionNetwork: executionNetwork,
+		StatusFilter:     statusFilter,
+		Query:            query,
+		RowLimit:         limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list admin subscriptions: %w", err)
+	}
+	out := make([]AdminSubscriptionRecord, len(rows))
+	for i, r := range rows {
+		out[i] = AdminSubscriptionRecord{
+			ID:                 uuidPtrToString(r.ID),
+			UserWallet:         r.UserWallet,
+			CopyAccountAddress: r.CopyAccountAddress,
+			WhaleAddress:       r.WhaleAddress,
+			SignalNetwork:      r.SignalNetwork,
+			ExecutionNetwork:   r.ExecutionNetwork,
+			Status:             r.Status,
+			CopyMode:           r.CopyMode,
+			FollowDirection:    r.FollowDirection,
+			FixedMarginUsdc:    r.FixedMarginUsdc,
+			ProportionalRatio:  r.ProportionalRatio,
+			MaxLeverage:        r.MaxLeverage,
+			RiskPreference:     r.RiskPreference,
+			DecisionEnabled:    r.DecisionEnabled,
+			CreatedAt:          timeToTime(r.CreatedAt),
+			UpdatedAt:          timeToTime(r.UpdatedAt),
+		}
+	}
+	return out, nil
+}
+
+// ListAdminSignals 查询全站带单信号明细。
+func (s *Store) ListAdminSignals(ctx context.Context, signalNetwork, query string, limit int32) ([]AdminSignalRecord, error) {
+	rows, err := s.Queries(ctx).ListAdminSignals(ctx, sqlcdb.ListAdminSignalsParams{
+		SignalNetwork: signalNetwork,
+		Query:         query,
+		RowLimit:      limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list admin signals: %w", err)
+	}
+	out := make([]AdminSignalRecord, len(rows))
+	for i, r := range rows {
+		out[i] = AdminSignalRecord{
+			ID:             uuidPtrToString(r.ID),
+			SignalNetwork:  r.SignalNetwork,
+			WhaleAddress:   r.WhaleAddress,
+			Coin:           r.Coin,
+			SignalKind:     r.SignalKind,
+			Side:           r.Side,
+			WhalePx:        r.WhalePx,
+			WhaleSz:        r.WhaleSz,
+			DispatchLane:   r.DispatchLane,
+			DispatchStatus: r.DispatchStatus,
+			SignalTimeMs:   r.SignalTimeMs,
+			CreatedAt:      timeToTime(r.CreatedAt),
+		}
+	}
+	return out, nil
+}
+
+// ListAdminOrders 查询全站跟单订单明细。
+func (s *Store) ListAdminOrders(ctx context.Context, executionNetwork, statusFilter, query string, limit int32) ([]AdminOrderRecord, error) {
+	rows, err := s.Queries(ctx).ListAdminOrders(ctx, sqlcdb.ListAdminOrdersParams{
+		ExecutionNetwork: executionNetwork,
+		StatusFilter:     statusFilter,
+		Query:            query,
+		RowLimit:         limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list admin orders: %w", err)
+	}
+	out := make([]AdminOrderRecord, len(rows))
+	for i, r := range rows {
+		out[i] = AdminOrderRecord{
+			ID:               uuidPtrToString(r.ID),
+			SubscriptionID:   uuidPtrToString(r.SubscriptionID),
+			SignalID:         uuidPtrToString(r.SignalID),
+			UserWallet:       r.UserWallet,
+			ExecutionNetwork: r.ExecutionNetwork,
+			AccountAddr:      r.AccountAddr,
+			Coin:             r.Coin,
+			Leg:              r.Leg,
+			Side:             r.Side,
+			OrderType:        r.OrderType,
+			ReduceOnly:       r.ReduceOnly,
+			LimitPx:          r.LimitPx,
+			RequestedSz:      r.RequestedSz,
+			FilledSz:         r.FilledSz,
+			AvgFillPx:        nullDecimalToPtr(r.AvgFillPx),
+			Status:           r.Status,
+			DecisionID:       uuidPtrToString(r.DecisionID),
+			ErrorCode:        textToString(r.ErrorCode),
+			ErrorMessage:     textToString(r.ErrorMessage),
+			CreatedAt:        timeToTime(r.CreatedAt),
+			UpdatedAt:        timeToTime(r.UpdatedAt),
+		}
+	}
+	return out, nil
+}
+
+// ListAdminExecutions 查询全站跟单成交回报明细。
+func (s *Store) ListAdminExecutions(ctx context.Context, executionNetwork, query string, limit int32) ([]AdminExecutionRecord, error) {
+	rows, err := s.Queries(ctx).ListAdminExecutions(ctx, sqlcdb.ListAdminExecutionsParams{
+		ExecutionNetwork: executionNetwork,
+		Query:            query,
+		RowLimit:         limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list admin executions: %w", err)
+	}
+	out := make([]AdminExecutionRecord, len(rows))
+	for i, r := range rows {
+		out[i] = AdminExecutionRecord{
+			ID:               uuidPtrToString(r.ID),
+			OrderID:          uuidPtrToString(r.OrderID),
+			SubscriptionID:   uuidPtrToString(r.SubscriptionID),
+			ExecutionNetwork: r.ExecutionNetwork,
+			AccountAddr:      r.AccountAddr,
+			Coin:             r.Coin,
+			Side:             r.Side,
+			Px:               r.Px,
+			Sz:               r.Sz,
+			FeeUsdc:          r.FeeUsdc,
+			BuilderFeeUsdc:   r.BuilderFeeUsdc,
+			HlTid:            r.HlTid,
+			ExecutedAt:       timeToTime(r.ExecutedAt),
+		}
+	}
+	return out, nil
+}
+
+// GetBacktestAssetSummary 返回全站历史回测任务、模拟事件与决策缓存汇总。
+func (s *Store) GetBacktestAssetSummary(ctx context.Context) (BacktestAssetSummary, error) {
+	r, err := s.Queries(ctx).GetBacktestAssetSummary(ctx)
+	if err != nil {
+		return BacktestAssetSummary{}, fmt.Errorf("get backtest asset summary: %w", err)
+	}
+	return BacktestAssetSummary{
+		TotalJobs:               r.TotalJobs,
+		RunningJobs:             r.RunningJobs,
+		QueuedJobs:              r.QueuedJobs,
+		CompletedJobs:           r.CompletedJobs,
+		FailedJobs:              r.FailedJobs,
+		CancelledJobs:           r.CancelledJobs,
+		TotalJobEvents:          r.TotalJobEvents,
+		TotalPromptCacheEntries: r.TotalPromptCacheEntries,
+	}, nil
+}
+
+// ListAdminBacktestJobs 分页查询全站历史回测队列与资产明细。
+func (s *Store) ListAdminBacktestJobs(ctx context.Context, statusFilter, networkFilter, query string, limit, offset int32) ([]AdminBacktestJobRecord, int64, error) {
+	q := s.Queries(ctx)
+	rows, err := q.ListAdminBacktestJobs(ctx, sqlcdb.ListAdminBacktestJobsParams{
+		StatusFilter:  statusFilter,
+		NetworkFilter: networkFilter,
+		Query:         query,
+		RowOffset:     offset,
+		RowLimit:      limit,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("list admin backtest jobs: %w", err)
+	}
+	total, err := q.CountAdminBacktestJobs(ctx, sqlcdb.CountAdminBacktestJobsParams{
+		StatusFilter:  statusFilter,
+		NetworkFilter: networkFilter,
+		Query:         query,
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("count admin backtest jobs: %w", err)
+	}
+	out := make([]AdminBacktestJobRecord, len(rows))
+	for i, r := range rows {
+		out[i] = AdminBacktestJobRecord{
+			ID:              uuidPtrToString(r.ID),
+			UserID:          r.UserID,
+			UserWallet:      r.UserWallet,
+			Name:            r.Name,
+			Network:         r.Network,
+			DatasetSplit:    r.DatasetSplit,
+			Status:          r.Status,
+			WindowStartMs:   r.WindowStartMs,
+			WindowEndMs:     r.WindowEndMs,
+			ProgressPct:     r.ProgressPct,
+			ProcessedEvents: r.ProcessedEvents,
+			TotalEventsEst:  int8ToPtr(r.TotalEventsEst),
+			OwnerInstanceID: textToString(r.OwnerInstanceID),
+			ConfigSnapshot:  cloneBytes(r.ConfigSnapshot),
+			SummaryMetrics:  cloneBytes(r.SummaryMetrics),
+			ErrorMessage:    textToString(r.ErrorMessage),
+			StartedAt:       timeToPtr(r.StartedAt),
+			CompletedAt:     timeToPtr(r.CompletedAt),
+			CreatedAt:       timeToTime(r.CreatedAt),
+			UpdatedAt:       timeToTime(r.UpdatedAt),
+		}
+	}
+	return out, total, nil
+}

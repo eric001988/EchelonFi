@@ -236,7 +236,7 @@ export function EquityCompareChart({
         </div>
 
         <div className="flex items-center gap-1.5 font-mono tabular-nums">
-          <span className="text-terminal-muted">Alpha 差值</span>
+          <span className="text-terminal-muted">权益终值差（相对盲跟）</span>
           <span className={`font-semibold ${alphaClass}`}>
             {spread.diff === null
               ? "--"

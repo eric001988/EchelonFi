@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/shopspring/decimal"
 )
+
+// ErrFenceBusy 表示目标槽位正被其他未过期执行者持有，需退避重试。
+var ErrFenceBusy = errors.New("copy_engine: position epoch fence busy")
 
 const (
 	// DefaultLeaseTTL 为 PG position_epochs 执行租约时长。
@@ -121,6 +125,7 @@ type EpochState struct {
 }
 
 // LeaseHandle 表示持有中的 PG engine.position_epochs 执行租约。
+// expiresAtNano 指针在值拷贝与续租协程间共享，保证续租结果实时对执行器可见。
 type LeaseHandle struct {
 	ExecutionNetwork Network
 	AccountAddr      string
@@ -130,16 +135,36 @@ type LeaseHandle struct {
 	FenceToken       int64
 	OwnerID          string
 	ExpiresAt        time.Time
+	expiresAtNano    *atomic.Int64
+}
+
+// InitExpiry 绑定共享原子过期时间槽（值拷贝前调用一次即可）。
+func (l *LeaseHandle) InitExpiry(exp time.Time) {
+	l.ExpiresAt = exp
+	if l.expiresAtNano == nil {
+		l.expiresAtNano = &atomic.Int64{}
+	}
+	l.expiresAtNano.Store(exp.UnixNano())
+}
+
+// EffectiveExpiresAt 返回包含后台续租刷新后的最新过期时间。
+func (l LeaseHandle) EffectiveExpiresAt() time.Time {
+	if l.expiresAtNano != nil {
+		if ns := l.expiresAtNano.Load(); ns > 0 {
+			return time.Unix(0, ns)
+		}
+	}
+	return l.ExpiresAt
 }
 
 // HasSafeSubmitWindow 校验发 HTTP 前剩余租约是否严格大于 1.5s。
 func (l LeaseHandle) HasSafeSubmitWindow(now time.Time) bool {
-	return l.ExpiresAt.Sub(now) > SafeSubmitWindow
+	return l.EffectiveExpiresAt().Sub(now) > SafeSubmitWindow
 }
 
 // ChainExpiresAfterMs 返回写入 Hyperliquid 订单的链上硬过期时间戳（lease_expires_at - 500ms）。
 func (l LeaseHandle) ChainExpiresAfterMs() int64 {
-	return l.ExpiresAt.Add(-ChainExpireSafetyMargin).UnixMilli()
+	return l.EffectiveExpiresAt().Add(-ChainExpireSafetyMargin).UnixMilli()
 }
 
 // PositionFenceStore 封装 PG engine.position_epochs（严格对齐 backend/sql/queries/engine_epochs.sql）。

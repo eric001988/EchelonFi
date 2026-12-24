@@ -130,28 +130,71 @@ func (w *Worker) SyncFundingRatesOnce(ctx context.Context) error {
 	defaultFromMs := max(nowMs-int64(cfg.BackfillDays)*24*hourMs, 0)
 
 	type fundingTask struct {
-		coin   string
-		fromMs int64
+		coin     string
+		fromMs   int64
+		toMs     int64
+		backfill bool
 	}
+	const backfillChunkMs = int64(30 * 24 * hourMs)
 	var tasks []fundingTask
+	picked := make(map[string]bool, cfg.CoinsPerCycle)
+	nowTime := time.UnixMilli(nowMs)
+
+	// 阶段 1：优先插队重试已到期的失败币种（不受整点水位跳过限制，确保偶发断网后迅速洗白）。
+	for _, coin := range coins {
+		if len(tasks) >= cfg.CoinsPerCycle {
+			break
+		}
+		wm, found, wmErr := w.store.GetSyncWatermark(ctx, TaskFunding, w.cfg.Network, coin)
+		if wmErr != nil || !found || wm.Status != "failed" {
+			continue
+		}
+		if !wm.NextRetryAt.IsZero() && wm.NextRetryAt.After(nowTime) {
+			continue
+		}
+		fromMs := defaultFromMs
+		if wm.LastSyncedTimeMs > 0 {
+			fromMs = max(wm.LastSyncedTimeMs-hourMs, defaultFromMs)
+		}
+		tasks = append(tasks, fundingTask{coin: coin, fromMs: fromMs, toMs: nowMs})
+		picked[coin] = true
+	}
+
+	// 阶段 2：常规轮转剩余配额（增量 + 向左 30 天历史回补）。
 	startIdx := int(w.fundingCursor.Load()) % len(coins)
 	scanned := 0
 	for scanned < len(coins) && len(tasks) < cfg.CoinsPerCycle {
 		coin := coins[(startIdx+scanned)%len(coins)]
 		scanned++
-		// 资金费率历史接口主要覆盖永续合约，按当前水位判断增量或首次回补。
+		if picked[coin] {
+			continue
+		}
 		wm, found, wmErr := w.store.GetSyncWatermark(ctx, TaskFunding, w.cfg.Network, coin)
 		if wmErr != nil {
 			continue
 		}
+		if found && wm.Status == "failed" && !wm.NextRetryAt.IsZero() && wm.NextRetryAt.After(nowTime) {
+			continue
+		}
 		if found && wm.LastSyncedTimeMs >= latestHourMs {
+			if wm.EarliestCoveredTimeMs > defaultFromMs+24*hourMs && !wm.ReachedGenesis {
+				chunkFromMs := max(wm.EarliestCoveredTimeMs-backfillChunkMs, defaultFromMs)
+				if chunkFromMs < wm.EarliestCoveredTimeMs {
+					tasks = append(tasks, fundingTask{
+						coin:     coin,
+						fromMs:   chunkFromMs,
+						toMs:     wm.EarliestCoveredTimeMs,
+						backfill: true,
+					})
+				}
+			}
 			continue
 		}
 		fromMs := defaultFromMs
 		if found && wm.LastSyncedTimeMs > 0 {
 			fromMs = max(wm.LastSyncedTimeMs-hourMs, 0)
 		}
-		tasks = append(tasks, fundingTask{coin: coin, fromMs: fromMs})
+		tasks = append(tasks, fundingTask{coin: coin, fromMs: fromMs, toMs: nowMs})
 	}
 	w.fundingCursor.Store(int64((startIdx + scanned) % len(coins)))
 	if len(tasks) == 0 {
@@ -159,7 +202,7 @@ func (w *Worker) SyncFundingRatesOnce(ctx context.Context) error {
 	}
 
 	type fundingResult struct {
-		coin string
+		task fundingTask
 		rows []ch.FundingRateRow
 		err  error
 	}
@@ -180,9 +223,13 @@ func (w *Worker) SyncFundingRatesOnce(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return
 				}
-				recs, fetchErr := w.extSource.FundingHistoryPaginated(ctx, t.coin, t.fromMs, nowMs, 6)
+				endMs := t.toMs
+				if endMs <= 0 {
+					endMs = nowMs
+				}
+				recs, fetchErr := w.extSource.FundingHistoryPaginated(ctx, t.coin, t.fromMs, endMs, 6)
 				if fetchErr != nil {
-					results <- fundingResult{coin: t.coin, err: fetchErr}
+					results <- fundingResult{task: t, err: fetchErr}
 					continue
 				}
 				rows := make([]ch.FundingRateRow, 0, len(recs))
@@ -209,7 +256,7 @@ func (w *Worker) SyncFundingRatesOnce(ctx context.Context) error {
 						Source:        "hl_funding_history",
 					})
 				}
-				results <- fundingResult{coin: t.coin, rows: rows}
+				results <- fundingResult{task: t, rows: rows}
 			}
 		}()
 	}
@@ -242,9 +289,7 @@ func (w *Worker) SyncFundingRatesOnce(ctx context.Context) error {
 					}
 					seenCoin[r.Coin] = struct{}{}
 					failedCoins[r.Coin] = struct{}{}
-					if markErr := w.store.MarkSyncWatermarkFailed(ctx, TaskFunding, w.cfg.Network, r.Coin, err.Error()); markErr != nil {
-						w.logger.Warn("mark funding watermark failed error", slog.String("coin", r.Coin), slog.String("error", markErr.Error()))
-					}
+					w.markWatermarkFailed(ctx, TaskFunding, r.Coin, err)
 				}
 				buffer = buffer[:0]
 				return
@@ -275,23 +320,35 @@ func (w *Worker) SyncFundingRatesOnce(ctx context.Context) error {
 	}
 
 	for res := range results {
+		coin := res.task.coin
 		if res.err != nil {
-			if markErr := w.store.MarkSyncWatermarkFailed(ctx, TaskFunding, w.cfg.Network, res.coin, res.err.Error()); markErr != nil {
-				w.logger.Warn("mark funding watermark failed error", slog.String("coin", res.coin), slog.String("error", markErr.Error()))
-			}
+			w.markWatermarkFailed(ctx, TaskFunding, coin, res.err)
 			continue
 		}
 		if len(res.rows) == 0 {
-			if _, failed := failedCoins[res.coin]; failed {
+			if _, failed := failedCoins[coin]; failed {
+				continue
+			}
+			if res.task.backfill {
+				// 历史向左回补返回空（如新币尚未上线）：推进 earliest 并标记 reached_genesis 避免空转。
+				var advErr error
+				if ext, ok := w.store.(SyncWatermarkFlagsStore); ok {
+					advErr = ext.AdvanceSyncWatermarkWithFlags(ctx, TaskFunding, w.cfg.Network, coin, 0, res.task.fromMs, 0, false, true)
+				} else {
+					advErr = w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskFunding, w.cfg.Network, coin, 0, res.task.fromMs, 0)
+				}
+				if advErr != nil {
+					w.logger.Warn("advance empty backfill funding watermark failed", slog.String("coin", coin), slog.String("error", advErr.Error()))
+				}
 				continue
 			}
 			// 接口返回空（如暂无新结算或合约不支持历史费率）时推进至最新整点避免反复空转。
-			if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskFunding, w.cfg.Network, res.coin, latestHourMs, 0, 0); advErr != nil {
-				w.logger.Warn("advance empty funding watermark failed", slog.String("coin", res.coin), slog.String("error", advErr.Error()))
+			if advErr := w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskFunding, w.cfg.Network, coin, latestHourMs, 0, 0); advErr != nil {
+				w.logger.Warn("advance empty funding watermark failed", slog.String("coin", coin), slog.String("error", advErr.Error()))
 			}
 			continue
 		}
-		if _, failed := failedCoins[res.coin]; failed {
+		if _, failed := failedCoins[coin]; failed {
 			continue
 		}
 		buffer = append(buffer, res.rows...)

@@ -52,6 +52,7 @@ func signTestJWT(t *testing.T, priv *rsa.PrivateKey, kid, sub, jti string, roles
 		WalletAddress: "0x1111111111111111111111111111111111111111",
 		Roles:         roles,
 		SessionID:     "sess-1",
+		TokenType:     "access",
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   sub,
 			ID:        jti,

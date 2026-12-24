@@ -326,3 +326,118 @@ func TestGeminiHTTPClientUsesHeaderAndCompactsJSON(t *testing.T) {
 		t.Fatalf("expected answers and usage keys in compact payload: %s", resp.ResponseJSON)
 	}
 }
+
+type parallelTrackingModel struct {
+	delay  time.Duration
+	inFly  atomic.Int32
+	maxFly atomic.Int32
+	calls  atomic.Int32
+	resp   DecisionResponse
+}
+
+func (m *parallelTrackingModel) Evaluate(ctx context.Context, _ DecisionRequest) (DecisionResponse, error) {
+	cur := m.inFly.Add(1)
+	for {
+		prev := m.maxFly.Load()
+		if cur <= prev || m.maxFly.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer m.inFly.Add(-1)
+	m.calls.Add(1)
+	timer := time.NewTimer(m.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return DecisionResponse{}, ctx.Err()
+	case <-timer.C:
+	}
+	return m.resp, nil
+}
+
+func TestEnginePrefetchConcurrentAndPrecheckFiltered(t *testing.T) {
+	const whale = "0x3333333333333333333333333333333333333333"
+	t0 := int64(1_700_000_000_000)
+	coins := []string{"BTC", "ETH", "SOL", "ARB", "DOGE", "AVAX"}
+	fills := make([]ch.TraderFillRow, 0, len(coins))
+	for i, c := range coins {
+		fills = append(fills, ch.TraderFillRow{
+			Network:       "mainnet",
+			TraderAddress: whale,
+			Tid:           uint64(100 + i),
+			Coin:          c,
+			Side:          "B",
+			Dir:           "Open Long",
+			Px:            decimal.NewFromInt(int64(100 + i*10)),
+			Sz:            decimal.NewFromInt(1),
+			NotionalUSD:   decimal.NewFromInt(int64(100 + i*10)),
+			FillTimeMs:    t0 + int64(i+1)*1000,
+		})
+	}
+	store := &staticMarketStore{fills: map[string][]ch.TraderFillRow{whale: fills}}
+
+	// 1. 余额充足：6 个不同币种开仓信号应并发预热（maxFly >= 2 且耗时明显低于 6*40ms）。
+	parModel := &parallelTrackingModel{
+		delay: 40 * time.Millisecond,
+		resp: DecisionResponse{
+			ResponseJSON: []byte(`{"answers":{"slippage_band":"normal_100bps","size_multiplier":0.5,"risk_score_1_to_5":2,"reasoning":"ok"}}`),
+		},
+	}
+	eval := NewCachedDecisionEvaluator(DefaultModelName, newMemPromptCache(), &memQuota{limit: 100}, parModel, 6, 100, nil)
+	eng := NewEngine(store, nil, eval, nil)
+
+	jobCfg, err := ParseJobConfig([]byte(`{
+		"whale_addresses": ["` + whale + `"],
+		"initial_equity_usdc": "10000",
+		"leverage": "2",
+		"sizing_mode": "fixed_margin",
+		"fixed_margin_usdc": "500",
+		"max_single_margin_ratio": "0.2",
+		"taker_fee_bps": "5",
+		"sim_slippage_bps": "0"
+	}`))
+	if err != nil {
+		t.Fatalf("ParseJobConfig: %v", err)
+	}
+
+	res, err := eng.Run(context.Background(), EngineInput{
+		JobID:         "bt-prefetch",
+		UserID:        "u1",
+		Network:       "mainnet",
+		WindowStartMs: t0,
+		WindowEndMs:   t0 + 20_000,
+		Config:        jobCfg,
+	}, EngineHooks{})
+	if err != nil {
+		t.Fatalf("engine run failed: %v", err)
+	}
+	if parModel.calls.Load() != int32(len(coins)) {
+		t.Fatalf("expected %d model calls, got %d", len(coins), parModel.calls.Load())
+	}
+	if parModel.maxFly.Load() < 2 {
+		t.Fatalf("expected concurrent prefetch (maxFly >= 2), got %d", parModel.maxFly.Load())
+	}
+	if res.Summary.ModelCalls != int64(len(coins)) {
+		t.Fatalf("expected summary ModelCalls=%d, got %d", len(coins), res.Summary.ModelCalls)
+	}
+
+	// 2. 余额低于最小开仓保证金门槛：前置硬门禁拦截，0 次模型调用。
+	lowCashModel := &parallelTrackingModel{delay: 5 * time.Millisecond, resp: parModel.resp}
+	lowEval := NewCachedDecisionEvaluator(DefaultModelName, newMemPromptCache(), &memQuota{limit: 100}, lowCashModel, 4, 100, nil)
+	lowEng := NewEngine(store, nil, lowEval, nil)
+	lowCfg := jobCfg
+	lowCfg.InitialEquityUSDC = decimal.NewFromInt(1)
+	if _, err = lowEng.Run(context.Background(), EngineInput{
+		JobID:         "bt-prefetch-lowcash",
+		UserID:        "u1",
+		Network:       "mainnet",
+		WindowStartMs: t0,
+		WindowEndMs:   t0 + 20_000,
+		Config:        lowCfg,
+	}, EngineHooks{}); err != nil {
+		t.Fatalf("low cash engine run failed: %v", err)
+	}
+	if lowCashModel.calls.Load() != 0 {
+		t.Fatalf("expected 0 model calls when precheck blocks low cash, got %d", lowCashModel.calls.Load())
+	}
+}

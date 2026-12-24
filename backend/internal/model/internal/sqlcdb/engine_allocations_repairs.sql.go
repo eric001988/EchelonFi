@@ -20,8 +20,8 @@ SET status = 'in_progress',
 WHERE id IN (
     SELECT id
     FROM engine.reclaim_tasks
-    WHERE status = 'pending'
-      AND next_retry_at <= NOW()
+    WHERE (status = 'pending' AND next_retry_at <= NOW())
+       OR (status = 'in_progress' AND updated_at < NOW() - INTERVAL '60 seconds')
     ORDER BY next_retry_at ASC
     LIMIT $1
     FOR UPDATE SKIP LOCKED
@@ -75,8 +75,8 @@ SET status = 'processing',
 WHERE id IN (
     SELECT id
     FROM engine.stop_loss_repair_tasks
-    WHERE status = 'pending'
-      AND next_retry_at <= NOW()
+    WHERE (status = 'pending' AND next_retry_at <= NOW())
+       OR (status = 'processing' AND updated_at < NOW() - INTERVAL '60 seconds')
     ORDER BY next_retry_at ASC
     LIMIT $1
     FOR UPDATE SKIP LOCKED
@@ -534,7 +534,7 @@ ON CONFLICT (execution_network, account_addr, coin, subscription_id) DO UPDATE
 SET isolated_account_id = COALESCE(EXCLUDED.isolated_account_id, engine.position_allocations.isolated_account_id),
     allocated_szi = EXCLUDED.allocated_szi,
     avg_entry_px = EXCLUDED.avg_entry_px,
-    realized_pnl_usdc = EXCLUDED.realized_pnl_usdc,
+    realized_pnl_usdc = engine.position_allocations.realized_pnl_usdc + EXCLUDED.realized_pnl_usdc,
     active_stop_loss_cloid = EXCLUDED.active_stop_loss_cloid,
     stop_loss_trigger_px = EXCLUDED.stop_loss_trigger_px,
     last_order_id = COALESCE(EXCLUDED.last_order_id, engine.position_allocations.last_order_id),

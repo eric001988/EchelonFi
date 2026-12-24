@@ -95,7 +95,10 @@ export function formatPct(
   if (ratioOrPct === null || ratioOrPct === undefined || !Number.isFinite(ratioOrPct)) {
     return "--";
   }
-  const pct = isRatio ? ratioOrPct * 100 : ratioOrPct;
+  let pct = isRatio ? ratioOrPct * 100 : ratioOrPct;
+  if (Math.abs(pct) < 0.5 * 10 ** -decimals) {
+    pct = 0;
+  }
   return `${pct.toFixed(decimals)}%`;
 }
 
@@ -107,7 +110,10 @@ export function formatSignedPct(
   if (ratioOrPct === null || ratioOrPct === undefined || !Number.isFinite(ratioOrPct)) {
     return "--";
   }
-  const pct = isRatio ? ratioOrPct * 100 : ratioOrPct;
+  let pct = isRatio ? ratioOrPct * 100 : ratioOrPct;
+  if (Math.abs(pct) < 0.5 * 10 ** -decimals) {
+    pct = 0;
+  }
   const sign = pct > 0 ? "+" : "";
   return `${sign}${pct.toFixed(decimals)}%`;
 }

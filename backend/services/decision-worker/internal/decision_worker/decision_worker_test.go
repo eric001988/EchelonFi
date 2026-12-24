@@ -904,7 +904,7 @@ func TestWorker_DedupsRecentSignalOnLogRetry(t *testing.T) {
 		t.Fatalf("New worker: %v", err)
 	}
 	req := sampleEvalRequest(1_700_000_000_000)
-	if _, err := w.EvaluateOne(context.Background(), req); err == nil {
+	if _, evalErr := w.EvaluateOne(context.Background(), req); evalErr == nil {
 		t.Fatalf("expected first attempt to fail on CH log write")
 	}
 	res, err := w.EvaluateOne(context.Background(), req)

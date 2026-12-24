@@ -34,6 +34,10 @@ export {
   type EquityPoint,
 } from "./components/EquityCompareChart.js";
 export {
+  ErrorBoundary,
+  type ErrorBoundaryProps,
+} from "./components/ErrorBoundary.js";
+export {
   MetricCard,
   type MetricCardProps,
   type MetricTrend,

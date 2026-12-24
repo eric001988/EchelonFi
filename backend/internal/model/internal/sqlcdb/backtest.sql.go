@@ -515,6 +515,7 @@ func (q *Queries) UpdateBacktestJobProgress(ctx context.Context, arg UpdateBackt
 const updateBacktestJobTerminal = `-- name: UpdateBacktestJobTerminal :one
 UPDATE backtest.jobs
 SET status = $3,
+    state_epoch = state_epoch + 1,
     owner_instance_id = NULL,
     lease_expires_at = NULL,
     artifact_path = COALESCE($4, artifact_path),
@@ -522,7 +523,12 @@ SET status = $3,
     error_message = COALESCE($6, error_message),
     completed_at = CASE WHEN $3 IN ('completed', 'cancelled', 'failed') THEN NOW() ELSE completed_at END,
     updated_at = NOW()
-WHERE id = $1 AND state_epoch = $2
+WHERE id = $1
+  AND state_epoch = $2
+  AND (
+    $3 NOT IN ('completed', 'failed')
+    OR status = 'running'
+  )
 RETURNING id, user_id, idempotency_key, name, network, dataset_split, status, window_start_ms, window_end_ms, config_snapshot, progress_pct, processed_events, total_events_est, owner_instance_id, lease_expires_at, state_epoch, artifact_path, summary_metrics, error_message, started_at, completed_at, created_at, updated_at
 `
 

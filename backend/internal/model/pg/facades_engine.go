@@ -3,9 +3,11 @@ package pg
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"echelonfi/internal/model/internal/sqlcdb"
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
 
@@ -297,6 +299,7 @@ type ReleaseEpochLeaseParams struct {
 
 // InsertSignalParams 写入跟单信号参数。
 type InsertSignalParams struct {
+	ID             string
 	SignalNetwork  string
 	WhaleAddress   string
 	Coin           string
@@ -516,6 +519,22 @@ func (s *Store) ListActiveSubscriptionsBySignalWhale(ctx context.Context, signal
 	return out, nil
 }
 
+// ListRiskReducingSubscriptionsBySignalWhale 按信号网络与鲸鱼地址查询需执行风控减/平仓的订阅（含暂停/熔断）（自动感知 txCtx）。
+func (s *Store) ListRiskReducingSubscriptionsBySignalWhale(ctx context.Context, signalNetwork, whaleAddress string) ([]EngineSubscription, error) {
+	rows, err := s.Queries(ctx).ListRiskReducingSubscriptionsBySignalWhale(ctx, sqlcdb.ListRiskReducingSubscriptionsBySignalWhaleParams{
+		SignalNetwork: signalNetwork,
+		Lower:         whaleAddress,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list risk reducing subscriptions by whale: %w", err)
+	}
+	out := make([]EngineSubscription, len(rows))
+	for i := range rows {
+		out[i] = toEngineSubscription(rows[i])
+	}
+	return out, nil
+}
+
 // ListActiveWhales 列出存在活跃订阅的去重鲸鱼列表（自动感知 txCtx）。
 func (s *Store) ListActiveWhales(ctx context.Context) ([]ActiveWhale, error) {
 	rows, err := s.Queries(ctx).ListActiveWhales(ctx)
@@ -726,11 +745,20 @@ func (s *Store) DecrementPendingRiskCount(ctx context.Context, executionNetwork,
 
 // InsertSignalOnConflictDoNothing 幂等写入鲸鱼信号（冲突返回 IsNotFound）（自动感知 txCtx）。
 func (s *Store) InsertSignalOnConflictDoNothing(ctx context.Context, arg InsertSignalParams) (EngineSignal, error) {
+	sigID := strings.TrimSpace(arg.ID)
+	if sigID == "" {
+		sigID = uuid.NewString()
+	}
+	parsedSigID, err := parseRequiredUUID("id", sigID)
+	if err != nil {
+		return EngineSignal{}, err
+	}
 	outboxID, err := parseOptionalUUID("outbox_event_id", arg.OutboxEventID)
 	if err != nil {
 		return EngineSignal{}, err
 	}
 	row, err := s.Queries(ctx).InsertSignalOnConflictDoNothing(ctx, sqlcdb.InsertSignalOnConflictDoNothingParams{
+		ID:             parsedSigID,
 		SignalNetwork:  arg.SignalNetwork,
 		Lower:          arg.WhaleAddress,
 		Coin:           arg.Coin,

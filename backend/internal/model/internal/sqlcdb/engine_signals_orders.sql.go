@@ -493,22 +493,23 @@ func (q *Queries) InsertOrderOnConflictDoNothing(ctx context.Context, arg Insert
 
 const insertSignalOnConflictDoNothing = `-- name: InsertSignalOnConflictDoNothing :one
 INSERT INTO engine.signals (
-    signal_network, whale_address, coin, source_tid, leg_seq,
+    id, signal_network, whale_address, coin, source_tid, leg_seq,
     signal_kind, side, whale_px, whale_sz, closed_pnl_usdc,
     signal_time_ms, ingested_at_ms, ingest_source, dispatch_lane,
     dispatch_status, contract_digest, outbox_event_id, raw_payload
 )
 VALUES (
-    $1, LOWER($2), $3, $4, $5,
-    $6, $7, $8, $9, $10,
-    $11, $12, $13, $14,
-    $15, $16, $18, $17
+    $1, $2, LOWER($3), $4, $5, $6,
+    $7, $8, $9, $10, $11,
+    $12, $13, $14, $15,
+    $16, $17, $19, $18
 )
 ON CONFLICT (signal_network, whale_address, coin, source_tid, leg_seq) DO NOTHING
 RETURNING id, signal_network, whale_address, coin, source_tid, leg_seq, signal_kind, side, whale_px, whale_sz, closed_pnl_usdc, signal_time_ms, ingested_at_ms, ingest_source, dispatch_lane, dispatch_status, contract_digest, outbox_event_id, raw_payload, created_at, updated_at
 `
 
 type InsertSignalOnConflictDoNothingParams struct {
+	ID             pgtype.UUID     `json:"id"`
 	SignalNetwork  string          `json:"signal_network"`
 	Lower          string          `json:"lower"`
 	Coin           string          `json:"coin"`
@@ -531,6 +532,7 @@ type InsertSignalOnConflictDoNothingParams struct {
 
 func (q *Queries) InsertSignalOnConflictDoNothing(ctx context.Context, arg InsertSignalOnConflictDoNothingParams) (EngineSignal, error) {
 	row := q.db.QueryRow(ctx, insertSignalOnConflictDoNothing,
+		arg.ID,
 		arg.SignalNetwork,
 		arg.Lower,
 		arg.Coin,

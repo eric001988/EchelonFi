@@ -2,8 +2,12 @@ import { Button, Card, StatusBadge } from "@echelonfi/ui";
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   CheckCircle2,
   Coins,
+  Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   ShieldAlert,
   ShieldCheck,
@@ -16,6 +20,7 @@ import {
   validateBuilderAddressDraft,
   type UpdateBuilderFeeConfigParams,
 } from "../lib/adminApi.js";
+import { formatAbstactionMode } from "../lib/adminLabels.js";
 import type {
   BuilderFeeConfigView,
   BusinessOverviewView,
@@ -42,14 +47,43 @@ interface Eip1193Provider {
 
 const DISABLE_CONFIRM_PHRASE = "DISABLE-BUILDER-FEE";
 
+function formatUsdcCompact(raw: string | undefined): string {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return raw ?? "0.00";
+  const abs = Math.abs(num);
+  if (abs > 0 && abs < 1) {
+    return num.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 6 });
+  }
+  return num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 export function RevenueModule({
   overview,
   adminWallet = "",
   canMutate = true,
   onUpdateBuilderFee,
 }: RevenueModuleProps) {
-  const [selectedNet, setSelectedNet] = useState<"mainnet" | "testnet">("mainnet");
+  const [selectedNet, setSelectedNet] = useState<"mainnet" | "testnet">("testnet");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [maskAddr, setMaskAddr] = useState(false);
+  const [copiedAddr, setCopiedAddr] = useState(false);
+  const [copiedDigest, setCopiedDigest] = useState(false);
+
+  const handleCopyAddress = (addr: string) => {
+    if (!addr) return;
+    void navigator.clipboard?.writeText(addr).then(() => {
+      setCopiedAddr(true);
+      window.setTimeout(() => setCopiedAddr(false), 1800);
+    });
+  };
+
+  const handleCopyDigest = (digest: string) => {
+    if (!digest) return;
+    void navigator.clipboard?.writeText(digest).then(() => {
+      setCopiedDigest(true);
+      window.setTimeout(() => setCopiedDigest(false), 1800);
+    });
+  };
 
   const summary: NetworkBusinessSummaryView | null = overview
     ? selectedNet === "mainnet"
@@ -64,7 +98,7 @@ export function RevenueModule({
 
   const cfg = summary?.builderFeeConfig ?? null;
   const otherAddr = otherSummary?.builderFeeConfig?.activeAddress ?? "";
-  const feePctLabel = cfg ? `${(cfg.feeTenthsBps / 1000).toFixed(3)}% (${cfg.feeTenthsBps})` : "—";
+  const feePctLabel = cfg ? `${(cfg.feeTenthsBps / 1000).toFixed(3)}%` : "—";
 
   const totalApprovals =
     (summary?.approvalApprovedCurrent ?? 0) +
@@ -80,30 +114,30 @@ export function RevenueModule({
           <button
             type="button"
             onClick={() => setSelectedNet("mainnet")}
-            className={`rounded-md border px-3 py-1.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+            className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               isMainnet
                 ? "border-ops-p0/50 bg-ops-p0/15 text-ops-p0"
                 : "border-ops-border bg-ops-canvas text-terminal-muted hover:text-terminal-text"
             }`}
           >
-            MAINNET · 正式主网
+            正式主网
           </button>
           <button
             type="button"
             onClick={() => setSelectedNet("testnet")}
-            className={`rounded-md border px-3 py-1.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+            className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               !isMainnet
                 ? "border-ops-p1/50 bg-ops-p1/15 text-ops-p1"
                 : "border-ops-border bg-ops-canvas text-terminal-muted hover:text-terminal-text"
             }`}
           >
-            TESTNET · 联调测试网
+            测试网（联调）
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span
-            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 font-mono text-[11px] ${
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] ${
               isMainnet
                 ? "border-ops-p0/35 bg-ops-p0/10 text-ops-p0"
                 : "border-ops-p1/35 bg-ops-p1/10 text-ops-p1"
@@ -111,8 +145,8 @@ export function RevenueModule({
           >
             <ShieldAlert className="h-3.5 w-3.5" />
             {isMainnet
-              ? "高危资金环境：严禁混入测试网收款地址"
-              : "测试网隔离环境：可自由使用联调钱包"}
+              ? "真实资金环境：严禁填写测试网收款地址"
+              : "联调测试环境：与正式主网资金严格隔离"}
           </span>
           {overview && (
             <span className="font-mono text-[11px] ops-tabular text-terminal-muted">
@@ -123,9 +157,9 @@ export function RevenueModule({
       </div>
 
       {!summary ? (
-        <Card title="盈利与 Builder Fee 对账" className="border-ops-border bg-ops-panel">
+        <Card title="平台收益与服务费对账" className="border-ops-border bg-ops-panel">
           <p className="py-8 text-center text-xs text-terminal-muted">
-            暂无盈利对账数据，请登录后拉取主网与测试网实时统计。
+            暂无收益对账数据，请登录后查看实时统计。
           </p>
         </Card>
       ) : (
@@ -133,45 +167,51 @@ export function RevenueModule({
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <div className="rounded-lg border border-ops-border bg-ops-panel p-4 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-terminal-muted">
-                <span>账面 Builder Fee</span>
+                <span>账面服务费收入</span>
                 <Coins className="h-4 w-4 text-ops-teal" />
               </div>
               <div className="font-mono text-2xl font-semibold ops-tabular text-ops-teal">
-                {summary.totalBuilderFeeUsdc}{" "}
+                {formatUsdcCompact(summary.totalBuilderFeeUsdc)}{" "}
                 <span className="text-xs font-normal text-terminal-muted">USDC</span>
               </div>
               {summary.executionCount === 0 ? (
-                <div className="font-mono text-[11px] text-ops-p1">成交回报暂无记录</div>
+                <div className="text-[11px] text-ops-p1">成交回报暂无记录</div>
               ) : (
-                <div className="font-mono text-[11px] ops-tabular text-terminal-muted">
-                  总手续费：{summary.totalFeeUsdc} USDC
+                <div className="text-[11px] ops-tabular text-terminal-muted">
+                  总交易手续费：{formatUsdcCompact(summary.totalFeeUsdc)} USDC
                 </div>
               )}
             </div>
 
             <div className="rounded-lg border border-ops-border bg-ops-panel p-4 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-terminal-muted">
-                <span>链上实收（Referral）</span>
+                <span>链上实收返佣</span>
                 <ShieldCheck className="h-4 w-4 text-ops-ok" />
               </div>
               <div className="font-mono text-2xl font-semibold ops-tabular text-terminal-text">
-                {summary.chainBuilderRewardsUsdc}{" "}
+                {formatUsdcCompact(summary.chainBuilderRewardsUsdc)}{" "}
                 <span className="text-xs font-normal text-terminal-muted">USDC</span>
               </div>
-              <div className="font-mono text-[11px] ops-tabular text-terminal-muted">
-                已领 {summary.chainClaimedRewardsUsdc} · 待领 {summary.chainUnclaimedRewardsUsdc}
+              <div className="text-[11px] ops-tabular text-terminal-muted">
+                已领取 {formatUsdcCompact(summary.chainClaimedRewardsUsdc)} · 待领取{" "}
+                {formatUsdcCompact(summary.chainUnclaimedRewardsUsdc)}
               </div>
+              {summary.addressRewards.length > 1 && (
+                <div className="text-[10px] text-ops-teal">
+                  全历史并表 · 已汇总 {summary.addressRewards.length} 个收款钱包
+                </div>
+              )}
             </div>
 
             <div className="rounded-lg border border-ops-border bg-ops-panel p-4 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-terminal-muted">
-                <span>累计成交量 / 笔数</span>
+                <span>累计成交额 / 笔数</span>
                 <Wallet className="h-4 w-4 text-ops-p2" />
               </div>
               <div className="font-mono text-2xl font-semibold ops-tabular text-terminal-text">
                 {summary.totalVolumeUsdc}
               </div>
-              <div className="font-mono text-[11px] ops-tabular text-terminal-muted">
+              <div className="text-[11px] ops-tabular text-terminal-muted">
                 {summary.executionCount === 0
                   ? "成交回报暂无记录（0 笔）"
                   : `已回执 ${summary.executionCount} 笔成交`}
@@ -180,7 +220,7 @@ export function RevenueModule({
 
             <div className="rounded-lg border border-ops-border bg-ops-panel p-4 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-terminal-muted">
-                <span>活跃订阅 / 保证金</span>
+                <span>活跃跟单 / 配置保证金</span>
                 <KeyRound className="h-4 w-4 text-ops-p1" />
               </div>
               <div className="font-mono text-2xl font-semibold ops-tabular text-terminal-text">
@@ -189,7 +229,7 @@ export function RevenueModule({
                   / {summary.uniqueActiveAccounts} 户
                 </span>
               </div>
-              <div className="font-mono text-[11px] ops-tabular text-terminal-muted">
+              <div className="text-[11px] ops-tabular text-terminal-muted">
                 配置保证金：{summary.configuredMarginUsdc} USDC
               </div>
             </div>
@@ -197,47 +237,103 @@ export function RevenueModule({
 
           <div className="grid gap-4 xl:grid-cols-5">
             <Card
-              title={`${isMainnet ? "主网" : "测试网"} Builder Fee 当前收款配置`}
+              title={`${isMainnet ? "正式主网" : "测试网"}服务费收款设置`}
               action={
                 <StatusBadge
                   tone={cfg?.enabled ? "online" : "pending"}
-                  label={cfg?.enabled ? "已启用" : "未启用"}
+                  label={cfg?.enabled ? "已开启" : "未开启"}
                 />
               }
               className="xl:col-span-3 border-ops-border bg-ops-panel"
             >
               <div className="space-y-4">
-                <dl className="grid gap-3 sm:grid-cols-2 rounded-lg border border-ops-border bg-ops-canvas p-3.5 font-mono text-xs ops-tabular">
+                <dl className="grid gap-3 sm:grid-cols-2 rounded-lg border border-ops-border bg-ops-canvas p-3.5 text-xs ops-tabular">
                   <div className="sm:col-span-2">
-                    <dt className="text-[11px] text-terminal-muted">当前收款地址 (active_address)</dt>
-                    <dd className="mt-1 break-all text-sm font-semibold text-ops-teal">
-                      {cfg?.activeAddress || "未配置（主网严禁混用测试地址）"}
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[11px] text-terminal-muted">当前收款钱包地址</dt>
+                      {cfg?.activeAddress && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setMaskAddr((v) => !v)}
+                            className="inline-flex items-center gap-1 rounded border border-ops-border px-1.5 py-0.5 text-[10px] text-terminal-muted hover:text-terminal-text cursor-pointer"
+                          >
+                            {maskAddr ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                            {maskAddr ? "显示" : "脱敏"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyAddress(cfg.activeAddress)}
+                            className="inline-flex items-center gap-1 rounded border border-ops-border px-1.5 py-0.5 text-[10px] text-terminal-muted hover:text-ops-teal cursor-pointer"
+                          >
+                            {copiedAddr ? (
+                              <>
+                                <Check className="h-3 w-3 text-ops-ok" />
+                                已复制
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                复制
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <dd className="mt-1 break-all font-mono text-sm font-semibold text-ops-teal">
+                      {cfg?.activeAddress
+                        ? maskAddr
+                          ? shortenHash(cfg.activeAddress, 8, 6)
+                          : cfg.activeAddress
+                        : "暂未设置（主网严禁填入测试钱包地址）"}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-terminal-muted">费率 (fee_tenths_bps)</dt>
-                    <dd className="mt-1 text-terminal-text font-semibold">{feePctLabel}</dd>
+                    <dt className="text-[11px] text-terminal-muted">平台服务费率</dt>
+                    <dd className="mt-1 font-mono text-terminal-text font-semibold">
+                      {feePctLabel}
+                    </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-terminal-muted">换址灰度宽限期</dt>
+                    <dt className="text-[11px] text-terminal-muted">更换地址缓冲期</dt>
                     <dd className="mt-1 text-terminal-text">{cfg?.graceDays ?? 60} 天</dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-terminal-muted">配置摘要 (config_digest)</dt>
-                    <dd className="mt-1 text-terminal-muted">
-                      {cfg?.configDigest ? shortenHash(cfg.configDigest, 12, 6) : "—"}
+                    <dt className="text-[11px] text-terminal-muted">配置校验指纹</dt>
+                    <dd className="mt-1 flex items-center gap-2 font-mono text-terminal-muted">
+                      <span>{cfg?.configDigest ? shortenHash(cfg.configDigest, 12, 6) : "—"}</span>
+                      {cfg?.configDigest && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyDigest(cfg.configDigest)}
+                          className="inline-flex items-center gap-1 rounded border border-ops-border px-1.5 py-0.5 text-[10px] text-terminal-muted hover:text-ops-teal cursor-pointer"
+                        >
+                          {copiedDigest ? (
+                            <>
+                              <Check className="h-3 w-3 text-ops-ok" />
+                              已复制
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              复制
+                            </>
+                          )}
+                        </button>
+                      )}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] text-terminal-muted">最近更新</dt>
-                    <dd className="mt-1 text-terminal-muted">
+                    <dt className="text-[11px] text-terminal-muted">最近更新时间</dt>
+                    <dd className="mt-1 font-mono text-terminal-muted">
                       {cfg?.activatedAtMs ? formatTimestamp(cfg.activatedAtMs) : "—"}
                     </dd>
                   </div>
                   {cfg && cfg.previousAddresses.length > 0 && (
                     <div className="sm:col-span-2">
-                      <dt className="text-[11px] text-terminal-muted">灰度保留旧地址</dt>
-                      <dd className="mt-1 space-y-1 text-[11px] text-ops-p1">
+                      <dt className="text-[11px] text-terminal-muted">缓冲期内保留的旧收款地址</dt>
+                      <dd className="mt-1 space-y-1 font-mono text-[11px] text-ops-p1">
                         {cfg.previousAddresses.map((addr) => (
                           <div key={addr} className="break-all">
                             {addr}
@@ -250,8 +346,7 @@ export function RevenueModule({
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-terminal-muted">
-                    所有 Builder Fee 变更均强制走 5 步高危向导并要求管理员主钱包{" "}
-                    <span className="font-mono text-terminal-text">personal_sign</span> 亲签。
+                    修改收款地址或费率必须通过 5 步安全确认向导，并由管理员钱包签名授权。
                   </p>
                   <Button
                     variant={isMainnet ? "danger" : "primary"}
@@ -260,7 +355,7 @@ export function RevenueModule({
                   >
                     <KeyRound className="h-3.5 w-3.5" />
                     {canMutate
-                      ? `修改${isMainnet ? "主网" : "测试网"}收款配置`
+                      ? `修改${isMainnet ? "主网" : "测试网"}收款设置`
                       : "登录后可修改"}
                   </Button>
                 </div>
@@ -268,25 +363,25 @@ export function RevenueModule({
             </Card>
 
             <Card
-              title="链上账户健康与用户授权覆盖"
+              title="收款账户健康与用户授权率"
               action={
                 cfg?.activeAddress ? (
                   <StatusBadge
                     tone={summary.builderAccountHealthy ? "online" : "offline"}
-                    label={summary.builderAccountHealthy ? "体检通过" : "体检异常"}
+                    label={summary.builderAccountHealthy ? "体检通过" : "需要处理"}
                   />
                 ) : (
-                  <StatusBadge tone="pending" label="待配置地址" />
+                  <StatusBadge tone="pending" label="待设地址" />
                 )
               }
               className="xl:col-span-2 border-ops-border bg-ops-panel"
             >
               <div className="space-y-3 text-xs">
-                <dl className="space-y-2 rounded-lg border border-ops-border bg-ops-canvas p-3 font-mono text-[11px] ops-tabular">
+                <dl className="space-y-2 rounded-lg border border-ops-border bg-ops-canvas p-3 text-[11px] ops-tabular">
                   <div className="flex justify-between gap-2">
-                    <dt className="text-terminal-muted">Builder 永续权益</dt>
+                    <dt className="text-terminal-muted">收款账户净资产</dt>
                     <dd
-                      className={`font-semibold ${
+                      className={`font-mono font-semibold ${
                         Number(summary.builderAccountValueUsdc) >= 100
                           ? "text-ops-ok"
                           : "text-ops-p1"
@@ -296,27 +391,27 @@ export function RevenueModule({
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <dt className="text-terminal-muted">账户抽象模式</dt>
-                    <dd className="text-terminal-text">
-                      {summary.builderAbstraction || "—"}（要求 default）
+                    <dt className="text-terminal-muted">账户资金模式</dt>
+                    <dd className="text-right text-terminal-text">
+                      {formatAbstactionMode(summary.builderAbstraction)}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <dt className="text-terminal-muted">已领 / 待领奖励</dt>
-                    <dd className="text-terminal-text">
+                    <dt className="text-terminal-muted">已领取 / 待领取返佣</dt>
+                    <dd className="font-mono text-terminal-text">
                       {summary.chainClaimedRewardsUsdc} / {summary.chainUnclaimedRewardsUsdc} USDC
                     </dd>
                   </div>
                 </dl>
 
                 {summary.reconcileError && (
-                  <div className="rounded border border-ops-p0/35 bg-ops-p0/10 px-3 py-2 font-mono text-[11px] text-ops-p0">
-                    对账异常：{summary.reconcileError}
+                  <div className="rounded border border-ops-p0/35 bg-ops-p0/10 px-3 py-2 text-[11px] text-ops-p0">
+                    链上核对失败：{summary.reconcileError}
                   </div>
                 )}
 
                 <ProgressTrack
-                  label="当前收款地址授权覆盖率"
+                  label="当前收款地址用户授权覆盖率"
                   completed={summary.approvalApprovedCurrent}
                   denominator={totalApprovals}
                   hasDenominator={totalApprovals > 0}
@@ -331,22 +426,22 @@ export function RevenueModule({
                   compact
                 />
 
-                <div className="grid grid-cols-3 gap-2 font-mono text-[11px] ops-tabular text-center">
+                <div className="grid grid-cols-3 gap-2 text-[11px] ops-tabular text-center">
                   <div className="rounded border border-ops-border bg-ops-canvas py-2">
-                    <div className="text-terminal-muted">已授新址</div>
-                    <div className="mt-0.5 font-semibold text-ops-ok">
+                    <div className="text-terminal-muted">已授权新址</div>
+                    <div className="mt-0.5 font-mono font-semibold text-ops-ok">
                       {summary.approvalApprovedCurrent}
                     </div>
                   </div>
                   <div className="rounded border border-ops-border bg-ops-canvas py-2">
-                    <div className="text-terminal-muted">灰度旧址</div>
-                    <div className="mt-0.5 font-semibold text-ops-p1">
+                    <div className="text-terminal-muted">保留旧址</div>
+                    <div className="mt-0.5 font-mono font-semibold text-ops-p1">
                       {summary.approvalApprovedLegacy}
                     </div>
                   </div>
                   <div className="rounded border border-ops-border bg-ops-canvas py-2">
-                    <div className="text-terminal-muted">未授权</div>
-                    <div className="mt-0.5 font-semibold text-ops-p0">
+                    <div className="text-terminal-muted">尚未授权</div>
+                    <div className="mt-0.5 font-mono font-semibold text-ops-p0">
                       {summary.approvalUnapproved}
                     </div>
                   </div>
@@ -354,6 +449,97 @@ export function RevenueModule({
               </div>
             </Card>
           </div>
+
+          {summary.addressRewards.length > 0 && (
+            <Card
+              title="平台收款地址链上收益明细（全历史并表）"
+              action={
+                <span className="text-[11px] text-terminal-muted">
+                  更换地址不丢弃任何历史收益 · 共 {summary.addressRewards.length} 个钱包
+                </span>
+              }
+              className="border-ops-border bg-ops-panel"
+            >
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs ops-tabular">
+                  <thead className="border-b border-ops-border text-[11px] text-terminal-muted">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">收款钱包地址</th>
+                      <th className="py-2 pr-3 font-medium">角色状态</th>
+                      <th className="py-2 pr-3 font-medium text-right">累计链上返佣</th>
+                      <th className="py-2 pr-3 font-medium text-right">已领取</th>
+                      <th className="py-2 pr-3 font-medium text-right">待领取</th>
+                      <th className="py-2 pr-3 font-medium text-right">链上权益</th>
+                      <th className="py-2 font-medium">领取指引</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-ops-border/60">
+                    {summary.addressRewards.map((item) => {
+                      const unclaimedNum = Number(item.unclaimedRewardsUsdc);
+                      const hasUnclaimed = Number.isFinite(unclaimedNum) && unclaimedNum > 0;
+                      const matchesAdmin =
+                        Boolean(adminWallet) &&
+                        adminWallet.toLowerCase() === item.address.toLowerCase();
+                      return (
+                        <tr key={item.address} className="hover:bg-ops-canvas/50">
+                          <td className="py-2.5 pr-3">
+                            <div className="flex items-center gap-2 font-mono text-[11px] text-terminal-text">
+                              <span title={item.address}>
+                                {maskAddr ? shortenHash(item.address, 8, 6) : item.address}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyAddress(item.address)}
+                                className="inline-flex items-center gap-0.5 rounded border border-ops-border px-1.5 py-0.5 text-[10px] text-terminal-muted hover:text-ops-teal cursor-pointer"
+                              >
+                                <Copy className="h-2.5 w-2.5" />
+                                复制
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <StatusBadge
+                              tone={item.isActive ? "online" : "pending"}
+                              label={item.isActive ? "当前收款中" : "历史归档钱包"}
+                            />
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono font-semibold text-ops-teal">
+                            {formatUsdcCompact(item.builderRewardsUsdc)} USDC
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono text-terminal-text">
+                            {formatUsdcCompact(item.claimedRewardsUsdc)} USDC
+                          </td>
+                          <td
+                            className={`py-2.5 pr-3 text-right font-mono font-semibold ${
+                              hasUnclaimed ? "text-ops-p1" : "text-terminal-muted"
+                            }`}
+                          >
+                            {formatUsdcCompact(item.unclaimedRewardsUsdc)} USDC
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-mono text-terminal-muted">
+                            {formatUsdcCompact(item.accountValueUsdc)} USDC
+                          </td>
+                          <td className="py-2.5 text-[11px]">
+                            {item.reconcileError ? (
+                              <span className="text-ops-p0">核对失败</span>
+                            ) : !hasUnclaimed ? (
+                              <span className="text-terminal-muted">暂无待领收益</span>
+                            ) : matchesAdmin ? (
+                              <span className="text-ops-ok">当前钱包可领取</span>
+                            ) : (
+                              <span className="font-medium text-ops-p1">
+                                需切换至该钱包领取
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
         </>
       )}
 
@@ -437,7 +623,7 @@ function BuilderFeeWizardModal({
     const msg = buildBuilderFeeSignMessage({
       network,
       enabled,
-      activeAddress: enabled ? activeAddress.trim() : activeAddress.trim(),
+      activeAddress: activeAddress.trim(),
       feeTenthsBps: feeNum,
       graceDays: graceNum,
       forceRevokePrevious,
@@ -454,7 +640,7 @@ function BuilderFeeWizardModal({
     try {
       const eth = (window as unknown as { ethereum?: Eip1193Provider }).ethereum;
       if (!eth) {
-        throw new Error("未检测到 window.ethereum 插件，请在下方手工粘贴管理员钱包签名。");
+        throw new Error("未检测到浏览器钱包插件，请在下方粘贴管理员钱包签名。");
       }
       const accounts = (await eth.request({ method: "eth_requestAccounts" })) as string[];
       const addr = adminWallet || accounts[0] || "";
@@ -472,7 +658,7 @@ function BuilderFeeWizardModal({
   const handleSubmit = async () => {
     setError(null);
     if (!/^0x[0-9a-fA-F]+$/.test(signature.trim())) {
-      setError("请提供合法的 0x 开头 personal_sign 签名");
+      setError("请提供有效的 0x 开头钱包签名");
       return;
     }
     setSubmitting(true);
@@ -496,27 +682,27 @@ function BuilderFeeWizardModal({
       });
       setStep(5);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "提交配置变更失败");
+      setError(err instanceof Error ? err.message : "提交设置变更失败");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const stepLabels = ["1. 录入参数", "2. 差异核对", "3. 地址复核", "4. 亲签确认", "5. 执行回执"];
+  const stepLabels = ["1. 填写设置", "2. 差异核对", "3. 地址复核", "4. 钱包签名", "5. 完成回执"];
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label="Builder Fee 高危改址向导"
+      aria-label="收款设置安全变更向导"
     >
       <div className="w-full max-w-2xl rounded-xl border border-ops-p0/45 bg-ops-panel shadow-2xl">
         <div className="flex items-center justify-between border-b border-ops-border px-5 py-3.5">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-ops-p0" />
             <h3 className="text-sm font-semibold text-terminal-text">
-              {network === "mainnet" ? "主网" : "测试网"} Builder Fee 高危改址向导
+              {network === "mainnet" ? "正式主网" : "测试网"}服务费收款安全变更向导
             </h3>
           </div>
           <button
@@ -529,7 +715,7 @@ function BuilderFeeWizardModal({
           </button>
         </div>
 
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-ops-border bg-ops-canvas px-5 py-2.5 font-mono text-[11px]">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-ops-border bg-ops-canvas px-5 py-2.5 text-[11px]">
           {stepLabels.map((label, idx) => {
             const num = idx + 1;
             const active = step === num;
@@ -562,13 +748,13 @@ function BuilderFeeWizardModal({
                   className="accent-teal-400"
                 />
                 <span className="font-medium text-terminal-text">
-                  启用 {network.toUpperCase()} Builder Fee 收费
+                  开启{network === "mainnet" ? "正式主网" : "测试网"}平台服务费收取
                 </span>
               </label>
 
               <div className="space-y-1">
                 <label htmlFor="bf-addr-input" className="text-terminal-muted">
-                  新收款地址（启用时必填，严禁零/销毁/跨网复用）
+                  新收款钱包地址（开启收费时必填，严禁零地址/销毁地址/主测试网混用）
                 </label>
                 <input
                   id="bf-addr-input"
@@ -578,15 +764,13 @@ function BuilderFeeWizardModal({
                   placeholder="0x..."
                   className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text focus:border-ops-teal focus:outline-none"
                 />
-                {!addrCheck.valid && (
-                  <p className="text-[11px] text-ops-p0">{addrCheck.error}</p>
-                )}
+                {!addrCheck.valid && <p className="text-[11px] text-ops-p0">{addrCheck.error}</p>}
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor="bf-fee-input" className="text-terminal-muted">
-                    费率 fee_tenths_bps（0~100，50 = 0.05%）
+                    费率数值（0~100，50 代表 0.050%）
                   </label>
                   <input
                     id="bf-fee-input"
@@ -597,13 +781,11 @@ function BuilderFeeWizardModal({
                     onChange={(e) => setFeeTenthsBps(e.target.value)}
                     className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs ops-tabular text-terminal-text"
                   />
-                  {!feeValid && (
-                    <p className="text-[11px] text-ops-p0">须为 0~100 的整数</p>
-                  )}
+                  {!feeValid && <p className="text-[11px] text-ops-p0">须为 0~100 的整数</p>}
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="bf-grace-input" className="text-terminal-muted">
-                    旧地址灰度保留天数（默认 60）
+                    旧收款地址缓冲保留天数（默认 60）
                   </label>
                   <input
                     id="bf-grace-input"
@@ -624,23 +806,25 @@ function BuilderFeeWizardModal({
                   onChange={(e) => setForceRevokePrevious(e.target.checked)}
                   className="accent-rose-500"
                 />
-                <span>force_revoke_previous：立即清退旧地址（未重签老用户新开仓将被阻断）</span>
+                <span>立即停用旧收款地址（尚未重新授权的老用户新开仓将受阻）</span>
               </label>
 
               <div className="space-y-1">
                 <label htmlFor="bf-reason-input" className="text-terminal-muted">
-                  变更原因（必填，至少 10 个字符，记入不可篡改审计日志）
+                  变更原因（必填，至少 10 个字，记入安全审计记录）
                 </label>
                 <textarea
                   id="bf-reason-input"
                   rows={2}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="例如：正式主网切换至财务冷钱包并完成 100 USDC 权益充值"
+                  placeholder="例如：正式主网切换至财务冷钱包并已完成 100 USDC 净资产充值"
                   className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 text-xs text-terminal-text focus:border-ops-teal focus:outline-none"
                 />
                 {!reasonValid && reason.length > 0 && (
-                  <p className="text-[11px] text-ops-p1">当前 {reason.trim().length} 字，至少 10 字</p>
+                  <p className="text-[11px] text-ops-p1">
+                    当前 {reason.trim().length} 字，至少 10 字
+                  </p>
                 )}
               </div>
             </div>
@@ -648,26 +832,30 @@ function BuilderFeeWizardModal({
 
           {step === 2 && (
             <div className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-2 font-mono text-[11px]">
+              <div className="grid gap-3 sm:grid-cols-2 text-[11px]">
                 <div className="rounded-lg border border-ops-border bg-ops-canvas p-3 space-y-1">
-                  <div className="text-terminal-muted">变更前</div>
-                  <div>启用：{current?.enabled ? "true" : "false"}</div>
-                  <div className="break-all">地址：{current?.activeAddress || "空"}</div>
-                  <div>费率：{current?.feeTenthsBps ?? 50}</div>
+                  <div className="text-terminal-muted">修改前</div>
+                  <div>收费状态：{current?.enabled ? "已开启" : "未开启"}</div>
+                  <div className="break-all font-mono">
+                    收款地址：{current?.activeAddress || "未设置"}
+                  </div>
+                  <div>
+                    费率：{current ? `${(current.feeTenthsBps / 1000).toFixed(3)}%` : "0.050%"}
+                  </div>
                 </div>
                 <div className="rounded-lg border border-ops-teal/40 bg-ops-teal/5 p-3 space-y-1">
-                  <div className="text-ops-teal font-semibold">变更后</div>
-                  <div>启用：{enabled ? "true" : "false"}</div>
-                  <div className="break-all text-ops-teal">{activeAddress.trim() || "空"}</div>
-                  <div>
-                    费率：{feeNum}（{(feeNum / 1000).toFixed(3)}%）
+                  <div className="text-ops-teal font-semibold">修改后</div>
+                  <div>收费状态：{enabled ? "已开启" : "未开启"}</div>
+                  <div className="break-all font-mono text-ops-teal">
+                    收款地址：{activeAddress.trim() || "未设置"}
                   </div>
+                  <div>费率：{(feeNum / 1000).toFixed(3)}%</div>
                 </div>
               </div>
               <div className="rounded-lg border border-ops-p1/40 bg-ops-p1/10 p-3 text-ops-p1 leading-relaxed">
                 {forceRevokePrevious
-                  ? "高危警示：已勾选立即清退旧地址，尚未对新地址重新 ApproveBuilderFee 的老用户新开仓将立即受阻（reduceOnly 平仓/止损绝不阻断）。"
-                  : `已开启双地址灰度：旧地址将保留 ${graceNum} 天供老用户平稳迁移重签（reduceOnly 平仓/止损绝不阻断）。`}
+                  ? "重要提醒：已勾选立即停用旧地址，尚未授权新地址的老用户新开仓将立即受阻（平仓、减仓与止损单绝不会受影响）。"
+                  : `已启用平滑过渡：旧收款地址将继续保留 ${graceNum} 天供老用户逐步重新授权（平仓、减仓与止损单绝不会受影响）。`}
               </div>
             </div>
           )}
@@ -675,7 +863,7 @@ function BuilderFeeWizardModal({
           {step === 3 && (
             <div className="space-y-3">
               <p className="text-terminal-muted leading-relaxed">
-                为防止粘贴错误导致手续费损失，请手动完整输入下方确认短语并等待冷静倒计时结束：
+                为防止误填导致资金损失，请完整粘贴下方确认内容，并等待冷静倒计时结束：
               </p>
               <div className="rounded border border-ops-border bg-ops-canvas px-3 py-2 font-mono text-xs break-all text-ops-p0">
                 {expectedPhrase}
@@ -687,8 +875,8 @@ function BuilderFeeWizardModal({
                 placeholder="完整粘贴上方地址或确认短语"
                 className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text focus:border-ops-p0 focus:outline-none"
               />
-              <div className="font-mono text-[11px] ops-tabular text-terminal-muted">
-                {cooldown > 0 ? `冷静倒计时：${cooldown}s…` : "冷静期已过，可进入钱包亲签步骤。"}
+              <div className="text-[11px] ops-tabular text-terminal-muted">
+                {cooldown > 0 ? `冷静倒计时：${cooldown} 秒…` : "倒计时已结束，可进入管理员签名确认。"}
               </div>
             </div>
           )}
@@ -696,7 +884,7 @@ function BuilderFeeWizardModal({
           {step === 4 && (
             <div className="space-y-3">
               <div className="rounded border border-ops-border bg-ops-canvas p-3">
-                <div className="mb-1 font-mono text-[11px] text-terminal-muted">待签原文</div>
+                <div className="mb-1 text-[11px] text-terminal-muted">待管理员钱包确认的内容</div>
                 <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-terminal-text">
                   {signMessage}
                 </pre>
@@ -707,28 +895,34 @@ function BuilderFeeWizardModal({
                   唤起管理员钱包签名
                 </Button>
                 <span className="text-[11px] text-terminal-muted">
-                  期望钱包：{adminWallet ? shortenHash(adminWallet, 8, 6) : "当前会话钱包"}
+                  当前期望钱包：{adminWallet ? shortenHash(adminWallet, 8, 6) : "登录会话钱包"}
                 </span>
               </div>
               <textarea
                 rows={2}
                 value={signature}
                 onChange={(e) => setSignature(e.target.value)}
-                placeholder="0x 开头的 65 字节 personal_sign 签名"
+                placeholder="0x 开头的管理员钱包签名"
                 className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text"
               />
             </div>
           )}
 
           {step === 5 && receipt && (
-            <div className="space-y-3 rounded-lg border border-ops-ok/40 bg-ops-ok/10 p-4 font-mono text-xs">
+            <div className="space-y-3 rounded-lg border border-ops-ok/40 bg-ops-ok/10 p-4 text-xs">
               <div className="flex items-center gap-2 text-ops-ok font-semibold">
                 <CheckCircle2 className="h-4 w-4" />
-                配置变更已落库并完成审计投递
+                收款设置已更新生效并写入安全审计
               </div>
-              <div>config_digest：{receipt.configDigest || "—"}</div>
-              <div>audit_event_id：{receipt.auditEventId || "—"}</div>
-              <div>P0 安全告警：{receipt.alertFired ? "已触发推送" : "未触发（可能未配 Webhook）"}</div>
+              <div className="font-mono text-[11px]">
+                配置校验指纹：{receipt.configDigest || "—"}
+              </div>
+              <div className="font-mono text-[11px]">
+                审计记录编号：{receipt.auditEventId || "—"}
+              </div>
+              <div>
+                安全提醒通知：{receipt.alertFired ? "已推送通知" : "未发送（可能未配置通知渠道）"}
+              </div>
             </div>
           )}
 
@@ -742,12 +936,19 @@ function BuilderFeeWizardModal({
         <div className="flex items-center justify-between border-t border-ops-border px-5 py-3">
           {step < 5 ? (
             <>
-              <Button
-                variant="secondary"
-                onClick={() => (step === 1 ? onClose() : setStep((step - 1) as 1 | 2 | 3 | 4))}
-              >
-                {step === 1 ? "取消" : "上一步"}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => (step === 1 ? onClose() : setStep((step - 1) as 1 | 2 | 3 | 4))}
+                >
+                  {step === 1 ? "取消" : "上一步"}
+                </Button>
+                {step === 2 && (
+                  <Button variant="ghost" onClick={onClose}>
+                    取消
+                  </Button>
+                )}
+              </div>
               {step === 1 && (
                 <Button variant="danger" disabled={!step1Valid} onClick={() => setStep(2)}>
                   下一步：核对差异
@@ -762,7 +963,7 @@ function BuilderFeeWizardModal({
               )}
               {step === 3 && (
                 <Button variant="danger" disabled={!step3Valid} onClick={goToStep4}>
-                  下一步：钱包亲签
+                  下一步：钱包签名
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
               )}
@@ -772,7 +973,7 @@ function BuilderFeeWizardModal({
                   disabled={submitting || !signature.trim()}
                   onClick={() => void handleSubmit()}
                 >
-                  {submitting ? "提交并校验中…" : "正式提交高危变更"}
+                  {submitting ? "提交核验中…" : "确认提交变更"}
                 </Button>
               )}
             </>

@@ -344,8 +344,9 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 	}
 	nowUTC := w.now().UTC()
 
-	// 0. 短期 signal_id 去重：若此前已完成 LLM 评估但留痕/投递失败触发 Nak 重试，直接复用结果防重复扣配额与重复调用 Gemini。
-	if cached, ok := w.lookupRecentEval(req.SignalID, nowUTC); ok {
+	// 0. 短期 signal_id:subscription_id 去重：防止多用户同信号串单，并防重试重复扣配额与重复调 Gemini。
+	dedupKey := evalDedupKey(req.SignalID, req.SubscriptionID)
+	if cached, ok := w.lookupRecentEval(dedupKey, nowUTC); ok {
 		result := cached.result
 		logRec := cached.logRec
 		if w.deps.DecisionLogs != nil {
@@ -358,7 +359,7 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 				return result, fmt.Errorf("publish decision outbox: %w", outboxErr)
 			}
 		}
-		w.deleteRecentEval(req.SignalID)
+		w.deleteRecentEval(dedupKey)
 		return result, nil
 	}
 
@@ -443,7 +444,7 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 
 	// 缓存成功评估结果供下游临时失败 Nak 重试复用（避免重复扣费）。
 	if result.ModelStatus == ModelStatusOK {
-		w.saveRecentEval(req.SignalID, result, logRec, nowUTC)
+		w.saveRecentEval(dedupKey, result, logRec, nowUTC)
 	}
 
 	// 4. 完整留痕至 ClickHouse echelonfi.model_decisions。
@@ -459,7 +460,7 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 			return result, fmt.Errorf("publish decision outbox: %w", outboxErr)
 		}
 	}
-	w.deleteRecentEval(req.SignalID)
+	w.deleteRecentEval(dedupKey)
 
 	if w.deps.Metrics != nil {
 		w.deps.Metrics.EvaluatedTotal.Inc()
@@ -470,6 +471,10 @@ func (w *Worker) EvaluateOne(ctx context.Context, req EvalRequest) (EvalResult, 
 		}
 	}
 	return result, nil
+}
+
+func evalDedupKey(signalID, subscriptionID string) string {
+	return strings.TrimSpace(signalID) + ":" + strings.TrimSpace(subscriptionID)
 }
 
 func (w *Worker) lookupRecentEval(signalID string, now time.Time) (cachedSignalDecision, bool) {

@@ -76,7 +76,7 @@ func main() {
 	hbCtx, hbCancel := context.WithCancel(context.Background())
 	defer hbCancel()
 	valkey.StartHeartbeatLoop(hbCtx, service, "agent_renewer", 15*time.Second, func() valkey.TaskHeartbeat {
-		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "180d Agent 到期巡检与非托管会话签发"}
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "交易授权密钥到期巡检与非托管会话签发"}
 	})
 
 	ctrl := lifecycle.NewController(service)
@@ -157,10 +157,10 @@ func main() {
 			runErr = fmt.Errorf("wait service drain: %w", drainCtx.Err())
 		}
 	}
-	rt.Clear()
 	if shutErr := srv.Shutdown(drainCtx); shutErr != nil && runErr == nil {
 		runErr = fmt.Errorf("shutdown main server: %w", shutErr)
 	}
+	rt.Clear()
 	_ = ctrl.Transition(lifecycle.StateExited) //nolint:errcheck // 收尾态
 	if runErr != nil {
 		logger.Error("service terminated with error", slog.String("error", runErr.Error()))

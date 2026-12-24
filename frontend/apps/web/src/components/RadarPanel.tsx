@@ -314,6 +314,7 @@ export function RadarPanel({
                           onClick={() => {
                             setSearchText("");
                             setStyleFilter("all");
+                            setDirectionFilter("all");
                           }}
                         >
                           清空筛选
@@ -484,8 +485,8 @@ export function RadarPanel({
           </table>
         </div>
 
-        {/* 多选操作栏 */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded border border-[#1f2937] bg-[#0b0e14] px-3.5 py-2.5">
+        {/* 多选操作栏（吸底避免长列表滚到底部） */}
+        <div className="sticky bottom-2 z-20 mt-3 flex flex-wrap items-center justify-between gap-3 rounded border border-[#1f2937] bg-[#0b0e14]/95 px-3.5 py-2.5 shadow-lg backdrop-blur">
           <div className="text-xs text-[#8b98a8]">
             {selectedAddresses.length > 0 ? (
               <span>

@@ -317,6 +317,7 @@ type EvalRequest struct {
 	AssetClass             string          `json:"asset_class,omitempty"`
 	Side                   string          `json:"side"`
 	SignalAction           string          `json:"signal_action"`
+	Crossed                bool            `json:"crossed,omitempty"`
 	CurrentPx              decimal.Decimal `json:"current_px"`
 	WhalePx                decimal.Decimal `json:"whale_px"`
 	WhaleSz                decimal.Decimal `json:"whale_sz"`

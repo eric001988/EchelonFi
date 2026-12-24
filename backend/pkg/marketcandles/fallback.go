@@ -236,9 +236,12 @@ type FallbackClient struct {
 	client *http.Client
 	nowFn  func() time.Time
 
-	mu       sync.Mutex
-	catalogs map[string]symbolCacheEntry
-	verified map[string]verifiedMapping
+	mu         sync.Mutex
+	catalogs   map[string]symbolCacheEntry
+	catMu      map[string]*sync.Mutex
+	catFailAt  map[string]time.Time
+	catFailErr map[string]error
+	verified   map[string]verifiedMapping
 }
 
 // NewFallbackClient 创建多渠道 K 线回退客户端。
@@ -439,12 +442,39 @@ func isUpperAlnum(s string) bool {
 	return true
 }
 
+func (f *FallbackClient) channelLock(channel string) *sync.Mutex {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.catMu == nil {
+		f.catMu = make(map[string]*sync.Mutex)
+	}
+	m, ok := f.catMu[channel]
+	if !ok {
+		m = &sync.Mutex{}
+		f.catMu[channel] = m
+	}
+	return m
+}
+
 func (f *FallbackClient) loadCatalog(ctx context.Context, channel string) (map[string]struct{}, error) {
+	const failCooldown = 5 * time.Minute
+	chMu := f.channelLock(channel)
+	chMu.Lock()
+	defer chMu.Unlock()
+
 	now := f.nowFn()
 	f.mu.Lock()
 	if entry, ok := f.catalogs[channel]; ok && now.Sub(entry.fetchedAt) < f.cfg.CatalogTTL {
 		f.mu.Unlock()
 		return entry.symbols, nil
+	}
+	if failAt, ok := f.catFailAt[channel]; ok && now.Sub(failAt) < failCooldown {
+		prevErr := f.catFailErr[channel]
+		f.mu.Unlock()
+		if prevErr != nil {
+			return nil, fmt.Errorf("fallback %s catalog in cooldown: %w", channel, prevErr)
+		}
+		return nil, fmt.Errorf("fallback %s catalog in cooldown", channel)
 	}
 	f.mu.Unlock()
 
@@ -463,11 +493,21 @@ func (f *FallbackClient) loadCatalog(ctx context.Context, channel string) (map[s
 		return nil, fmt.Errorf("marketcandles: unsupported channel %q", channel)
 	}
 	if err != nil {
+		f.mu.Lock()
+		if f.catFailAt == nil {
+			f.catFailAt = make(map[string]time.Time)
+			f.catFailErr = make(map[string]error)
+		}
+		f.catFailAt[channel] = now
+		f.catFailErr[channel] = err
+		f.mu.Unlock()
 		return nil, err
 	}
 
 	f.mu.Lock()
 	f.catalogs[channel] = symbolCacheEntry{symbols: syms, fetchedAt: now}
+	delete(f.catFailAt, channel)
+	delete(f.catFailErr, channel)
 	f.mu.Unlock()
 	return syms, nil
 }

@@ -182,13 +182,15 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 		} else {
 			w.logger.Warn("list sync target traders from pg failed", slog.String("error", err.Error()))
 		}
-	}
-	if chAddrs, err := w.extCH.ListRecentTraderFillAddresses(ctx, w.cfg.Network, 500); err == nil {
-		for _, a := range chAddrs {
-			addAddr(a)
-		}
 	} else {
-		w.logger.Warn("list recent trader addresses from ch failed", slog.String("error", err.Error()))
+		// 仅在未挂载 PG 候选注册表时，才从 CH 最近成交地址兜底，避免绕过 PG 冷热分层。
+		if chAddrs, err := w.extCH.ListRecentTraderFillAddresses(ctx, w.cfg.Network, 500); err == nil {
+			for _, a := range chAddrs {
+				addAddr(a)
+			}
+		} else {
+			w.logger.Warn("list recent trader addresses from ch failed", slog.String("error", err.Error()))
+		}
 	}
 
 	if len(targets) == 0 {
@@ -210,10 +212,11 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 	}
 
 	type traderSyncStats struct {
-		fills     int
-		fundings  int
-		ledgers   int
-		snapshots int
+		fills        int
+		fundings     int
+		ledgers      int
+		snapshots    int
+		earlySkipped int
 	}
 
 	var statsMu sync.Mutex
@@ -240,13 +243,16 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 				total.fundings += st.fundings
 				total.ledgers += st.ledgers
 				total.snapshots += st.snapshots
+				if st.earlySkipped {
+					total.earlySkipped++
+				}
 				statsMu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
 
-	if discoveredCount > 0 || total.fills > 0 || total.fundings > 0 || total.ledgers > 0 || total.snapshots > 0 {
+	if discoveredCount > 0 || total.fills > 0 || total.fundings > 0 || total.ledgers > 0 || total.snapshots > 0 || total.earlySkipped > 0 {
 		w.logger.Info("trade_collector traders synced",
 			slog.Int("discovered", discoveredCount),
 			slog.Int("targets_pool", len(targets)),
@@ -255,16 +261,20 @@ func (w *Worker) SyncTradersOnce(ctx context.Context) error {
 			slog.Int("fundings_written", total.fundings),
 			slog.Int("ledgers_written", total.ledgers),
 			slog.Int("snapshots_written", total.snapshots),
+			slog.Int("early_skipped", total.earlySkipped),
 		)
 	}
 	return nil
 }
 
+const earlyExitMinFills7d = 20
+
 type traderSyncResult struct {
-	fills     int
-	fundings  int
-	ledgers   int
-	snapshots int
+	fills        int
+	fundings     int
+	ledgers      int
+	snapshots    int
+	earlySkipped bool
 }
 
 func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int64, cfg TradersRuntimeConfig) traderSyncResult {
@@ -373,7 +383,8 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 			if advErr != nil {
 				w.logger.Warn("advance trader_fills watermark failed", slog.String("trader", trader), slog.String("error", advErr.Error()))
 			}
-			if w.traderReg != nil {
+			// 若单轮触发 2000 条升序截断且尚未追平近 24 小时，暂不标为 backfilled，避免高频大户降级后丢失近端成交被 L3 冤杀。
+			if w.traderReg != nil && !(isTruncated && maxTS < nowMs-24*60*60*1000) {
 				type truncatedMarker interface {
 					MarkCandidateBackfilledWithTruncated(ctx context.Context, network, address string, earliestMs, latestMs int64, fillsCount int32, fillsTruncated bool) error
 				}
@@ -387,9 +398,24 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 					w.logger.Warn("mark candidate backfilled failed", slog.String("trader", trader), slog.String("error", mErr.Error()))
 				}
 			}
+			// 首次未截断回补早退：近 7 天成交 < 20 笔的地址跳过资金费、账本和持仓快照 3 组 HL 请求。
+			isInitialBackfill := !hasFillsWM || fillsWM.LastSyncedTimeMs == 0
+			if isInitialBackfill && !isTruncated {
+				cutoff7dMs := nowMs - 7*24*60*60*1000
+				recent7d := 0
+				for _, f := range fills {
+					if f.Time >= cutoff7dMs {
+						recent7d++
+					}
+				}
+				if recent7d < earlyExitMinFills7d {
+					res.earlySkipped = true
+					return res
+				}
+			}
 		}
 	} else {
-		_ = w.store.MarkSyncWatermarkFailed(ctx, TaskTraderFills, w.cfg.Network, trader, err.Error())
+		w.markWatermarkFailed(ctx, TaskTraderFills, trader, err)
 	}
 
 	// 2. 交易者个人资金费收支 (trader_funding_payments)
@@ -407,6 +433,20 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 			}
 			szi, _ := decimal.NewFromString(strings.TrimSpace(f.Delta.Szi))
 			rate, _ := decimal.NewFromString(strings.TrimSpace(f.Delta.FundingRate))
+			// ClickHouse Decimal(18, 10) 整数位上限为 8 位，夹紧上游极端脏费率防整批写入失败。
+			maxRate := decimal.NewFromInt(99_999_999)
+			if rate.Abs().GreaterThan(maxRate) {
+				w.logger.Debug("clamped extreme funding_rate before clickhouse insert",
+					slog.String("trader", trader),
+					slog.String("coin", f.Delta.Coin),
+					slog.String("raw_rate", rate.String()),
+				)
+				if rate.IsNegative() {
+					rate = maxRate.Neg()
+				} else {
+					rate = maxRate
+				}
+			}
 			if minTS == 0 || f.Time < minTS {
 				minTS = f.Time
 			}
@@ -442,7 +482,7 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 			_ = w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskTraderFunding, w.cfg.Network, trader, advTS, minTS, int64(len(rows)))
 		}
 	} else {
-		_ = w.store.MarkSyncWatermarkFailed(ctx, TaskTraderFunding, w.cfg.Network, trader, err.Error())
+		w.markWatermarkFailed(ctx, TaskTraderFunding, trader, err)
 	}
 
 	// 3. 交易者非资金费账本事件 (trader_ledger_updates)
@@ -499,20 +539,20 @@ func (w *Worker) syncSingleTrader(ctx context.Context, trader string, nowMs int6
 			_ = w.store.AdvanceSyncWatermarkMonotonic(ctx, TaskTraderLedger, w.cfg.Network, trader, advTS, minTS, int64(len(rows)))
 		}
 	} else {
-		_ = w.store.MarkSyncWatermarkFailed(ctx, TaskTraderLedger, w.cfg.Network, trader, err.Error())
+		w.markWatermarkFailed(ctx, TaskTraderLedger, trader, err)
 	}
 
 	// 4. 交易者定时持仓与浮亏快照 (trader_position_snapshots)
 	needSnap := true
 	if wm, found, err := w.store.GetSyncWatermark(ctx, TaskPositionSnapshots, w.cfg.Network, trader); err == nil && found && wm.LastSyncedTimeMs > 0 {
-		if nowMs-wm.LastSyncedTimeMs < cfg.SnapshotInterval.Milliseconds() {
+		if wm.Status != "failed" && nowMs-wm.LastSyncedTimeMs < cfg.SnapshotInterval.Milliseconds() {
 			needSnap = false
 		}
 	}
 	if needSnap {
 		snap, sErr := w.extSource.FetchPositionSnapshot(ctx, w.cfg.Network, trader, nowMs)
 		if sErr != nil {
-			_ = w.store.MarkSyncWatermarkFailed(ctx, TaskPositionSnapshots, w.cfg.Network, trader, sErr.Error())
+			w.markWatermarkFailed(ctx, TaskPositionSnapshots, trader, sErr)
 		} else if wErr := w.extCH.WriteTraderPositionSnapshots(ctx, []ch.TraderPositionSnapshotRow{snap}); wErr != nil {
 			w.metrics.FlushErrors.Inc()
 			w.logger.Warn("write trader_position_snapshots failed", slog.String("trader", trader), slog.String("error", wErr.Error()))

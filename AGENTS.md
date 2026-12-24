@@ -77,3 +77,24 @@
   - Proto/SQL：`task check:proto`、`task check:sqlc`
   - 前端隔离：`task check:isolation`
 - **不误停本地运行栈**：本机常驻 13 个后端微服务（`:4200`~`:4212`、`:4299`）、双前端（`:5280`/`:5281`）与 Docker L6 容器（PG `:25432`、CH `:28123`、Valkey `:26379`、NATS `:24222`），未经明确需求不要随意停杀用户原有常驻进程。
+
+---
+
+## 8. 防误伤上线与发布闸门规范
+
+- **停机取消不记红条**：`trade-collector` 等采集/同步服务的所有失败落库入口必须过滤 `context.Canceled`，禁止因正常 `SIGTERM` 重启打断在途请求而污染 `collector.sync_watermarks` 监控看板。
+- **高风险改动小步分批上线**：涉及底层网络传输（`pkg/netpool`）、上游 SDK（`pkg/hlsdk`）、限流冷却或采集/执行主链路的改动，必须小步分批上线并逐个验证，严禁一次性大面积覆盖重启。
+- **强制四步上线流程（`scripts/safe-rollout.sh`）**：
+  1. **前置真网 + 并发烟测**：先运行 `task smoke:net`（复用真实 `netpool`/`hlsdk`/`marketcandles` 验证 Hyperliquid / Binance / Bybit / OKX 协议连通性 + 24 协程短超时令牌桶排队）；
+  2. **自动备份旧二进制**：覆盖二进制前必须保留 `*.prev` 备份；
+  3. **重启后 60 秒业务指标闸门**：执行 `./scripts/safe-rollout.sh <service>`（或 `task ops:safe-rollout -- <service>`），校验 `/health=200`、日志无连续 `>= 3` 条 `ERROR` 且无 `malformed HTTP response`/`netpool: rate limit wait cancelled`；对 `trade-collector` 强检 `collector.sync_watermarks` **0 新增 `failed`** 且核心队列在推进；
+  4. **未达标自动回滚**：任一闸门不通过立刻自动恢复 `*.prev` 止血并退出非零状态码，**只有闸门全绿才算交付完成**。
+
+---
+
+## 9. 核心数据资产永续保护红线
+
+- **不可再生核心资产范围**：用户历史回测（`backtest.jobs` / `backtest.job_events` / `backtest.job_checkpoints`）、实盘与测试网跟单全链路（`engine.subscriptions` / `engine.signals` / `engine.orders` / `engine.executions` / `engine.position_allocations` / `engine.position_epochs`）、AI 决策缓存与效果归因（`decision.prompt_cache` / `decision.prompt_skills`、ClickHouse `model_decisions` / `model_decision_outcomes` / `user_operation_logs`）以及账户与资金流水（`vault.users` / `vault.accounts` / `vault.transfers`）属于后续 AI 自主进化不可再生核心资产，**严禁因版本迭代丢弃或清空**。
+- **严禁破坏性卷操作**：严禁对运行中的 PG/CH 数据卷执行 `docker compose down -v` 或任何重置数据库操作。
+- **升级前强制快照校验**：任何跨版本升级、Schema 大改或迁移前，必须先执行 `task ops:backup-assets` 在仓库外生成带精确行数与 SHA-256 校验的 `manifest.json` 快照。
+- **门禁不可豁免阻断**：`scripts/check-migrations-compat.sh` 对受保护核心资产表的 `DROP TABLE` / `TRUNCATE` / `DELETE FROM` 执行**不可豁免拦截**，即使 `CONTRACT_APPROVED=true` 亦禁止放行。

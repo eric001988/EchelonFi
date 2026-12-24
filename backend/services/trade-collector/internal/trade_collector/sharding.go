@@ -265,8 +265,10 @@ func (m *HandoverManager) AcquireAndHandover(ctx context.Context, coins []string
 		}
 		maxTS, added, bfErr := cb.BackfillWindow(ctx, fromMs, nowMs)
 		if bfErr != nil {
-			if markErr := m.store.MarkSyncWatermarkFailed(ctx, TaskTradesSlice, m.cfg.Network, m.cfg.ShardScopeKey(), bfErr.Error()); markErr != nil {
-				return lease, fmt.Errorf("handover step 5 backfill failed: %w (mark failed: %w)", bfErr, markErr)
+			if !isShutdownCancel(ctx, bfErr) {
+				if markErr := m.store.MarkSyncWatermarkFailed(ctx, TaskTradesSlice, m.cfg.Network, m.cfg.ShardScopeKey(), bfErr.Error()); markErr != nil && !isShutdownCancel(ctx, markErr) {
+					return lease, fmt.Errorf("handover step 5 backfill failed: %w (mark failed: %w)", bfErr, markErr)
+				}
 			}
 			m.setPhase(HandoverActive)
 			return lease, fmt.Errorf("handover step 5 backfill failed: %w", bfErr)
@@ -299,8 +301,10 @@ func (m *HandoverManager) DrainHandover(ctx context.Context, cb HandoverCallback
 		if err != nil {
 			// 红线：末次批刷失败严禁推进水位线！
 			errs = append(errs, fmt.Errorf("handover step 4 final flush: %w", err))
-			if markErr := m.store.MarkSyncWatermarkFailed(ctx, TaskTradesSlice, m.cfg.Network, m.cfg.ShardScopeKey(), err.Error()); markErr != nil {
-				errs = append(errs, fmt.Errorf("handover step 4 mark watermark failed: %w", markErr))
+			if !isShutdownCancel(ctx, err) {
+				if markErr := m.store.MarkSyncWatermarkFailed(ctx, TaskTradesSlice, m.cfg.Network, m.cfg.ShardScopeKey(), err.Error()); markErr != nil && !isShutdownCancel(ctx, markErr) {
+					errs = append(errs, fmt.Errorf("handover step 4 mark watermark failed: %w", markErr))
+				}
 			}
 			return errors.Join(errs...)
 		}

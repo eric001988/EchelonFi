@@ -3,12 +3,14 @@ package trade_collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"echelonfi/internal/model/ch"
@@ -30,10 +32,50 @@ type HLMarketSource struct {
 	fbHTTP   *http.Client
 	logger   *slog.Logger
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	client *hlsdk.WSClient
-	wg     sync.WaitGroup
+	mu              sync.Mutex
+	cancel          context.CancelFunc
+	client          *hlsdk.WSClient
+	wg              sync.WaitGroup
+	lastCooldownLog atomic.Int64
+}
+
+const (
+	// hlWeightPerSecPerIP 对应单出口 IP 约 1,050 weight/分钟，稳压 HL 官方 1,200/分钟 红线。
+	hlWeightPerSecPerIP = 17.5
+	hlWeightBurstPerIP  = 100.0
+	hlMinCooldownOn429  = 12 * time.Second
+)
+
+func buildHLProxyConfig(proxyCfg netpool.Config) netpool.Config {
+	cfg := proxyCfg
+	cfg.WeightPerSec = hlWeightPerSecPerIP
+	cfg.WeightBurst = hlWeightBurstPerIP
+	if len(cfg.Endpoints) <= 1 {
+		cfg.Cooldown = hlMinCooldownOn429
+	} else if cfg.Cooldown < hlMinCooldownOn429 {
+		cfg.Cooldown = hlMinCooldownOn429
+	}
+	return cfg
+}
+
+func buildHLInfoClient(apiURL string, hc *http.Client, proxyCfg netpool.Config) *hlsdk.InfoClient {
+	infoCfg := hlsdk.InfoConfig{
+		APIURL:        apiURL,
+		HTTPClient:    hc,
+		CooldownOn429: hlMinCooldownOn429,
+		Retry: hlsdk.RetryPolicy{
+			MaxRetries: 2,
+			BaseDelay:  800 * time.Millisecond,
+			MaxDelay:   5 * time.Second,
+		},
+	}
+	// 当底层 HTTPClient 由 netpool 托管每出口独立加权令牌桶与冷却时，禁用 InfoClient 全局限速防止单 IP 429 连坐整个池。
+	if hc == nil {
+		effPool := max(len(proxyCfg.Endpoints), 1)
+		infoCfg.RequestsPerSec = min(float64(effPool)*3.5, 20.0)
+		infoCfg.Burst = min(effPool*4, 24)
+	}
+	return hlsdk.NewInfoClient(infoCfg)
 }
 
 // SetNetwork 设置 WS 成交切片解析使用的网络标签（默认 mainnet）。
@@ -53,7 +95,7 @@ func NewHLMarketSource(apiURL, wsURL string) *HLMarketSource {
 		apiURL:  apiURL,
 		wsURL:   wsURL,
 		network: DefaultNetwork,
-		info:    hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: apiURL}),
+		info:    buildHLInfoClient(apiURL, nil, netpool.Config{}),
 		logger:  slog.Default(),
 	}
 }
@@ -68,7 +110,7 @@ func NewHLMarketSourceWithOptions(
 	if logger == nil {
 		logger = slog.Default()
 	}
-	hlHTTP, err := netpool.NewHTTPClient(hlsdk.DefaultHTTPTimeout, proxyCfg)
+	hlHTTP, err := netpool.NewHTTPClient(hlsdk.DefaultHTTPTimeout, buildHLProxyConfig(proxyCfg))
 	if err != nil {
 		logger.Warn("init trade_collector hlsdk proxy pool failed, falling back to direct", slog.String("error", err.Error()))
 		hlHTTP = nil
@@ -77,7 +119,7 @@ func NewHLMarketSourceWithOptions(
 		apiURL:  apiURL,
 		wsURL:   wsURL,
 		network: DefaultNetwork,
-		info:    hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: apiURL, HTTPClient: hlHTTP}),
+		info:    buildHLInfoClient(apiURL, hlHTTP, proxyCfg),
 		hlHTTP:  hlHTTP,
 		logger:  logger,
 	}
@@ -103,12 +145,12 @@ func NewHLMarketSourceWithOptions(
 
 // UpdateRuntimeOptions 在运行期原子热切换外部 K 线回退渠道、价差阈值与出口代理池。
 func (s *HLMarketSource) UpdateRuntimeOptions(fbCfg marketcandles.Config, proxyCfg netpool.Config) {
-	hlHTTP, err := netpool.NewHTTPClient(hlsdk.DefaultHTTPTimeout, proxyCfg)
+	hlHTTP, err := netpool.NewHTTPClient(hlsdk.DefaultHTTPTimeout, buildHLProxyConfig(proxyCfg))
 	if err != nil {
 		s.logger.Warn("hot reload hlsdk proxy pool failed, keeping direct", slog.String("error", err.Error()))
 		hlHTTP = nil
 	}
-	nextInfo := hlsdk.NewInfoClient(hlsdk.InfoConfig{APIURL: s.apiURL, HTTPClient: hlHTTP})
+	nextInfo := buildHLInfoClient(s.apiURL, hlHTTP, proxyCfg)
 
 	var nextFB *marketcandles.FallbackClient
 	var nextFBHTTP *http.Client
@@ -188,18 +230,85 @@ func (s *HLMarketSource) ResolveAllPerpAssets(ctx context.Context, network strin
 	return out, nil
 }
 
+// CandleSnapshotHistorical 优先直连外部三大所补拉历史深度 K 线（0 HL 权重消耗）；
+// 对 HL 独占小币或外部渠道全部失败/空结果时，自动回落至 HL 原生 CandleSnapshot。
+func (s *HLMarketSource) CandleSnapshotHistorical(ctx context.Context, network, coin, interval string, startMs, endMs int64) ([]MarketCandle, error) {
+	_, fallback := s.snapshotClients()
+	canFallback := fallback != nil && fallback.Enabled() && marketcandles.IsNativePerpCoin(coin)
+	if canFallback {
+		extRows, fbErr := fallback.FetchCandles(ctx, coin, interval, startMs, endMs, marketcandles.PriceAnchor{})
+		if len(extRows) > 0 {
+			nowMs := time.Now().UnixMilli()
+			out := make([]MarketCandle, 0, len(extRows))
+			for _, r := range extRows {
+				var closed uint8
+				if r.CloseTimeMs <= nowMs {
+					closed = 1
+				}
+				out = append(out, MarketCandle{
+					Network:      network,
+					Coin:         coin,
+					Interval:     interval,
+					OpenTimeMs:   r.OpenTimeMs,
+					CloseTimeMs:  r.CloseTimeMs,
+					Open:         r.Open,
+					High:         r.High,
+					Low:          r.Low,
+					Close:        r.Close,
+					Volume:       r.Volume,
+					QuoteVolume:  r.QuoteVolume,
+					TradeCount:   r.TradeCount,
+					IsClosed:     closed,
+					IngestedAtMs: nowMs,
+					Source:       r.Source,
+				})
+			}
+			slices.SortFunc(out, func(a, b MarketCandle) int {
+				switch {
+				case a.OpenTimeMs < b.OpenTimeMs:
+					return -1
+				case a.OpenTimeMs > b.OpenTimeMs:
+					return 1
+				default:
+					return 0
+				}
+			})
+			return out, nil
+		}
+		if fbErr != nil {
+			s.logger.Debug("historical candle external-first failed, falling back to HL",
+				slog.String("coin", coin),
+				slog.String("interval", interval),
+				slog.String("error", fbErr.Error()),
+			)
+		}
+	}
+	return s.CandleSnapshot(ctx, network, coin, interval, startMs, endMs)
+}
+
 // CandleSnapshot 拉取指定币种与周期的 K 线快照；当主源缺口/失败且为原生永续币时自动走多渠道回退。
 func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, interval string, startMs, endMs int64) ([]MarketCandle, error) {
 	info, fallback := s.snapshotClients()
 	durMs, _ := IntervalDurationMs(interval)
 	nowMs := time.Now().UnixMilli()
 
-	raw, hlErr := info.CandleSnapshot(ctx, hlsdk.CandleSnapshotParams{
-		Coin:      coin,
-		Interval:  interval,
-		StartTime: startMs,
-		EndTime:   endMs,
-	})
+	canFallback := fallback != nil && fallback.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
+	var (
+		raw        []hlsdk.Candle
+		hlErr      error
+		routedFB   bool
+	)
+	if canFallback && info.InRateLimitCooldown() {
+		routedFB = true
+		hlErr = errors.New("hl rate-limit cooldown: routed directly to fallback")
+	} else {
+		raw, hlErr = info.CandleSnapshot(ctx, hlsdk.CandleSnapshotParams{
+			Coin:      coin,
+			Interval:  interval,
+			StartTime: startMs,
+			EndTime:   endMs,
+		})
+	}
 
 	var hlCandles []MarketCandle
 	var earliestHL int64
@@ -245,7 +354,6 @@ func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, inte
 		}
 	}
 
-	canFallback := fallback != nil && fallback.Enabled() && marketcandles.IsNativePerpCoin(coin) && durMs > 0
 	if !canFallback {
 		if hlErr != nil {
 			return nil, fmt.Errorf("hlsdk candle snapshot %s %s: %w", coin, interval, hlErr)
@@ -267,13 +375,13 @@ func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, inte
 	}
 
 	var anchor marketcandles.PriceAnchor
-	if hlErr == nil || !strings.Contains(hlErr.Error(), "429") {
+	if !routedFB && (hlErr == nil || !strings.Contains(hlErr.Error(), "429")) {
 		anchor = s.buildPriceAnchor(ctx, info, coin, interval, hlCandles, nowMs)
 	}
 	extRows, fbErr := fallback.FetchCandles(ctx, coin, interval, missingStart, missingEnd, anchor)
 	if fbErr != nil && len(extRows) == 0 {
 		if hlErr != nil {
-			return nil, fmt.Errorf("hlsdk candle snapshot %s %s: %w (fallback: %v)", coin, interval, hlErr, fbErr)
+			return nil, fmt.Errorf("hlsdk candle snapshot %s %s: %w (fallback: %w)", coin, interval, hlErr, fbErr)
 		}
 		s.logger.Debug("fallback candle fetch failed, returning partial HL candles",
 			slog.String("coin", coin),
@@ -288,7 +396,15 @@ func (s *HLMarketSource) CandleSnapshot(ctx context.Context, network, coin, inte
 		}
 		return hlCandles, nil
 	}
-	if hlErr != nil {
+	if routedFB {
+		if nowMs-s.lastCooldownLog.Load() > 15_000 {
+			s.lastCooldownLog.Store(nowMs)
+			s.logger.Info("HL in rate-limit cooldown, routing candles directly to fallback",
+				slog.String("coin", coin),
+				slog.String("source", extRows[0].Source),
+			)
+		}
+	} else if hlErr != nil {
 		s.logger.Warn("HL candle snapshot failed, served from fallback channel",
 			slog.String("coin", coin),
 			slog.String("interval", interval),
@@ -470,8 +586,11 @@ func (s *HLMarketSource) FetchPositionSnapshot(ctx context.Context, network, tra
 				}
 			}
 		}
-		if pos.Leverage.Value > 0 && uint16(pos.Leverage.Value) > maxLev { //nolint:gosec // 杠杆远小于 uint16 上限
-			maxLev = uint16(pos.Leverage.Value)
+		if pos.Leverage.Value > 0 && pos.Leverage.Value <= 65535 {
+			lev := uint16(pos.Leverage.Value) //nolint:gosec // 已显式校验 0 < Value <= 65535
+			if lev > maxLev {
+				maxLev = lev
+			}
 		}
 	}
 

@@ -22,11 +22,32 @@ import (
 )
 
 const (
-	defaultProjectRoot = "/Users/qwusr/Documents/EchelonFi"
-	defaultRecordPath  = "/Users/qwusr/.codex/process-records/echelonfi-next-dev.json"
-	fallbackAirPath    = "/Users/qwusr/go/bin/air"
-	stopGraceTimeout   = 20 * time.Second
+	stopGraceTimeout = 20 * time.Second
 )
+
+func resolveDefaultProjectRoot() string {
+	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
+		return wd
+	}
+	return "."
+}
+
+func resolveDefaultRecordPath() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".codex", "process-records", "echelonfi-next-dev.json")
+	}
+	return filepath.Join(".tmp-logs", "echelonfi-next-dev.json")
+}
+
+func resolveFallbackAirPath() string {
+	if gp := strings.TrimSpace(os.Getenv("GOPATH")); gp != "" {
+		return filepath.Join(gp, "bin", "air")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, "go", "bin", "air")
+	}
+	return "air"
+}
 
 type serviceSpec struct {
 	Name  string
@@ -68,8 +89,8 @@ func main() {
 	}
 
 	fs := flag.NewFlagSet("dev-ctl", flag.ExitOnError)
-	root := fs.String("root", defaultProjectRoot, "项目根目录")
-	recordPath := fs.String("record", defaultRecordPath, "进程记录 JSON 路径")
+	root := fs.String("root", resolveDefaultProjectRoot(), "项目根目录")
+	recordPath := fs.String("record", resolveDefaultRecordPath(), "进程记录 JSON 路径")
 	noAir := fs.Bool("no-air", false, "跳过 air 直接使用 go run")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
@@ -100,8 +121,14 @@ func resolveAirBin(noAir bool) string {
 	if p, err := exec.LookPath("air"); err == nil {
 		return p
 	}
-	if info, err := os.Stat(fallbackAirPath); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-		return fallbackAirPath
+	if envAir := strings.TrimSpace(os.Getenv("AIR_BIN")); envAir != "" {
+		if info, err := os.Stat(envAir); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return envAir
+		}
+	}
+	fallback := resolveFallbackAirPath()
+	if info, err := os.Stat(fallback); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		return fallback
 	}
 	return ""
 }

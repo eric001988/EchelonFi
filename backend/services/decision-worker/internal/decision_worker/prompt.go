@@ -295,7 +295,7 @@ func BuildDecisionPrompt(req EvalRequest, features PITFeatures, skills []PromptS
 		Px:            sigPx,
 		NotionalUSD:   sigPx * sigSz,
 		StartPosition: startPos,
-		Crossed:       false,
+		Crossed:       req.Crossed,
 		FillTimeMs:    req.SignalTimeMs,
 	}
 

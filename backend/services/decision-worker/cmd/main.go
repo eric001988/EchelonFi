@@ -45,7 +45,7 @@ func main() {
 	hbCtx, hbCancel := context.WithCancel(context.Background())
 	defer hbCancel()
 	valkey.StartHeartbeatLoop(hbCtx, service, "eval_loop", 15*time.Second, func() valkey.TaskHeartbeat {
-		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "PIT 特征组装与快速决策评估"}
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "历史时点特征组装与快速决策评估"}
 	})
 	workerMetrics := decision_worker.NewMetrics(reg)
 

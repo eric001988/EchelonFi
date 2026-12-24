@@ -258,6 +258,33 @@ func (q *Queries) ClaimMsgOutboxBatch(ctx context.Context, arg ClaimMsgOutboxBat
 	return items, nil
 }
 
+const countAdminBacktestJobs = `-- name: CountAdminBacktestJobs :one
+SELECT COUNT(*)::bigint
+FROM backtest.jobs j
+LEFT JOIN vault.users u ON u.id::text = j.user_id
+WHERE ($1::text = '' OR j.status = $1::text)
+  AND ($2::text = '' OR j.network = $2::text)
+  AND (
+    $3::text = ''
+    OR j.name ILIKE '%' || $3::text || '%'
+    OR COALESCE(u.login_address, '') ILIKE '%' || $3::text || '%'
+    OR j.id::text ILIKE '%' || $3::text || '%'
+  )
+`
+
+type CountAdminBacktestJobsParams struct {
+	StatusFilter  string `json:"status_filter"`
+	NetworkFilter string `json:"network_filter"`
+	Query         string `json:"query"`
+}
+
+func (q *Queries) CountAdminBacktestJobs(ctx context.Context, arg CountAdminBacktestJobsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAdminBacktestJobs, arg.StatusFilter, arg.NetworkFilter, arg.Query)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countAlertEvents = `-- name: CountAlertEvents :one
 SELECT COUNT(*)::bigint FROM ops.alert_events
 WHERE ($1::text = '' OR status = $1)
@@ -391,6 +418,87 @@ func (q *Queries) GetAsyncTaskByID(ctx context.Context, taskID pgtype.UUID) (Ops
 		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getBacktestAssetSummary = `-- name: GetBacktestAssetSummary :one
+SELECT
+    (SELECT COUNT(*)::bigint FROM backtest.jobs) AS total_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'running')::bigint FROM backtest.jobs) AS running_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'created')::bigint FROM backtest.jobs) AS queued_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'completed')::bigint FROM backtest.jobs) AS completed_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'failed')::bigint FROM backtest.jobs) AS failed_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'cancelled')::bigint FROM backtest.jobs) AS cancelled_jobs,
+    (SELECT COUNT(*)::bigint FROM backtest.job_events) AS total_job_events,
+    (SELECT COUNT(*)::bigint FROM decision.prompt_cache) AS total_prompt_cache_entries
+`
+
+type GetBacktestAssetSummaryRow struct {
+	TotalJobs               int64 `json:"total_jobs"`
+	RunningJobs             int64 `json:"running_jobs"`
+	QueuedJobs              int64 `json:"queued_jobs"`
+	CompletedJobs           int64 `json:"completed_jobs"`
+	FailedJobs              int64 `json:"failed_jobs"`
+	CancelledJobs           int64 `json:"cancelled_jobs"`
+	TotalJobEvents          int64 `json:"total_job_events"`
+	TotalPromptCacheEntries int64 `json:"total_prompt_cache_entries"`
+}
+
+func (q *Queries) GetBacktestAssetSummary(ctx context.Context) (GetBacktestAssetSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getBacktestAssetSummary)
+	var i GetBacktestAssetSummaryRow
+	err := row.Scan(
+		&i.TotalJobs,
+		&i.RunningJobs,
+		&i.QueuedJobs,
+		&i.CompletedJobs,
+		&i.FailedJobs,
+		&i.CancelledJobs,
+		&i.TotalJobEvents,
+		&i.TotalPromptCacheEntries,
+	)
+	return i, err
+}
+
+const getCopyTradeAssetSummary = `-- name: GetCopyTradeAssetSummary :one
+SELECT
+    (SELECT COUNT(*) FILTER (WHERE status = 'active')::bigint FROM engine.subscriptions WHERE ($1::text = '' OR execution_network = $1::text)) AS active_subscriptions,
+    (SELECT COUNT(*)::bigint FROM engine.subscriptions WHERE ($1::text = '' OR execution_network = $1::text)) AS total_subscriptions,
+    (SELECT COUNT(*)::bigint FROM engine.signals WHERE ($1::text = '' OR signal_network = $1::text)) AS total_signals,
+    (SELECT COUNT(*)::bigint FROM engine.orders WHERE ($1::text = '' OR execution_network = $1::text)) AS total_orders,
+    (SELECT COUNT(*) FILTER (WHERE status IN ('FILLED', 'PARTIAL'))::bigint FROM engine.orders WHERE ($1::text = '' OR execution_network = $1::text)) AS filled_orders,
+    (SELECT COUNT(*) FILTER (WHERE status IN ('REJECTED', 'CANCELED', 'EXPIRED_SAFE', 'ABORTED_SUPERSEDED'))::bigint FROM engine.orders WHERE ($1::text = '' OR execution_network = $1::text)) AS failed_or_rejected_orders,
+    (SELECT COUNT(*)::bigint FROM engine.executions WHERE ($1::text = '' OR execution_network = $1::text)) AS total_executions,
+    (SELECT COALESCE(SUM(px * sz), 0)::numeric(28, 10) FROM engine.executions WHERE ($1::text = '' OR execution_network = $1::text)) AS total_volume_usdc,
+    (SELECT COALESCE(SUM(builder_fee_usdc), 0)::numeric(28, 10) FROM engine.executions WHERE ($1::text = '' OR execution_network = $1::text)) AS total_builder_fee_usdc
+`
+
+type GetCopyTradeAssetSummaryRow struct {
+	ActiveSubscriptions    int64           `json:"active_subscriptions"`
+	TotalSubscriptions     int64           `json:"total_subscriptions"`
+	TotalSignals           int64           `json:"total_signals"`
+	TotalOrders            int64           `json:"total_orders"`
+	FilledOrders           int64           `json:"filled_orders"`
+	FailedOrRejectedOrders int64           `json:"failed_or_rejected_orders"`
+	TotalExecutions        int64           `json:"total_executions"`
+	TotalVolumeUsdc        decimal.Decimal `json:"total_volume_usdc"`
+	TotalBuilderFeeUsdc    decimal.Decimal `json:"total_builder_fee_usdc"`
+}
+
+func (q *Queries) GetCopyTradeAssetSummary(ctx context.Context, executionNetwork string) (GetCopyTradeAssetSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getCopyTradeAssetSummary, executionNetwork)
+	var i GetCopyTradeAssetSummaryRow
+	err := row.Scan(
+		&i.ActiveSubscriptions,
+		&i.TotalSubscriptions,
+		&i.TotalSignals,
+		&i.TotalOrders,
+		&i.FilledOrders,
+		&i.FailedOrRejectedOrders,
+		&i.TotalExecutions,
+		&i.TotalVolumeUsdc,
+		&i.TotalBuilderFeeUsdc,
 	)
 	return i, err
 }
@@ -924,6 +1032,483 @@ func (q *Queries) InsertRuntimeConfig(ctx context.Context, arg InsertRuntimeConf
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listAdminBacktestJobs = `-- name: ListAdminBacktestJobs :many
+SELECT
+    j.id,
+    j.user_id,
+    COALESCE(u.login_address, '')::text AS user_wallet,
+    j.name,
+    j.network,
+    j.dataset_split,
+    j.status,
+    j.window_start_ms,
+    j.window_end_ms,
+    j.progress_pct,
+    j.processed_events,
+    j.total_events_est,
+    j.owner_instance_id,
+    j.config_snapshot,
+    j.summary_metrics,
+    j.error_message,
+    j.started_at,
+    j.completed_at,
+    j.created_at,
+    j.updated_at
+FROM backtest.jobs j
+LEFT JOIN vault.users u ON u.id::text = j.user_id
+WHERE ($1::text = '' OR j.status = $1::text)
+  AND ($2::text = '' OR j.network = $2::text)
+  AND (
+    $3::text = ''
+    OR j.name ILIKE '%' || $3::text || '%'
+    OR COALESCE(u.login_address, '') ILIKE '%' || $3::text || '%'
+    OR j.id::text ILIKE '%' || $3::text || '%'
+  )
+ORDER BY
+    CASE WHEN j.status = 'running' THEN 0 WHEN j.status = 'created' THEN 1 WHEN j.status = 'paused' THEN 2 ELSE 3 END ASC,
+    j.created_at DESC
+LIMIT $5::int OFFSET $4::int
+`
+
+type ListAdminBacktestJobsParams struct {
+	StatusFilter  string `json:"status_filter"`
+	NetworkFilter string `json:"network_filter"`
+	Query         string `json:"query"`
+	RowOffset     int32  `json:"row_offset"`
+	RowLimit      int32  `json:"row_limit"`
+}
+
+type ListAdminBacktestJobsRow struct {
+	ID              pgtype.UUID        `json:"id"`
+	UserID          string             `json:"user_id"`
+	UserWallet      string             `json:"user_wallet"`
+	Name            string             `json:"name"`
+	Network         string             `json:"network"`
+	DatasetSplit    string             `json:"dataset_split"`
+	Status          string             `json:"status"`
+	WindowStartMs   int64              `json:"window_start_ms"`
+	WindowEndMs     int64              `json:"window_end_ms"`
+	ProgressPct     decimal.Decimal    `json:"progress_pct"`
+	ProcessedEvents int64              `json:"processed_events"`
+	TotalEventsEst  pgtype.Int8        `json:"total_events_est"`
+	OwnerInstanceID pgtype.Text        `json:"owner_instance_id"`
+	ConfigSnapshot  []byte             `json:"config_snapshot"`
+	SummaryMetrics  []byte             `json:"summary_metrics"`
+	ErrorMessage    pgtype.Text        `json:"error_message"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListAdminBacktestJobs(ctx context.Context, arg ListAdminBacktestJobsParams) ([]ListAdminBacktestJobsRow, error) {
+	rows, err := q.db.Query(ctx, listAdminBacktestJobs,
+		arg.StatusFilter,
+		arg.NetworkFilter,
+		arg.Query,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAdminBacktestJobsRow{}
+	for rows.Next() {
+		var i ListAdminBacktestJobsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.UserWallet,
+			&i.Name,
+			&i.Network,
+			&i.DatasetSplit,
+			&i.Status,
+			&i.WindowStartMs,
+			&i.WindowEndMs,
+			&i.ProgressPct,
+			&i.ProcessedEvents,
+			&i.TotalEventsEst,
+			&i.OwnerInstanceID,
+			&i.ConfigSnapshot,
+			&i.SummaryMetrics,
+			&i.ErrorMessage,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAdminExecutions = `-- name: ListAdminExecutions :many
+SELECT
+    id,
+    order_id,
+    subscription_id,
+    execution_network,
+    account_addr,
+    coin,
+    side,
+    px,
+    sz,
+    fee_usdc,
+    builder_fee_usdc,
+    hl_tid,
+    executed_at
+FROM engine.executions
+WHERE ($1::text = '' OR execution_network = $1::text)
+  AND (
+    $2::text = ''
+    OR account_addr ILIKE '%' || $2::text || '%'
+    OR coin ILIKE '%' || $2::text || '%'
+  )
+ORDER BY executed_at DESC
+LIMIT $3::int
+`
+
+type ListAdminExecutionsParams struct {
+	ExecutionNetwork string `json:"execution_network"`
+	Query            string `json:"query"`
+	RowLimit         int32  `json:"row_limit"`
+}
+
+func (q *Queries) ListAdminExecutions(ctx context.Context, arg ListAdminExecutionsParams) ([]EngineExecution, error) {
+	rows, err := q.db.Query(ctx, listAdminExecutions, arg.ExecutionNetwork, arg.Query, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EngineExecution{}
+	for rows.Next() {
+		var i EngineExecution
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrderID,
+			&i.SubscriptionID,
+			&i.ExecutionNetwork,
+			&i.AccountAddr,
+			&i.Coin,
+			&i.Side,
+			&i.Px,
+			&i.Sz,
+			&i.FeeUsdc,
+			&i.BuilderFeeUsdc,
+			&i.HlTid,
+			&i.ExecutedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAdminOrders = `-- name: ListAdminOrders :many
+SELECT
+    o.id,
+    o.subscription_id,
+    o.signal_id,
+    COALESCE(u.login_address, '')::text AS user_wallet,
+    o.execution_network,
+    o.account_addr,
+    o.coin,
+    o.leg,
+    o.side,
+    o.order_type,
+    o.reduce_only,
+    o.limit_px,
+    o.requested_sz,
+    o.filled_sz,
+    o.avg_fill_px,
+    o.status,
+    o.decision_id,
+    o.error_code,
+    o.error_message,
+    o.created_at,
+    o.updated_at
+FROM engine.orders o
+LEFT JOIN engine.subscriptions s ON s.id = o.subscription_id
+LEFT JOIN vault.users u ON u.id = s.user_id
+WHERE ($1::text = '' OR o.execution_network = $1::text)
+  AND ($2::text = '' OR o.status = $2::text)
+  AND (
+    $3::text = ''
+    OR o.account_addr ILIKE '%' || $3::text || '%'
+    OR o.coin ILIKE '%' || $3::text || '%'
+    OR COALESCE(u.login_address, '') ILIKE '%' || $3::text || '%'
+  )
+ORDER BY o.created_at DESC
+LIMIT $4::int
+`
+
+type ListAdminOrdersParams struct {
+	ExecutionNetwork string `json:"execution_network"`
+	StatusFilter     string `json:"status_filter"`
+	Query            string `json:"query"`
+	RowLimit         int32  `json:"row_limit"`
+}
+
+type ListAdminOrdersRow struct {
+	ID               pgtype.UUID         `json:"id"`
+	SubscriptionID   pgtype.UUID         `json:"subscription_id"`
+	SignalID         pgtype.UUID         `json:"signal_id"`
+	UserWallet       string              `json:"user_wallet"`
+	ExecutionNetwork string              `json:"execution_network"`
+	AccountAddr      string              `json:"account_addr"`
+	Coin             string              `json:"coin"`
+	Leg              string              `json:"leg"`
+	Side             string              `json:"side"`
+	OrderType        string              `json:"order_type"`
+	ReduceOnly       bool                `json:"reduce_only"`
+	LimitPx          decimal.Decimal     `json:"limit_px"`
+	RequestedSz      decimal.Decimal     `json:"requested_sz"`
+	FilledSz         decimal.Decimal     `json:"filled_sz"`
+	AvgFillPx        decimal.NullDecimal `json:"avg_fill_px"`
+	Status           string              `json:"status"`
+	DecisionID       pgtype.UUID         `json:"decision_id"`
+	ErrorCode        pgtype.Text         `json:"error_code"`
+	ErrorMessage     pgtype.Text         `json:"error_message"`
+	CreatedAt        pgtype.Timestamptz  `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz  `json:"updated_at"`
+}
+
+func (q *Queries) ListAdminOrders(ctx context.Context, arg ListAdminOrdersParams) ([]ListAdminOrdersRow, error) {
+	rows, err := q.db.Query(ctx, listAdminOrders,
+		arg.ExecutionNetwork,
+		arg.StatusFilter,
+		arg.Query,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAdminOrdersRow{}
+	for rows.Next() {
+		var i ListAdminOrdersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SubscriptionID,
+			&i.SignalID,
+			&i.UserWallet,
+			&i.ExecutionNetwork,
+			&i.AccountAddr,
+			&i.Coin,
+			&i.Leg,
+			&i.Side,
+			&i.OrderType,
+			&i.ReduceOnly,
+			&i.LimitPx,
+			&i.RequestedSz,
+			&i.FilledSz,
+			&i.AvgFillPx,
+			&i.Status,
+			&i.DecisionID,
+			&i.ErrorCode,
+			&i.ErrorMessage,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAdminSignals = `-- name: ListAdminSignals :many
+SELECT
+    id,
+    signal_network,
+    whale_address,
+    coin,
+    signal_kind,
+    side,
+    whale_px,
+    whale_sz,
+    dispatch_lane,
+    dispatch_status,
+    signal_time_ms,
+    created_at
+FROM engine.signals
+WHERE ($1::text = '' OR signal_network = $1::text)
+  AND (
+    $2::text = ''
+    OR whale_address ILIKE '%' || $2::text || '%'
+    OR coin ILIKE '%' || $2::text || '%'
+  )
+ORDER BY signal_time_ms DESC
+LIMIT $3::int
+`
+
+type ListAdminSignalsParams struct {
+	SignalNetwork string `json:"signal_network"`
+	Query         string `json:"query"`
+	RowLimit      int32  `json:"row_limit"`
+}
+
+type ListAdminSignalsRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	SignalNetwork  string             `json:"signal_network"`
+	WhaleAddress   string             `json:"whale_address"`
+	Coin           string             `json:"coin"`
+	SignalKind     string             `json:"signal_kind"`
+	Side           string             `json:"side"`
+	WhalePx        decimal.Decimal    `json:"whale_px"`
+	WhaleSz        decimal.Decimal    `json:"whale_sz"`
+	DispatchLane   string             `json:"dispatch_lane"`
+	DispatchStatus string             `json:"dispatch_status"`
+	SignalTimeMs   int64              `json:"signal_time_ms"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) ListAdminSignals(ctx context.Context, arg ListAdminSignalsParams) ([]ListAdminSignalsRow, error) {
+	rows, err := q.db.Query(ctx, listAdminSignals, arg.SignalNetwork, arg.Query, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAdminSignalsRow{}
+	for rows.Next() {
+		var i ListAdminSignalsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SignalNetwork,
+			&i.WhaleAddress,
+			&i.Coin,
+			&i.SignalKind,
+			&i.Side,
+			&i.WhalePx,
+			&i.WhaleSz,
+			&i.DispatchLane,
+			&i.DispatchStatus,
+			&i.SignalTimeMs,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAdminSubscriptions = `-- name: ListAdminSubscriptions :many
+SELECT
+    s.id,
+    COALESCE(u.login_address, '')::text AS user_wallet,
+    s.copy_account_address,
+    s.whale_address,
+    s.signal_network,
+    s.execution_network,
+    s.status,
+    s.copy_mode,
+    s.follow_direction,
+    s.fixed_margin_usdc,
+    s.proportional_ratio,
+    s.max_leverage,
+    s.risk_preference,
+    s.decision_enabled,
+    s.created_at,
+    s.updated_at
+FROM engine.subscriptions s
+LEFT JOIN vault.users u ON u.id = s.user_id
+WHERE ($1::text = '' OR s.execution_network = $1::text)
+  AND ($2::text = '' OR s.status = $2::text)
+  AND (
+    $3::text = ''
+    OR COALESCE(u.login_address, '') ILIKE '%' || $3::text || '%'
+    OR s.copy_account_address ILIKE '%' || $3::text || '%'
+    OR s.whale_address ILIKE '%' || $3::text || '%'
+  )
+ORDER BY s.updated_at DESC
+LIMIT $4::int
+`
+
+type ListAdminSubscriptionsParams struct {
+	ExecutionNetwork string `json:"execution_network"`
+	StatusFilter     string `json:"status_filter"`
+	Query            string `json:"query"`
+	RowLimit         int32  `json:"row_limit"`
+}
+
+type ListAdminSubscriptionsRow struct {
+	ID                 pgtype.UUID        `json:"id"`
+	UserWallet         string             `json:"user_wallet"`
+	CopyAccountAddress string             `json:"copy_account_address"`
+	WhaleAddress       string             `json:"whale_address"`
+	SignalNetwork      string             `json:"signal_network"`
+	ExecutionNetwork   string             `json:"execution_network"`
+	Status             string             `json:"status"`
+	CopyMode           string             `json:"copy_mode"`
+	FollowDirection    string             `json:"follow_direction"`
+	FixedMarginUsdc    decimal.Decimal    `json:"fixed_margin_usdc"`
+	ProportionalRatio  decimal.Decimal    `json:"proportional_ratio"`
+	MaxLeverage        int32              `json:"max_leverage"`
+	RiskPreference     string             `json:"risk_preference"`
+	DecisionEnabled    bool               `json:"decision_enabled"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListAdminSubscriptions(ctx context.Context, arg ListAdminSubscriptionsParams) ([]ListAdminSubscriptionsRow, error) {
+	rows, err := q.db.Query(ctx, listAdminSubscriptions,
+		arg.ExecutionNetwork,
+		arg.StatusFilter,
+		arg.Query,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAdminSubscriptionsRow{}
+	for rows.Next() {
+		var i ListAdminSubscriptionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserWallet,
+			&i.CopyAccountAddress,
+			&i.WhaleAddress,
+			&i.SignalNetwork,
+			&i.ExecutionNetwork,
+			&i.Status,
+			&i.CopyMode,
+			&i.FollowDirection,
+			&i.FixedMarginUsdc,
+			&i.ProportionalRatio,
+			&i.MaxLeverage,
+			&i.RiskPreference,
+			&i.DecisionEnabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listAlertEvents = `-- name: ListAlertEvents :many
@@ -1578,6 +2163,12 @@ INSERT INTO ops.alert_events (
     dedup_key, severity, source_service, category, title, summary, labels_json
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (dedup_key) WHERE status IN ('firing', 'acknowledged') DO UPDATE
+SET severity = EXCLUDED.severity,
+    summary = EXCLUDED.summary,
+    labels_json = EXCLUDED.labels_json,
+    occurrence_count = ops.alert_events.occurrence_count + 1,
+    last_seen_at = NOW()
 RETURNING id, dedup_key, severity, source_service, category, title, summary, labels_json, status, occurrence_count, suppressed_count, last_notified_at, acknowledged_by, acknowledged_at, resolved_at, first_seen_at, last_seen_at
 `
 

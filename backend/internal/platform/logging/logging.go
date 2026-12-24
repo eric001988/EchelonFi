@@ -16,13 +16,26 @@ const (
 	redactedHex64Text = "[REDACTED_HEX64]"
 	redactedJWTText   = "[REDACTED_JWT]"
 	redactedAESText   = "aes256gcm:[REDACTED]"
+	redactedTokenText = "[REDACTED_TOKEN]" //nolint:gosec // 脱敏占位常量
 )
 
 var (
 	jwtPattern         = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
 	aesEnvelopePattern = regexp.MustCompile(`aes256gcm:[^\s"']+`)
 	hexSecretPattern   = regexp.MustCompile(`(?i)\b0x[0-9a-f]{64}\b`)
+	telegramBotPattern = regexp.MustCompile(`bot\d+:[A-Za-z0-9_-]{20,}`)
+	uriCredsPattern    = regexp.MustCompile(`://[^:/@\s]+:[^@\s]+@`)
 )
+
+// nonSensitiveKeyAllowlist 豁免包含 "token" 子串但属于并发/计费元数据的非敏感键。
+var nonSensitiveKeyAllowlist = map[string]struct{}{
+	"fence_token":  {},
+	"fee_token":    {},
+	"token_count":  {},
+	"input_tokens": {},
+	"output_tokens": {},
+	"max_tokens":   {},
+}
 
 var sensitiveKeyTokens = []string{
 	"secret",
@@ -174,6 +187,9 @@ func parseLevel(raw string) slog.Level {
 
 func isSensitiveKey(key string) bool {
 	lower := strings.ToLower(key)
+	if _, ok := nonSensitiveKeyAllowlist[lower]; ok {
+		return false
+	}
 	for _, token := range sensitiveKeyTokens {
 		if strings.Contains(lower, token) {
 			return true
@@ -186,6 +202,8 @@ func redactString(val string) string {
 	out := jwtPattern.ReplaceAllString(val, redactedJWTText)
 	out = aesEnvelopePattern.ReplaceAllString(out, redactedAESText)
 	out = hexSecretPattern.ReplaceAllString(out, redactedHex64Text)
+	out = telegramBotPattern.ReplaceAllString(out, "bot"+redactedTokenText)
+	out = uriCredsPattern.ReplaceAllString(out, "://"+redactedText+"@")
 	return out
 }
 

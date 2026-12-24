@@ -478,50 +478,87 @@ func (e *Engine) safeNak(ctx context.Context, msg mq.Message) {
 	}
 }
 
-// processUrgentSignal 严格只接收 RiskReducingSignal，按订阅受控并发扇出并原子抢占资金栅栏。
+// processUrgentSignal 严格只接收 RiskReducingSignal：
+// - 若携带 TargetSubscriptionID（如 manual_close），严禁按鲸鱼全网扇出，仅精确平仓目标订阅（允许 paused/stopped/circuit_broken）；
+// - 否则按鲸鱼查询 active/paused/circuit_broken 订阅保障逃命平仓不漏人；
+// - 扇出采用独立错误收集，绝不因单一订阅失败取消其他健康用户。
 func (e *Engine) processUrgentSignal(ctx context.Context, sig RiskReducingSignal) error {
 	if e.deps.Subscriptions == nil || e.deps.Epochs == nil {
 		return errors.New("copy_engine: subscriptions or epochs store unavailable")
 	}
-	subs, err := e.deps.Subscriptions.ListActiveSubscriptionsBySignalWhale(ctx, sig.SignalNetwork, sig.WhaleAddress)
-	if err != nil {
-		return fmt.Errorf("list active subscriptions for urgent signal: %w", err)
+	var subs []SubscriptionView
+	var err error
+	if sig.TargetSubscriptionID != "" {
+		sub, found, getErr := e.deps.Subscriptions.GetSubscriptionByID(ctx, sig.TargetSubscriptionID)
+		if getErr != nil {
+			return fmt.Errorf("get target subscription for urgent signal: %w", getErr)
+		}
+		if !found {
+			return nil
+		}
+		if sub.SignalNetwork != sig.SignalNetwork || !strings.EqualFold(sub.WhaleAddress, sig.WhaleAddress) {
+			e.logger.Warn("urgent signal target subscription mismatch ignored",
+				slog.String("subscription_id", sig.TargetSubscriptionID),
+				slog.String("whale_address", sig.WhaleAddress),
+			)
+			return nil
+		}
+		subs = []SubscriptionView{sub}
+	} else {
+		subs, err = e.deps.Subscriptions.ListRiskReducingSubscriptionsBySignalWhale(ctx, sig.SignalNetwork, sig.WhaleAddress)
+		if err != nil {
+			return fmt.Errorf("list risk reducing subscriptions for urgent signal: %w", err)
+		}
+	}
+	if len(subs) == 0 {
+		return nil
 	}
 	shuffled := shuffleSubscriptions(subs)
-	g, gCtx := errgroup.WithContext(ctx)
+	var (
+		mu   sync.Mutex
+		errs []error
+	)
+	g := new(errgroup.Group)
 	g.SetLimit(e.cfg.FanoutConcurrency)
 	for _, sub := range shuffled {
 		s := sub
 		g.Go(func() error {
 			_, execAddr, _ := s.ResolveExecutionAccount(sig.Coin)
 			leaseOwner := uniqueLeaseOwner(e.cfg.InstanceID)
-			lease, acqErr := e.deps.Epochs.AcquireRiskReducingFence(gCtx, s.ExecutionNetwork, execAddr, sig.Coin, leaseOwner, e.cfg.LeaseTTL)
+			lease, acqErr := e.deps.Epochs.AcquireRiskReducingFence(ctx, s.ExecutionNetwork, execAddr, sig.Coin, leaseOwner, e.cfg.LeaseTTL)
 			if acqErr != nil {
-				return fmt.Errorf("acquire risk reducing fence: %w", acqErr)
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("sub %s acquire risk reducing fence: %w", s.ID, acqErr))
+				mu.Unlock()
+				return nil
 			}
+			lease.InitExpiry(lease.ExpiresAt)
 			releasedWithDec := false
 			defer func() {
 				if releasedWithDec {
 					return
 				}
-				if relErr := e.deps.Epochs.ReleaseEpochLease(context.WithoutCancel(gCtx), lease, true); relErr != nil {
-					if decErr := e.deps.Epochs.DecrementPendingRiskCount(context.WithoutCancel(gCtx), s.ExecutionNetwork, execAddr, sig.Coin); decErr != nil {
+				if relErr := e.deps.Epochs.ReleaseEpochLease(context.WithoutCancel(ctx), lease, true); relErr != nil {
+					if decErr := e.deps.Epochs.DecrementPendingRiskCount(context.WithoutCancel(ctx), s.ExecutionNetwork, execAddr, sig.Coin); decErr != nil {
 						e.logger.Error("decrement pending_risk_cnt failed on defer", slog.String("coin", sig.Coin), slog.String("error", decErr.Error()))
 					}
 				}
 			}()
 
-			stopRenew := e.startLeaseRenewer(gCtx, lease)
-			outcome, execErr := e.executor.ExecuteRiskReducing(gCtx, sig, s, lease)
+			stopRenew := e.startLeaseRenewer(ctx, &lease)
+			outcome, execErr := e.executor.ExecuteRiskReducing(ctx, sig, s, lease)
 			stopRenew()
-			if relErr := e.deps.Epochs.ReleaseEpochLease(context.WithoutCancel(gCtx), lease, true); relErr != nil {
-				if decErr := e.deps.Epochs.DecrementPendingRiskCount(context.WithoutCancel(gCtx), s.ExecutionNetwork, execAddr, sig.Coin); decErr != nil {
+			if relErr := e.deps.Epochs.ReleaseEpochLease(context.WithoutCancel(ctx), lease, true); relErr != nil {
+				if decErr := e.deps.Epochs.DecrementPendingRiskCount(context.WithoutCancel(ctx), s.ExecutionNetwork, execAddr, sig.Coin); decErr != nil {
 					e.logger.Error("decrement pending_risk_cnt failed", slog.String("coin", sig.Coin), slog.String("error", decErr.Error()))
 				}
 			}
 			releasedWithDec = true
 			if execErr != nil {
-				return execErr
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("sub %s urgent exec: %w", s.ID, execErr))
+				mu.Unlock()
+				return nil
 			}
 			// 穷举处理密封接口 CloseOutcome。
 			switch out := outcome.(type) {
@@ -549,14 +586,20 @@ func (e *Engine) processUrgentSignal(ctx context.Context, sig RiskReducingSignal
 					slog.Int("consecutive_veto", out.ConsecutiveVeto),
 					slog.String("reason", out.Reason),
 				)
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("sub %s close deferred: %s", s.ID, out.Reason))
+				mu.Unlock()
 			default:
-				return fmt.Errorf("unexpected close outcome type: %T", out)
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("unexpected close outcome type: %T", out))
+				mu.Unlock()
 			}
 			return nil
 		})
 	}
-	if waitErr := g.Wait(); waitErr != nil {
-		return fmt.Errorf("urgent signal fanout failed: %w", waitErr)
+	_ = g.Wait()
+	if len(errs) > 0 {
+		return fmt.Errorf("urgent signal fanout failed: %w", errors.Join(errs...))
 	}
 	return nil
 }
@@ -587,16 +630,26 @@ func (e *Engine) processOpenSignal(fetchCtx, drainCtx context.Context, sig OpenS
 	}
 
 	shuffled := shuffleSubscriptions(subs)
-	g, _ := errgroup.WithContext(drainCtx)
+	var (
+		mu   sync.Mutex
+		errs []error
+	)
+	g := new(errgroup.Group)
 	g.SetLimit(e.cfg.FanoutConcurrency)
 	for _, sub := range shuffled {
 		s := sub
 		g.Go(func() error {
-			return e.executeOpenForSubscription(fetchCtx, drainCtx, sig, s, bundle)
+			if execErr := e.executeOpenForSubscription(fetchCtx, drainCtx, sig, s, bundle); execErr != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("sub %s open exec: %w", s.ID, execErr))
+				mu.Unlock()
+			}
+			return nil
 		})
 	}
-	if waitErr := g.Wait(); waitErr != nil {
-		return fmt.Errorf("open signal fanout failed: %w", waitErr)
+	_ = g.Wait()
+	if len(errs) > 0 {
+		return fmt.Errorf("open signal fanout failed: %w", errors.Join(errs...))
 	}
 	return nil
 }
@@ -651,7 +704,7 @@ func (e *Engine) executeOpenForSubscription(
 						return nil
 					}
 				}
-				if strings.EqualFold(sub.CopyMode, "fixed_margin") {
+				if strings.EqualFold(sub.CopyMode, "fixed_amount") || strings.EqualFold(sub.CopyMode, "fixed_margin") {
 					estNotional := sub.FixedMarginUSDC.Mul(decimal.NewFromInt(int64(max(sub.MaxLeverage, 1))))
 					if estNotional.LessThan(decimal.NewFromInt(10)) || sub.FixedMarginUSDC.GreaterThan(avail) {
 						e.logger.Info("precheck skipped before decision model: fixed margin below min notional or exceeds balance",
@@ -744,6 +797,7 @@ func (e *Engine) executeOpenForSubscription(
 		)
 		return nil
 	}
+	lease.InitExpiry(lease.ExpiresAt)
 	defer func() {
 		if relErr := e.deps.Epochs.ReleaseEpochLease(context.WithoutCancel(drainCtx), lease, false); relErr != nil {
 			e.logger.Warn("release open fence lease failed",
@@ -753,7 +807,7 @@ func (e *Engine) executeOpenForSubscription(
 		}
 	}()
 
-	stopRenew := e.startLeaseRenewer(drainCtx, lease)
+	stopRenew := e.startLeaseRenewer(drainCtx, &lease)
 	outcome, execErr := e.executor.ExecuteOpen(drainCtx, sig, sub, bundle, effectiveCap, slippageSrc, sizeFactor, decisionID, observedEpoch, lease)
 	stopRenew()
 	if execErr != nil {
@@ -765,8 +819,8 @@ func (e *Engine) executeOpenForSubscription(
 	return nil
 }
 
-func (e *Engine) startLeaseRenewer(ctx context.Context, lease LeaseHandle) func() {
-	if e.deps.Epochs == nil || e.cfg.LeaseRenewInterval <= 0 {
+func (e *Engine) startLeaseRenewer(ctx context.Context, lease *LeaseHandle) func() {
+	if e.deps.Epochs == nil || e.cfg.LeaseRenewInterval <= 0 || lease == nil {
 		return func() {}
 	}
 	hbCtx, cancel := context.WithCancel(ctx)
@@ -776,7 +830,7 @@ func (e *Engine) startLeaseRenewer(ctx context.Context, lease LeaseHandle) func(
 		defer wg.Done()
 		ticker := time.NewTicker(e.cfg.LeaseRenewInterval)
 		defer ticker.Stop()
-		cur := lease
+		cur := *lease
 		for {
 			select {
 			case <-hbCtx.Done():
@@ -786,6 +840,7 @@ func (e *Engine) startLeaseRenewer(ctx context.Context, lease LeaseHandle) func(
 				if err != nil {
 					return
 				}
+				lease.InitExpiry(renewed.ExpiresAt)
 				cur = renewed
 			}
 		}

@@ -7,10 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -256,14 +259,18 @@ func (a *Alerter) sendFeishu(
 	return a.postJSON(ctx, a.cfg.FeishuWebhookURL, body)
 }
 
-func (a *Alerter) postJSON(ctx context.Context, url string, body []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+func (a *Alerter) postJSON(ctx context.Context, rawURL string, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build webhook request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.cfg.HTTPClient.Do(req)
 	if err != nil {
+		var uErr *url.Error
+		if errors.As(err, &uErr) {
+			return fmt.Errorf("send webhook request: %w", uErr.Err)
+		}
 		return fmt.Errorf("send webhook request: %w", err)
 	}
 	defer func() {
@@ -273,6 +280,19 @@ func (a *Alerter) postJSON(ctx context.Context, url string, body []byte) error {
 	}()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook returned status %d", resp.StatusCode)
+	}
+	// 飞书 webhook 签名/限流失败常返回 HTTP 200 + {"code": <nonzero>}。
+	if strings.Contains(strings.ToLower(rawURL), "feishu") || strings.Contains(strings.ToLower(rawURL), "larksuite") {
+		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if readErr == nil && len(bytes.TrimSpace(respBytes)) > 0 {
+			var fsResp struct {
+				Code *int   `json:"code"`
+				Msg  string `json:"msg"`
+			}
+			if json.Unmarshal(respBytes, &fsResp) == nil && fsResp.Code != nil && *fsResp.Code != 0 {
+				return fmt.Errorf("feishu webhook rejected: code=%d msg=%s", *fsResp.Code, fsResp.Msg)
+			}
+		}
 	}
 	return nil
 }

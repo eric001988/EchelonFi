@@ -103,12 +103,30 @@ export function CopyConsolePanel({
     }
   }, [isLiveSession]);
 
+  const lockedGroupDirection = useMemo<"forward" | "reverse" | null>(() => {
+    for (const addr of selectedAddresses) {
+      const hit = eligibleWhales.find((w) => w.address === addr);
+      if (hit) {
+        return hit.followDirection === "reverse" ? "reverse" : "forward";
+      }
+    }
+    return null;
+  }, [eligibleWhales, selectedAddresses]);
+
   const quickSwitchPool = useMemo(() => {
     const selectedSet = new Set(selectedAddresses);
-    const prioritized = eligibleWhales.filter((w) => selectedSet.has(w.address));
-    const rest = eligibleWhales.filter((w) => !selectedSet.has(w.address));
+    // 严格防混组：已选锦鲤或明灯后，下拉框仅允许切换同类地址，彻底杜绝混组与摘要冲突。
+    const sameGroup = lockedGroupDirection
+      ? eligibleWhales.filter((w) =>
+          lockedGroupDirection === "reverse"
+            ? w.followDirection === "reverse"
+            : w.followDirection !== "reverse",
+        )
+      : eligibleWhales;
+    const prioritized = sameGroup.filter((w) => selectedSet.has(w.address));
+    const rest = sameGroup.filter((w) => !selectedSet.has(w.address));
     return [...prioritized, ...rest];
-  }, [eligibleWhales, selectedAddresses]);
+  }, [eligibleWhales, selectedAddresses, lockedGroupDirection]);
 
   const effectiveTarget = quickSwitchPool.some((w) => w.address === targetAddress)
     ? targetAddress
@@ -157,6 +175,42 @@ export function CopyConsolePanel({
     const parsedAllocation = Number(allocationUsd);
     if (!Number.isFinite(parsedAllocation) || parsedAllocation <= 0) {
       setActionError("请填写大于 0 的跟单分配额度 (USDC)。");
+      return;
+    }
+    if (sizingMode === "fixed_margin") {
+      const fm = Number(fixedMarginUsdc);
+      if (!Number.isFinite(fm) || fm < 10) {
+        setActionError("单笔开仓保证金至少为 10 USDC。");
+        return;
+      }
+    } else {
+      const pr = Number(proportionalRatio);
+      if (!Number.isFinite(pr) || pr < 0.05 || pr > 10) {
+        setActionError("资金缩放倍数须在 0.05 ~ 10 之间。");
+        return;
+      }
+    }
+    const lev = Number(maxLeverage);
+    if (!Number.isFinite(lev) || lev < 1 || lev > 50) {
+      setActionError("最大杠杆须在 1 ~ 50 倍之间。");
+      return;
+    }
+    const sl = Number(stopLossPct);
+    if (!Number.isFinite(sl) || sl < 0.5 || sl > 50) {
+      setActionError("止损比例须在 0.5% ~ 50% 之间。");
+      return;
+    }
+    const tpRaw = takeProfitPct.trim();
+    if (tpRaw !== "") {
+      const tp = Number(tpRaw);
+      if (!Number.isFinite(tp) || tp < 1 || tp > 500) {
+        setActionError("止盈比例须留空或填写在 1% ~ 500% 之间。");
+        return;
+      }
+    }
+    const dml = Number(dailyMaxLossPct);
+    if (!Number.isFinite(dml) || dml < 1 || dml > 100) {
+      setActionError("单日熔断比例须在 1% ~ 100% 之间。");
       return;
     }
     const availableBalance =
@@ -458,7 +512,7 @@ export function CopyConsolePanel({
                   </span>
                   <span>{styleLabel(currentTrader.style)}</span>
                   <span>胜率 {formatPct(currentTrader.winRate, true, 1)}</span>
-                  <span>PF {formatProfitFactor(currentTrader.profitFactor)}</span>
+                  <span>有限盈亏比 {formatProfitFactor(currentTrader.profitFactor)}</span>
                   <span
                     className={
                       currentTrader.returnRatio === null
@@ -500,10 +554,20 @@ export function CopyConsolePanel({
                 min="10"
                 step="50"
                 value={allocationUsd}
-                onChange={(e) => setAllocationUsd(e.target.value)}
+                onChange={(e) => {
+                  setAllocationUsd(e.target.value);
+                  setActionError(null);
+                }}
                 disabled={activeSubscription?.status === "active"}
                 className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-2 font-mono text-xs tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf] disabled:opacity-60"
               />
+              {isLiveSession &&
+              Number.isFinite(Number(allocationUsd)) &&
+              Number(allocationUsd) > totalAccountEquity ? (
+                <p className="text-[11px] text-[#f59e0b]">
+                  提醒：当前输入额度大于账户可用余额（{formatUsd(totalAccountEquity)}），建议调低额度或先补充余额。
+                </p>
+              ) : null}
             </div>
 
             {/* 仓位模式 */}
@@ -551,7 +615,10 @@ export function CopyConsolePanel({
                   min="10"
                   step="10"
                   value={fixedMarginUsdc}
-                  onChange={(e) => setFixedMarginUsdc(e.target.value)}
+                  onChange={(e) => {
+                    setFixedMarginUsdc(e.target.value);
+                    setActionError(null);
+                  }}
                   className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-2 font-mono text-xs tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 />
               </div>
@@ -567,7 +634,10 @@ export function CopyConsolePanel({
                   max="5"
                   step="0.1"
                   value={proportionalRatio}
-                  onChange={(e) => setProportionalRatio(e.target.value)}
+                  onChange={(e) => {
+                    setProportionalRatio(e.target.value);
+                    setActionError(null);
+                  }}
                   className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-2 font-mono text-xs tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 />
               </div>
@@ -603,17 +673,20 @@ export function CopyConsolePanel({
               </button>
             </div>
 
-            {/* 风险偏好 */}
-            <div className="space-y-1.5">
-              <span className="block text-[#8b98a8]">风险偏好</span>
+            {/* 风险偏好（关闭快速决策模型时灰化禁用） */}
+            <div className={decisionEnabled ? "space-y-1.5" : "space-y-1.5 opacity-45"}>
+              <span className="block text-[#8b98a8]">
+                风险偏好{decisionEnabled ? "" : "（开启快速决策模型后生效）"}
+              </span>
               <div className="grid grid-cols-3 gap-1.5">
                 {(["conservative", "balanced", "aggressive"] as const).map((pref) => (
                   <button
                     key={pref}
                     type="button"
+                    disabled={!decisionEnabled}
                     onClick={() => setRiskPreference(pref)}
                     className={[
-                      "rounded border py-1.5 text-center transition-colors cursor-pointer",
+                      "rounded border py-1.5 text-center transition-colors cursor-pointer disabled:cursor-not-allowed disabled:hover:text-[#8b98a8]",
                       riskPreference === pref
                         ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/12 text-[#2dd4bf]"
                         : "border-[#1f2937] bg-[#0b0e14] text-[#8b98a8] hover:text-[#e6edf3]",
@@ -625,17 +698,18 @@ export function CopyConsolePanel({
               </div>
             </div>
 
-            {/* 追价容忍上限 */}
-            <div className="space-y-1.5">
+            {/* 追价容忍上限（关闭快速决策模型时灰化禁用） */}
+            <div className={decisionEnabled ? "space-y-1.5" : "space-y-1.5 opacity-45"}>
               <span className="block text-[#8b98a8]">追价容忍上限</span>
               <div className="grid grid-cols-3 gap-1.5">
                 {SLIPPAGE_OPTIONS.map((opt) => (
                   <button
                     key={opt.bps}
                     type="button"
+                    disabled={!decisionEnabled}
                     onClick={() => setMaxOpenSlippageBps(opt.bps)}
                     className={[
-                      "rounded border px-2 py-1.5 text-center transition-colors cursor-pointer",
+                      "rounded border px-2 py-1.5 text-center transition-colors cursor-pointer disabled:cursor-not-allowed disabled:hover:text-[#8b98a8]",
                       maxOpenSlippageBps === opt.bps
                         ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/12 text-[#2dd4bf]"
                         : "border-[#1f2937] bg-[#0b0e14] text-[#8b98a8] hover:text-[#e6edf3]",
@@ -657,7 +731,10 @@ export function CopyConsolePanel({
                   min="1"
                   max="50"
                   value={maxLeverage}
-                  onChange={(e) => setMaxLeverage(e.target.value)}
+                  onChange={(e) => {
+                    setMaxLeverage(e.target.value);
+                    setActionError(null);
+                  }}
                   className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 />
               </label>
@@ -669,7 +746,10 @@ export function CopyConsolePanel({
                   max="50"
                   step="0.5"
                   value={stopLossPct}
-                  onChange={(e) => setStopLossPct(e.target.value)}
+                  onChange={(e) => {
+                    setStopLossPct(e.target.value);
+                    setActionError(null);
+                  }}
                   className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 />
               </label>
@@ -681,7 +761,10 @@ export function CopyConsolePanel({
                   max="500"
                   step="1"
                   value={takeProfitPct}
-                  onChange={(e) => setTakeProfitPct(e.target.value)}
+                  onChange={(e) => {
+                    setTakeProfitPct(e.target.value);
+                    setActionError(null);
+                  }}
                   className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 />
               </label>
@@ -693,7 +776,10 @@ export function CopyConsolePanel({
                   max="100"
                   step="1"
                   value={dailyMaxLossPct}
-                  onChange={(e) => setDailyMaxLossPct(e.target.value)}
+                  onChange={(e) => {
+                    setDailyMaxLossPct(e.target.value);
+                    setActionError(null);
+                  }}
                   className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2.5 py-1.5 font-mono tabular-nums text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
                 />
               </label>

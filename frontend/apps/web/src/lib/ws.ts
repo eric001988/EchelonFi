@@ -23,27 +23,40 @@ export function buildCleanWsUrl(): string {
   return `${protocol}//${window.location.host}${WS_STREAM_PATH}`;
 }
 
+const TOPIC_LABELS: Record<string, string> = {
+  "copy.fill": "跟单成交",
+  "order.user": "订单状态",
+  "backtest.progress": "回测进度",
+  "public.intel": "市场情报",
+  "copy.events": "跟单动态",
+};
+
+function formatTopicLabel(topic: string): string {
+  return TOPIC_LABELS[topic] ?? topic;
+}
+
 function summarizePayload(topic: string, payload: unknown): string {
+  const label = formatTopicLabel(topic);
   if (typeof payload === "string" && payload.trim()) {
     try {
       const decoded = JSON.parse(payload) as Record<string, unknown>;
       const msg = decoded.message ?? decoded.summary ?? decoded.action ?? decoded.status;
       if (typeof msg === "string" && msg.trim()) {
-        return `${topic}: ${msg}`;
+        return `${label}: ${msg}`;
       }
     } catch {
       // 可能是 base64 编码的二进制载荷，仅展示摘要长度
-      return `收到实时业务帧（${topic}，${payload.length} 字节编码载荷）`;
+      return `收到实时业务帧（${label}，${payload.length} 字节编码载荷）`;
     }
   }
   if (payload && typeof payload === "object") {
     const obj = payload as Record<string, unknown>;
     const msg = obj.message ?? obj.summary ?? obj.coin ?? obj.status;
     if (typeof msg === "string" && msg.trim()) {
-      return `${topic}: ${msg}`;
+      return `${label}: ${msg}`;
     }
   }
-  return `收到实时业务事件（${topic}）`;
+  return `收到实时业务事件（${label}）`;
 }
 
 /**
@@ -71,11 +84,12 @@ export function connectStreamSocket(options: StreamClientOptions): () => void {
       }
     },
     onAuthAck: (ack) => {
+      const labels = ack.acceptedTopics.map(formatTopicLabel);
       options.onEvent({
         eventId: `ack-${Date.now()}`,
         topic: "system",
         kind: "auth_ack",
-        message: `实时流握手成功（已订阅 ${ack.acceptedTopics.join(", ") || "默认主题"}）`,
+        message: `实时流握手成功（已订阅 ${labels.join("、") || "默认频道"}）`,
         emittedAtMs: Date.now(),
       });
     },

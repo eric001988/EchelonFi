@@ -526,6 +526,25 @@ func (s *Store) ListTraderCandidatesByQueue(ctx context.Context, network, backfi
 	return out, nil
 }
 
+// ListRadarCandidatesDueForEval 按「新人优先 > 在榜整点合流/6h兜底 > 冷池WS唤醒/7d兜底」列出到期复算候选（自动感知 txCtx）。
+func (s *Store) ListRadarCandidatesDueForEval(ctx context.Context, network string, limit int32) ([]RadarTraderCandidate, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.Queries(ctx).ListRadarCandidatesDueForEval(ctx, sqlcdb.ListRadarCandidatesDueForEvalParams{
+		Network: network,
+		Limit:   limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list radar candidates due for eval: %w", err)
+	}
+	out := make([]RadarTraderCandidate, len(rows))
+	for i := range rows {
+		out[i] = toRadarTraderCandidate(rows[i])
+	}
+	return out, nil
+}
+
 // InsertCandidatePoolDailySnapshot 幂等写入每日候选池 PIT 快照（自动感知 txCtx）。
 func (s *Store) InsertCandidatePoolDailySnapshot(ctx context.Context, arg InsertCandidatePoolDailySnapshotParams) error {
 	if err := s.Queries(ctx).InsertCandidatePoolDailySnapshot(ctx, sqlcdb.InsertCandidatePoolDailySnapshotParams{

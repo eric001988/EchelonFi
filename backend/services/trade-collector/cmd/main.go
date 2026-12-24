@@ -43,7 +43,7 @@ func main() {
 	hbCtx, hbCancel := context.WithCancel(context.Background())
 	defer hbCancel()
 	valkey.StartHeartbeatLoop(hbCtx, service, "sync_loop", 15*time.Second, func() valkey.TaskHeartbeat {
-		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "全量行情、资金费率、L2预筛与交易者同步"}
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "全量行情、资金费率、初筛与交易者同步"}
 	})
 
 	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)

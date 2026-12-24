@@ -240,6 +240,12 @@ INSERT INTO ops.alert_events (
     dedup_key, severity, source_service, category, title, summary, labels_json
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (dedup_key) WHERE status IN ('firing', 'acknowledged') DO UPDATE
+SET severity = EXCLUDED.severity,
+    summary = EXCLUDED.summary,
+    labels_json = EXCLUDED.labels_json,
+    occurrence_count = ops.alert_events.occurrence_count + 1,
+    last_seen_at = NOW()
 RETURNING *;
 
 -- name: BumpAlertEvent :one
@@ -321,3 +327,193 @@ ORDER BY
     CASE WHEN status = 'running' THEN 0 WHEN status = 'created' THEN 1 WHEN status = 'paused' THEN 2 ELSE 3 END ASC,
     updated_at DESC
 LIMIT $1;
+
+-- name: GetCopyTradeAssetSummary :one
+SELECT
+    (SELECT COUNT(*) FILTER (WHERE status = 'active')::bigint FROM engine.subscriptions WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS active_subscriptions,
+    (SELECT COUNT(*)::bigint FROM engine.subscriptions WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS total_subscriptions,
+    (SELECT COUNT(*)::bigint FROM engine.signals WHERE (sqlc.arg('execution_network')::text = '' OR signal_network = sqlc.arg('execution_network')::text)) AS total_signals,
+    (SELECT COUNT(*)::bigint FROM engine.orders WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS total_orders,
+    (SELECT COUNT(*) FILTER (WHERE status IN ('FILLED', 'PARTIAL'))::bigint FROM engine.orders WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS filled_orders,
+    (SELECT COUNT(*) FILTER (WHERE status IN ('REJECTED', 'CANCELED', 'EXPIRED_SAFE', 'ABORTED_SUPERSEDED'))::bigint FROM engine.orders WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS failed_or_rejected_orders,
+    (SELECT COUNT(*)::bigint FROM engine.executions WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS total_executions,
+    (SELECT COALESCE(SUM(px * sz), 0)::numeric(28, 10) FROM engine.executions WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS total_volume_usdc,
+    (SELECT COALESCE(SUM(builder_fee_usdc), 0)::numeric(28, 10) FROM engine.executions WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)) AS total_builder_fee_usdc;
+
+-- name: ListAdminSubscriptions :many
+SELECT
+    s.id,
+    COALESCE(u.login_address, '')::text AS user_wallet,
+    s.copy_account_address,
+    s.whale_address,
+    s.signal_network,
+    s.execution_network,
+    s.status,
+    s.copy_mode,
+    s.follow_direction,
+    s.fixed_margin_usdc,
+    s.proportional_ratio,
+    s.max_leverage,
+    s.risk_preference,
+    s.decision_enabled,
+    s.created_at,
+    s.updated_at
+FROM engine.subscriptions s
+LEFT JOIN vault.users u ON u.id = s.user_id
+WHERE (sqlc.arg('execution_network')::text = '' OR s.execution_network = sqlc.arg('execution_network')::text)
+  AND (sqlc.arg('status_filter')::text = '' OR s.status = sqlc.arg('status_filter')::text)
+  AND (
+    sqlc.arg('query')::text = ''
+    OR COALESCE(u.login_address, '') ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR s.copy_account_address ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR s.whale_address ILIKE '%' || sqlc.arg('query')::text || '%'
+  )
+ORDER BY s.updated_at DESC
+LIMIT sqlc.arg('row_limit')::int;
+
+-- name: ListAdminSignals :many
+SELECT
+    id,
+    signal_network,
+    whale_address,
+    coin,
+    signal_kind,
+    side,
+    whale_px,
+    whale_sz,
+    dispatch_lane,
+    dispatch_status,
+    signal_time_ms,
+    created_at
+FROM engine.signals
+WHERE (sqlc.arg('signal_network')::text = '' OR signal_network = sqlc.arg('signal_network')::text)
+  AND (
+    sqlc.arg('query')::text = ''
+    OR whale_address ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR coin ILIKE '%' || sqlc.arg('query')::text || '%'
+  )
+ORDER BY signal_time_ms DESC
+LIMIT sqlc.arg('row_limit')::int;
+
+-- name: ListAdminOrders :many
+SELECT
+    o.id,
+    o.subscription_id,
+    o.signal_id,
+    COALESCE(u.login_address, '')::text AS user_wallet,
+    o.execution_network,
+    o.account_addr,
+    o.coin,
+    o.leg,
+    o.side,
+    o.order_type,
+    o.reduce_only,
+    o.limit_px,
+    o.requested_sz,
+    o.filled_sz,
+    o.avg_fill_px,
+    o.status,
+    o.decision_id,
+    o.error_code,
+    o.error_message,
+    o.created_at,
+    o.updated_at
+FROM engine.orders o
+LEFT JOIN engine.subscriptions s ON s.id = o.subscription_id
+LEFT JOIN vault.users u ON u.id = s.user_id
+WHERE (sqlc.arg('execution_network')::text = '' OR o.execution_network = sqlc.arg('execution_network')::text)
+  AND (sqlc.arg('status_filter')::text = '' OR o.status = sqlc.arg('status_filter')::text)
+  AND (
+    sqlc.arg('query')::text = ''
+    OR o.account_addr ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR o.coin ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR COALESCE(u.login_address, '') ILIKE '%' || sqlc.arg('query')::text || '%'
+  )
+ORDER BY o.created_at DESC
+LIMIT sqlc.arg('row_limit')::int;
+
+-- name: ListAdminExecutions :many
+SELECT
+    id,
+    order_id,
+    subscription_id,
+    execution_network,
+    account_addr,
+    coin,
+    side,
+    px,
+    sz,
+    fee_usdc,
+    builder_fee_usdc,
+    hl_tid,
+    executed_at
+FROM engine.executions
+WHERE (sqlc.arg('execution_network')::text = '' OR execution_network = sqlc.arg('execution_network')::text)
+  AND (
+    sqlc.arg('query')::text = ''
+    OR account_addr ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR coin ILIKE '%' || sqlc.arg('query')::text || '%'
+  )
+ORDER BY executed_at DESC
+LIMIT sqlc.arg('row_limit')::int;
+
+-- name: GetBacktestAssetSummary :one
+SELECT
+    (SELECT COUNT(*)::bigint FROM backtest.jobs) AS total_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'running')::bigint FROM backtest.jobs) AS running_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'created')::bigint FROM backtest.jobs) AS queued_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'completed')::bigint FROM backtest.jobs) AS completed_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'failed')::bigint FROM backtest.jobs) AS failed_jobs,
+    (SELECT COUNT(*) FILTER (WHERE status = 'cancelled')::bigint FROM backtest.jobs) AS cancelled_jobs,
+    (SELECT COUNT(*)::bigint FROM backtest.job_events) AS total_job_events,
+    (SELECT COUNT(*)::bigint FROM decision.prompt_cache) AS total_prompt_cache_entries;
+
+-- name: ListAdminBacktestJobs :many
+SELECT
+    j.id,
+    j.user_id,
+    COALESCE(u.login_address, '')::text AS user_wallet,
+    j.name,
+    j.network,
+    j.dataset_split,
+    j.status,
+    j.window_start_ms,
+    j.window_end_ms,
+    j.progress_pct,
+    j.processed_events,
+    j.total_events_est,
+    j.owner_instance_id,
+    j.config_snapshot,
+    j.summary_metrics,
+    j.error_message,
+    j.started_at,
+    j.completed_at,
+    j.created_at,
+    j.updated_at
+FROM backtest.jobs j
+LEFT JOIN vault.users u ON u.id::text = j.user_id
+WHERE (sqlc.arg('status_filter')::text = '' OR j.status = sqlc.arg('status_filter')::text)
+  AND (sqlc.arg('network_filter')::text = '' OR j.network = sqlc.arg('network_filter')::text)
+  AND (
+    sqlc.arg('query')::text = ''
+    OR j.name ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR COALESCE(u.login_address, '') ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR j.id::text ILIKE '%' || sqlc.arg('query')::text || '%'
+  )
+ORDER BY
+    CASE WHEN j.status = 'running' THEN 0 WHEN j.status = 'created' THEN 1 WHEN j.status = 'paused' THEN 2 ELSE 3 END ASC,
+    j.created_at DESC
+LIMIT sqlc.arg('row_limit')::int OFFSET sqlc.arg('row_offset')::int;
+
+-- name: CountAdminBacktestJobs :one
+SELECT COUNT(*)::bigint
+FROM backtest.jobs j
+LEFT JOIN vault.users u ON u.id::text = j.user_id
+WHERE (sqlc.arg('status_filter')::text = '' OR j.status = sqlc.arg('status_filter')::text)
+  AND (sqlc.arg('network_filter')::text = '' OR j.network = sqlc.arg('network_filter')::text)
+  AND (
+    sqlc.arg('query')::text = ''
+    OR j.name ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR COALESCE(u.login_address, '') ILIKE '%' || sqlc.arg('query')::text || '%'
+    OR j.id::text ILIKE '%' || sqlc.arg('query')::text || '%'
+  );

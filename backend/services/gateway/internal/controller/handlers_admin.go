@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -322,6 +323,9 @@ func (h *decisionAdminHandler) UpsertPromptSkill(ctx context.Context, req *conne
 		return nil, MapError(ctx, ErrDependencyUnavailable)
 	}
 	digest := sha256Hex([]byte(req.Msg.GetContentMarkdown()))
+	if len(digest) > 16 {
+		digest = digest[:16]
+	}
 	status := "draft"
 	if req.Msg.GetActivate() {
 		status = "active"
@@ -338,11 +342,11 @@ func (h *decisionAdminHandler) UpsertPromptSkill(ctx context.Context, req *conne
 			SkillID:       req.Msg.GetSkillId(),
 			SkillDigest:   digest,
 			Name:          req.Msg.GetTitle(),
-			Category:      "decision",
+			Category:      "regime_filter",
 			Status:        status,
 			Priority:      100,
 			PromptBlockEn: req.Msg.GetContentMarkdown(),
-			MaxTokens:     1024,
+			MaxTokens:     300,
 			ChangeNotes:   req.Msg.GetReason(),
 		})
 		return insErr
@@ -384,13 +388,17 @@ func (h *decisionAdminHandler) ListPromptCacheEntries(ctx context.Context, req *
 		if qhFilter != "" && r.QuestionsHash != qhFilter {
 			continue
 		}
+		var lastHitMs int64
+		if !r.LastHitAt.IsZero() && r.LastHitAt.Year() >= 2000 {
+			lastHitMs = r.LastHitAt.UTC().UnixMilli()
+		}
 		entries = append(entries, &admin.PromptCacheEntry{
 			PromptHash:    r.PromptHash,
 			ModelName:     r.ModelName,
 			QuestionsHash: r.QuestionsHash,
 			HitCount:      uint64(max(r.HitCount, 0)),
 			CachedAtMs:    r.CachedAt.UTC().UnixMilli(),
-			LastHitAtMs:   r.LastHitAt.UTC().UnixMilli(),
+			LastHitAtMs:   lastHitMs,
 		})
 	}
 	return connect.NewResponse(&admin.ListPromptCacheEntriesResponse{
@@ -899,6 +907,7 @@ func (h *opsAdminHandler) GetSyncStatus(ctx context.Context, req *connect.Reques
 		netFilter = "mainnet"
 	case common.NetworkMode_NETWORK_MODE_TESTNET:
 		netFilter = "testnet"
+	case common.NetworkMode_NETWORK_MODE_UNSPECIFIED:
 	}
 	rows, err := h.gw.deps.PG.ListSyncWatermarks(ctx, strings.TrimSpace(req.Msg.GetTaskTypeFilter()), netFilter, "", 200, 0)
 	if err != nil {
@@ -1136,7 +1145,12 @@ func (h *opsAdminHandler) ForceRotateAgent(ctx context.Context, req *connect.Req
 	}), nil
 }
 
-const defaultServiceSlotsFile = "/Users/qwusr/.codex/process-records/echelonfi-service-slots.json"
+func resolveDefaultServiceSlotsFile() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".codex", "process-records", "echelonfi-service-slots.json")
+	}
+	return filepath.Join(".tmp-logs", "service-slots.json")
+}
 
 type serviceSlotEntry struct {
 	Service    string `json:"service"`
@@ -1211,9 +1225,9 @@ func probeRegisteredServiceSlots(ctx context.Context) []*admin.ServiceStatusItem
 
 	path := strings.TrimSpace(os.Getenv("SERVICE_SLOTS_FILE"))
 	if path == "" {
-		path = defaultServiceSlotsFile
+		path = resolveDefaultServiceSlotsFile()
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // 读取受控运维槽位文件
 	if err != nil {
 		return nil
 	}
@@ -1258,13 +1272,17 @@ func probeRegisteredServiceSlots(ctx context.Context) []*admin.ServiceStatusItem
 							}
 							switch payload.State {
 							case "running", "ready":
-								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
-							case "draining":
-								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_DRAINING
-							default:
 								if resp.StatusCode == http.StatusOK {
 									item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_HEALTHY
+								} else {
+									item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_DEGRADED
 								}
+							case "draining":
+								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_DRAINING
+							case "starting":
+								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_DEGRADED
+							default:
+								item.Status = admin.ServiceHealthStatus_SERVICE_HEALTH_STATUS_UNAVAILABLE
 							}
 						}
 						_ = resp.Body.Close()

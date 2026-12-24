@@ -82,9 +82,9 @@ func (a *RadarPGAdapter) ListTraderCandidates(ctx context.Context, network strin
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := a.Store.ListTraderCandidatesByQueue(ctx, network, "backfilled", int32(limit)) //nolint:gosec // 上方限制合理
+	rows, err := a.Store.ListRadarCandidatesDueForEval(ctx, network, int32(limit)) //nolint:gosec // 上方限制合理
 	if err != nil {
-		return nil, fmt.Errorf("list trader candidates: %w", err)
+		return nil, fmt.Errorf("list radar candidates due for eval: %w", err)
 	}
 	out := make([]radar_worker.TraderCandidate, len(rows))
 	for i := range rows {
@@ -115,6 +115,7 @@ func (a *RadarPGAdapter) ListTraderCandidates(ctx context.Context, network strin
 			FillsEarliestMs:        rows[i].FillsEarliestMs,
 			FillsLatestMs:          rows[i].FillsLatestMs,
 			FillsCount90d:          int(rows[i].FillsCount90d),
+			FillsTruncated:         rows[i].FillsTruncated,
 			AntiCheatStatus:        rows[i].AntiCheatStatus,
 			AntiCheatReasons:       reasons,
 			CopyabilityScore:       copyScore,
@@ -177,8 +178,12 @@ func (a *RadarPGAdapter) UpsertWhale(ctx context.Context, w radar_worker.WhaleRe
 		eventType = "promoted"
 	}
 	if eventType != "" {
+		net := strings.TrimSpace(w.Network)
+		if net == "" {
+			net = "mainnet"
+		}
 		_ = a.Store.InsertRadarPoolEvent(ctx, pg.RadarPoolEventRecord{
-			Network:        "mainnet",
+			Network:        net,
 			Address:        addr,
 			EventType:      eventType,
 			FromStatus:     fromStatus,

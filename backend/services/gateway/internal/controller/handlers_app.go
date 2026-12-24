@@ -643,9 +643,8 @@ func (h *copyAppHandler) StopSubscription(ctx context.Context, req *connect.Requ
 			}
 		}
 	}
-	if len(coinsToClose) == 0 && !req.Msg.GetCloseOpenPositions() {
-		coinsToClose = []string{"ALL"}
-	}
+	// 仅在 close_open_positions=true 时向 fast.copy.urgent 投递带 subscription_id 的精准 manual_close 信号；
+	// 严禁在仅暂停不开仓时向紧急轨投递 coin="ALL" 垃圾信号。
 	summaryJSON, marshalErr := json.Marshal(map[string]any{
 		"subscription_id":      sub.ID,
 		"close_open_positions": req.Msg.GetCloseOpenPositions(),
@@ -914,14 +913,18 @@ func (h *copyAppHandler) ListPositionAllocations(ctx context.Context, req *conne
 		return nil, MapError(ctx, err)
 	}
 	ownedSubs := make(map[string]bool, len(subs))
-	accountsSeen := make(map[string]string)
+	type netAcctKey struct {
+		net  string
+		addr string
+	}
+	accountsSeen := make(map[netAcctKey]struct{})
 	for _, s := range subs {
 		ownedSubs[s.ID] = true
-		accountsSeen[s.CopyAccountAddress] = s.ExecutionNetwork
+		accountsSeen[netAcctKey{net: s.ExecutionNetwork, addr: strings.ToLower(s.CopyAccountAddress)}] = struct{}{}
 	}
 	items := make([]*app.PositionAllocationItem, 0)
-	for addr, net := range accountsSeen {
-		rows, listErr := h.gw.deps.PG.ListOpenAllocationsByAccount(ctx, net, addr)
+	for key := range accountsSeen {
+		rows, listErr := h.gw.deps.PG.ListOpenAllocationsByAccount(ctx, key.net, key.addr)
 		if listErr != nil {
 			continue
 		}
@@ -1235,9 +1238,13 @@ func (h *backtestAppHandler) CreateBacktestJob(ctx context.Context, req *connect
 		}
 	}()
 
-	// 入口仅做 UTC 自然日配额预检，绝不提前扣减（命中 prompt_cache 零扣减）。
+	// 入口使用独立回测配额键（bt:<userID>）与更大默认配额，绝不与实盘决策配额混淆或跑 1 次就 429。
 	if h.gw.deps.Valkey != nil {
-		q, err := h.gw.deps.Valkey.ConsumeQuota(ctx, claims.SubjectID, time.Now().UTC(), h.gw.deps.DailyQuota, true)
+		btQuota := int64(50)
+		if h.gw.deps.DailyQuota > btQuota {
+			btQuota = h.gw.deps.DailyQuota
+		}
+		q, err := h.gw.deps.Valkey.ConsumeQuota(ctx, "bt:"+claims.SubjectID, time.Now().UTC(), btQuota, true)
 		if err == nil && q.Used >= q.Limit {
 			return nil, MapError(ctx, ErrDailyQuotaExceeded)
 		}
@@ -1273,6 +1280,7 @@ func (h *backtestAppHandler) CreateBacktestJob(ctx context.Context, req *connect
 				jobStatus = app.BacktestJobStatus_BACKTEST_JOB_STATUS_FAILED
 			case common.AsyncTaskStatus_ASYNC_TASK_STATUS_CANCELLED:
 				jobStatus = app.BacktestJobStatus_BACKTEST_JOB_STATUS_CANCELLED
+			case common.AsyncTaskStatus_ASYNC_TASK_STATUS_UNSPECIFIED, common.AsyncTaskStatus_ASYNC_TASK_STATUS_PENDING:
 			}
 		}
 		return connect.NewResponse(&app.CreateBacktestJobResponse{
@@ -1878,8 +1886,14 @@ func slippageBandFromBps(bps int32) common.OpenSlippageBand {
 func validateAndLockBacktestDirection(ctx context.Context, store *pg.Store, req *app.CreateBacktestJobRequest) (string, error) {
 	merged := mergeBacktestConfigSnapshot(req)
 	m := make(map[string]any)
-	if err := json.Unmarshal([]byte(merged), &m); err != nil {
-		return merged, nil
+	if uErr := json.Unmarshal([]byte(merged), &m); uErr != nil {
+		return "", NewConnectError(
+			connect.CodeInvalidArgument,
+			"invalid_config_snapshot",
+			"回测配置 JSON 格式不合法",
+			false,
+			RequestIDFromContext(ctx),
+		)
 	}
 	rawAddrs, ok := m["whale_addresses"].([]any)
 	if !ok || len(rawAddrs) == 0 {
@@ -1941,11 +1955,10 @@ func validateAndLockBacktestDirection(ctx context.Context, store *pg.Store, req 
 	}
 	m["follow_direction"] = groupDir
 	m["whale_directions"] = lockedDirs
-	out, err := json.Marshal(m)
-	if err != nil {
-		return merged, nil
+	if out, mErr := json.Marshal(m); mErr == nil {
+		return string(out), nil
 	}
-	return string(out), nil
+	return merged, nil
 }
 
 func mergeBacktestConfigSnapshot(req *app.CreateBacktestJobRequest) string {

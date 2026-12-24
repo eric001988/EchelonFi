@@ -110,7 +110,15 @@ func (r *Runner) ClaimOnce(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claim context done: %w", err)
 	}
-	jobs, err := r.deps.Jobs.ClaimBacktestJobs(ctx, r.cfg.OwnerInstanceID, r.cfg.LeaseSeconds, r.cfg.MaxClaimBatch)
+	r.mu.Lock()
+	inFlight := len(r.active)
+	r.mu.Unlock()
+	limit := int(max(r.cfg.MaxClaimBatch, int32(1)))
+	if inFlight >= limit {
+		return nil
+	}
+	avail := int32(limit - inFlight) //nolint:gosec // limit 来自 int32 且 inFlight >= 0
+	jobs, err := r.deps.Jobs.ClaimBacktestJobs(ctx, r.cfg.OwnerInstanceID, r.cfg.LeaseSeconds, avail)
 	if err != nil {
 		return fmt.Errorf("claim backtest jobs: %w", err)
 	}
@@ -276,6 +284,7 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job pg.BacktestJob) {
 		return doWrite(pCtx)
 	}
 
+	var lastPubMs int64
 	hooks := EngineHooks{
 		OnTradeEvent: func(eCtx context.Context, ev TradeEventRecord, snap EngineSnapshot) error {
 			lastSnap = snap
@@ -286,7 +295,11 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job pg.BacktestJob) {
 			if _, insErr := r.deps.Jobs.InsertBacktestJobEvent(eCtx, job.ID, "trade_simulated", payload); insErr != nil {
 				return fmt.Errorf("insert backtest trade event: %w", insErr)
 			}
-			r.publishProgress(eCtx, job.ID, job.StateEpoch, snap)
+			nowPub := time.Now().UnixMilli()
+			if snap.ProcessedEvents == snap.TotalEvents || nowPub-lastPubMs >= 500 {
+				lastPubMs = nowPub
+				r.publishProgress(eCtx, job.ID, job.UserID, job.StateEpoch, snap)
+			}
 			return nil
 		},
 		OnCheckpoint: func(cCtx context.Context, snap EngineSnapshot, force bool) error {
@@ -376,7 +389,7 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job pg.BacktestJob) {
 	if _, evErr := r.deps.Jobs.InsertBacktestJobEvent(cleanCtx, job.ID, "completed", sumBytes); evErr != nil {
 		logger.Warn("append completed event failed", slog.String("error", evErr.Error()))
 	}
-	r.publishProgress(cleanCtx, job.ID, job.StateEpoch, result.Final)
+	r.publishProgress(cleanCtx, job.ID, job.UserID, job.StateEpoch, result.Final)
 	logger.Info("backtest job completed",
 		slog.Int64("processed_events", result.Summary.ProcessedEvents),
 		slog.String("blind_final_equity", result.Summary.Blind.FinalEquityUSDC.String()),
@@ -413,12 +426,13 @@ func (r *Runner) markFailed(job pg.BacktestJob, errMsg string) {
 	}
 }
 
-func (r *Runner) publishProgress(ctx context.Context, jobID string, stateEpoch int64, snap EngineSnapshot) {
+func (r *Runner) publishProgress(ctx context.Context, jobID, userID string, stateEpoch int64, snap EngineSnapshot) {
 	if r.deps.Events == nil {
 		return
 	}
 	payload, err := json.Marshal(map[string]any{
 		"job_id":           jobID,
+		"user_id":          userID,
 		"state_epoch":      stateEpoch,
 		"processed_events": snap.ProcessedEvents,
 		"total_events":     snap.TotalEvents,

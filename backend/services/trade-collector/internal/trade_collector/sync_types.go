@@ -43,7 +43,7 @@ func defaultFundingRuntimeConfig() FundingRuntimeConfig {
 		SyncInterval:   300 * time.Second,
 		CoinsPerCycle:  40,
 		Concurrency:    4,
-		BackfillDays:   90,
+		BackfillDays:   180,
 		WriteBatchRows: 200,
 	}
 }
@@ -77,18 +77,18 @@ type TradersRuntimeConfig struct {
 func defaultTradersRuntimeConfig() TradersRuntimeConfig {
 	return TradersRuntimeConfig{
 		Enabled:             true,
-		SyncInterval:        120 * time.Second,
+		SyncInterval:        30 * time.Second,
 		SnapshotInterval:    300 * time.Second,
-		TradersPerCycle:     12,
-		Concurrency:         3,
+		TradersPerCycle:     40,
+		Concurrency:         6,
 		BackfillDays:        90,
 		DiscoverMinFills24h: 5,
 		DiscoverLimit:       200,
 		WriteBatchRows:      200,
 		L2Enabled:           true,
-		L2Interval:          45 * time.Second,
-		L2BatchSize:         16,
-		L2Concurrency:       4,
+		L2Interval:          20 * time.Second,
+		L2BatchSize:         32,
+		L2Concurrency:       6,
 	}
 }
 

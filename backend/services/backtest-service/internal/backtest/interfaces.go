@@ -39,7 +39,7 @@ const (
 	// DefaultCheckpointInterval 默认每 2s 刷盘一次 checkpoint。
 	DefaultCheckpointInterval = 2 * time.Second
 	// DefaultModelConcurrency 默认受控并发调用决策模型上限。
-	DefaultModelConcurrency = 4
+	DefaultModelConcurrency = 10
 	// DefaultDailyQuotaLimit 默认用户 Gemini UTC 自然日配额上限。
 	DefaultDailyQuotaLimit int64 = 1000
 	// DefaultCandleInterval 默认回测参考 K 线周期。
@@ -420,12 +420,12 @@ func BuildRuntimeFromEnv(ctx context.Context, logger *slog.Logger) (*Runtime, er
 	}
 	backfiller := NewHLHistoryBackfiller(mainnetCli, testnetCli, logger)
 	backfiller.SetRuntimeConfigLoader(func(loadCtx context.Context, namespace string) ([]byte, error) {
-		row, err := pgStore.GetActiveRuntimeConfig(loadCtx, namespace)
-		if err != nil {
-			if pg.IsNotFound(err) {
+		row, cfgErr := pgStore.GetActiveRuntimeConfig(loadCtx, namespace)
+		if cfgErr != nil {
+			if pg.IsNotFound(cfgErr) {
 				return nil, nil
 			}
-			return nil, err
+			return nil, cfgErr
 		}
 		return row.ValueJSON, nil
 	})

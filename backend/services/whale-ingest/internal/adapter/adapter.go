@@ -37,6 +37,7 @@ func (a *WhaleIngestPGAdapter) PersistBundle(ctx context.Context, bundle whale_i
 	inserted := false
 	err := a.Store.RunInTx(ctx, func(txCtx context.Context) error {
 		sig, sErr := a.Store.InsertSignalOnConflictDoNothing(txCtx, pg.InsertSignalParams{
+			ID:             whale_ingest.DeterministicSignalID(bundle.Fill),
 			SignalNetwork:  string(bundle.Fill.SignalNetwork),
 			WhaleAddress:   strings.ToLower(bundle.Fill.WhaleAddress),
 			Coin:           bundle.Fill.Coin,

@@ -65,6 +65,7 @@ RETURNING *;
 -- name: UpdateBacktestJobTerminal :one
 UPDATE backtest.jobs
 SET status = $3,
+    state_epoch = state_epoch + 1,
     owner_instance_id = NULL,
     lease_expires_at = NULL,
     artifact_path = COALESCE(sqlc.narg('artifact_path'), artifact_path),
@@ -72,7 +73,12 @@ SET status = $3,
     error_message = COALESCE(sqlc.narg('error_message'), error_message),
     completed_at = CASE WHEN $3 IN ('completed', 'cancelled', 'failed') THEN NOW() ELSE completed_at END,
     updated_at = NOW()
-WHERE id = $1 AND state_epoch = $2
+WHERE id = $1
+  AND state_epoch = $2
+  AND (
+    $3 NOT IN ('completed', 'failed')
+    OR status = 'running'
+  )
 RETURNING *;
 
 -- name: UpsertBacktestCheckpoint :one

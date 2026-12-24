@@ -3,7 +3,7 @@ version: '3'
 vars:
   COMPOSE_FILE: infra/docker-compose.yml
   AIR_BIN:
-    sh: command -v air 2>/dev/null || echo /Users/qwusr/go/bin/air
+    sh: command -v air 2>/dev/null || echo "$(go env GOPATH)/bin/air"
 
 tasks:
   infra:up:
@@ -109,6 +109,21 @@ tasks:
     desc: 校验前端 web 构建产物未泄露 admin/internal 特权符号
     cmds:
       - bash scripts/check-bundle-isolation.sh
+
+  smoke:net:
+    desc: 执行 10 秒真网协议连通性（HL/Binance/Bybit/OKX）与 24 协程令牌桶排队烟测
+    cmds:
+      - bash scripts/smoke-net.sh
+
+  ops:safe-rollout:
+    desc: 安全重启指定服务（前置烟测 -> 备份 .prev -> 60 秒业务指标闸门 -> 失败自动回滚）
+    cmds:
+      - bash scripts/safe-rollout.sh {{.CLI_ARGS}}
+
+  ops:backup-assets:
+    desc: 导出并校验核心数据资产快照（回测/跟单/AI 决策，仓库外存储并生成 manifest.json）
+    cmds:
+      - bash scripts/backup-core-assets.sh {{.CLI_ARGS}}
 
   check-all:
     desc: 全链路 fail-fast 串行质量门禁

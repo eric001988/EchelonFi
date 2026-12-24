@@ -62,7 +62,7 @@ export function DecisionModule({
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-ops-border bg-ops-panel p-4 space-y-2">
           <div className="flex items-center justify-between text-xs text-terminal-muted">
-            <span>Gemini UTC 自然日配额</span>
+            <span>AI 模型每日调用配额</span>
             <Gauge className="h-4 w-4 text-ops-p1" />
           </div>
           <div className="flex items-baseline justify-between font-mono ops-tabular">
@@ -90,7 +90,7 @@ export function DecisionModule({
 
         <div className="rounded-lg border border-ops-border bg-ops-panel p-4">
           <div className="flex items-center justify-between text-xs text-terminal-muted">
-            <span>prompt_cache 命中率</span>
+            <span>推理结果缓存命中率</span>
             <Sparkles className="h-4 w-4 text-ops-ok" />
           </div>
           <div className="mt-2 font-mono text-2xl font-semibold ops-tabular text-ops-ok">
@@ -109,8 +109,8 @@ export function DecisionModule({
           <div className="mt-2 font-mono text-2xl font-semibold ops-tabular text-terminal-text">
             {quota ? formatNumber(quota.totalCacheEntries) : "—"}
           </div>
-          <div className="mt-1 font-mono text-[11px] text-terminal-muted">
-            表：decision.prompt_cache
+          <div className="mt-1 text-[11px] text-terminal-muted">
+            已沉淀可复用决策记录
           </div>
         </div>
 
@@ -123,20 +123,20 @@ export function DecisionModule({
             {quota ? formatBytes(quota.totalCacheBytes) : "—"}
           </div>
           <div className="mt-1 font-mono text-[11px] text-terminal-muted">
-            活跃 Skill：{activeSkill?.skillId ?? "—"}
+            当前策略模板：{activeSkill?.title ?? "—"}
           </div>
         </div>
       </div>
 
       <div className="grid gap-4 xl:grid-cols-5">
         <Card
-          title="Prompt Skill 模板列表"
+          title="AI 决策策略模板"
           className="xl:col-span-2 border-ops-border bg-ops-panel"
         >
           <div className="space-y-2.5">
             {skills.length === 0 && (
               <p className="py-6 text-center text-xs text-terminal-muted">
-                暂无 Prompt Skill 模板数据。
+                暂无 AI 决策策略模板数据。
               </p>
             )}
             {skills.map((skill) => {
@@ -215,17 +215,17 @@ export function DecisionModule({
         </Card>
       </div>
 
-      <Card title="decision.prompt_cache 热门缓存条目" className="border-ops-border bg-ops-panel">
+      <Card title="热门决策缓存明细" className="border-ops-border bg-ops-panel">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-left font-mono text-xs ops-tabular">
-            <thead className="border-b border-ops-border text-[11px] text-terminal-muted uppercase">
+            <thead className="border-b border-ops-border text-[11px] text-terminal-muted">
               <tr>
-                <th className="py-2 pr-4 font-medium">Prompt Hash</th>
-                <th className="py-2 pr-4 font-medium">模型</th>
-                <th className="py-2 pr-4 font-medium">Questions Hash</th>
-                <th className="py-2 pr-4 text-right font-medium">命中次数</th>
-                <th className="py-2 pr-4 text-right font-medium">条目体积</th>
-                <th className="py-2 text-right font-medium">最近命中</th>
+                <th className="py-2 pr-4 font-sans font-medium">缓存指纹</th>
+                <th className="py-2 pr-4 font-sans font-medium">使用模型</th>
+                <th className="py-2 pr-4 font-sans font-medium">问题指纹</th>
+                <th className="py-2 pr-4 text-right font-sans font-medium">命中次数</th>
+                <th className="py-2 pr-4 text-right font-sans font-medium">占用空间</th>
+                <th className="py-2 text-right font-sans font-medium">最近命中时间</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-ops-border/60">
@@ -252,7 +252,7 @@ export function DecisionModule({
                     {entry.sizeBytes === null ? "—" : formatBytes(entry.sizeBytes)}
                   </td>
                   <td className="py-2.5 text-right text-terminal-muted">
-                    {formatTimestamp(entry.lastHitAtMs)}
+                    {entry.lastHitAtMs <= 0 ? "暂未命中" : formatTimestamp(entry.lastHitAtMs)}
                   </td>
                 </tr>
               ))}

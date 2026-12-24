@@ -201,6 +201,64 @@ function computeSummary(
   };
 }
 
+function formatFriendlyBacktestError(raw: unknown): string {
+  const msg = raw instanceof Error ? raw.message : String(raw ?? "");
+  const lower = msg.toLowerCase();
+  if (lower.includes("429") || lower.includes("daily quota") || lower.includes("quota exceeded") || lower.includes("resource_exhausted")) {
+    return "今日回测次数已达配额上限，请稍后再试或联系管理员调高回测配额。";
+  }
+  if (lower.includes("unauthenticated") || lower.includes("401")) {
+    return "登录状态已失效，请重新连接钱包完成登录后再发起回测。";
+  }
+  // 去掉冗长的原始 protobuf/base64 调试串
+  const jsonIdx = msg.indexOf('{"code"');
+  if (jsonIdx >= 0) {
+    try {
+      const parsed = JSON.parse(msg.slice(jsonIdx)) as { message?: string };
+      if (parsed.message) {
+        return `请求未通过：${parsed.message}`;
+      }
+    } catch {
+      return "回测服务返回异常，请稍后重试。";
+    }
+  }
+  return msg.length > 180 ? `${msg.slice(0, 180)}...` : msg || "回测请求失败，请稍后重试。";
+}
+
+function formatBacktestStatusLabel(status: string): string {
+  switch (status.toLowerCase()) {
+    case "completed":
+      return "已完成";
+    case "running":
+      return "运行中";
+    case "paused":
+      return "已暂停";
+    case "cancelled":
+      return "已取消";
+    case "failed":
+      return "已失败";
+    case "queued":
+    case "pending":
+      return "排队中";
+    default:
+      return status;
+  }
+}
+
+function defaultCustomDateRange(): { start: string; end: string } {
+  const now = new Date();
+  const prev = new Date(now.getTime() - 30 * 86_400_000);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { start: fmt(prev), end: fmt(now) };
+}
+
+function formatDrawdownPct(pct: number): string {
+  if (!Number.isFinite(pct) || Math.abs(pct) < 0.005) {
+    return "0.00%";
+  }
+  return `-${formatPct(Math.abs(pct))}`;
+}
+
 export function BacktestPanel({
   eligibleWhales,
   selectedAddresses,
@@ -216,8 +274,8 @@ export function BacktestPanel({
   onViewDecision,
 }: BacktestPanelProps) {
   const [stage, setStage] = useState<BacktestStagePreset>("7d");
-  const [customStart, setCustomStart] = useState("2026-10-01");
-  const [customEnd, setCustomEnd] = useState("2026-12-21");
+  const [customStart, setCustomStart] = useState(() => defaultCustomDateRange().start);
+  const [customEnd, setCustomEnd] = useState(() => defaultCustomDateRange().end);
   const [initialEquityInput, setInitialEquityInput] = useState("10000");
   const [sizingMode, setSizingMode] = useState<CopySizingMode>("fixed_margin");
   const [fixedMarginInput, setFixedMarginInput] = useState("500");
@@ -314,13 +372,25 @@ export function BacktestPanel({
     void refreshHistoryJobs();
   }, [isLoggedIn]);
 
-  // 自动拉取当前回测主币种的真实主网 K 线数据
+  const availableCoins = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of trades) {
+      if (t.coin && t.coin !== "--") {
+        set.add(t.coin);
+      }
+    }
+    return Array.from(set).sort();
+  }, [trades]);
+
+  // 自动拉取当前选中币种的真实主网 K 线数据（不再强制锁定首笔币种）
   useEffect(() => {
     if (!onFetchCandles) return;
-    const coinFromTrades = trades.find((t) => t.coin && t.coin !== "--")?.coin;
-    const targetCoin = coinFromTrades || klineCoin || "BTC";
-    if (coinFromTrades && coinFromTrades !== klineCoin) {
-      setKlineCoin(coinFromTrades);
+    const targetCoin =
+      availableCoins.length > 0 && !availableCoins.includes(klineCoin)
+        ? availableCoins[0]!
+        : klineCoin || "BTC";
+    if (targetCoin !== klineCoin) {
+      setKlineCoin(targetCoin);
     }
     const endMs =
       trades.length > 0
@@ -381,21 +451,29 @@ export function BacktestPanel({
 
   const progressPct = runStatus === "completed" ? 100 : Math.round(remoteProgressPct);
 
-  const markers = useMemo<readonly TradeMarkerPoint[]>(
-    () =>
-      trades.map((t) => ({
+  const markers = useMemo<readonly TradeMarkerPoint[]>(() => {
+    // 严格仅绘制当前 K 线币种的买卖点，避免多币种标记错叠；同分钟/小时密集点去重防文字冲出画布。
+    const seenBucket = new Set<string>();
+    const out: TradeMarkerPoint[] = [];
+    for (const t of trades) {
+      if (t.coin && t.coin !== klineCoin) {
+        continue;
+      }
+      const isSkip = t.action === "skip" && decisionEnabled && !discardDecisionModel;
+      const bucket = `${Math.floor(t.timestampSec / 3600)}:${isSkip ? "S" : t.side}`;
+      if (seenBucket.has(bucket)) {
+        continue;
+      }
+      seenBucket.add(bucket);
+      out.push({
         time: t.timestampSec,
         side: t.side,
-        label:
-          t.action === "skip" && decisionEnabled && !discardDecisionModel
-            ? "跳过"
-            : t.side === "BUY"
-              ? "买"
-              : "卖",
-        skipped: t.action === "skip" && decisionEnabled && !discardDecisionModel,
-      })),
-    [trades, decisionEnabled, discardDecisionModel],
-  );
+        label: isSkip ? "跳过" : t.side === "BUY" ? "买" : "卖",
+        skipped: isSkip,
+      });
+    }
+    return out;
+  }, [trades, klineCoin, decisionEnabled, discardDecisionModel]);
 
   const stopTimer = () => {
     if (timerRef.current !== null) {
@@ -510,7 +588,7 @@ export function BacktestPanel({
       void refreshHistoryJobs();
     } catch (err) {
       setRunStatus("failed");
-      setErrorMessage(err instanceof Error ? err.message : "启动远端回测任务失败");
+      setErrorMessage(formatFriendlyBacktestError(err));
     }
   };
 
@@ -881,11 +959,14 @@ export function BacktestPanel({
             </label>
 
             <label className="md:col-span-2 space-y-1.5">
-              <span className="block text-[#8b98a8]">风险偏好</span>
+              <span className="block text-[#8b98a8]">
+                风险偏好{decisionEnabled ? "" : "（模型关闭）"}
+              </span>
               <select
                 value={riskPreference}
+                disabled={!decisionEnabled}
                 onChange={(e) => setRiskPreference(e.target.value as RiskPreference)}
-                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf] disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {(["conservative", "balanced", "aggressive"] as const).map((pref) => (
                   <option key={pref} value={pref}>
@@ -899,8 +980,9 @@ export function BacktestPanel({
               <span className="block text-[#8b98a8]">滑点档位</span>
               <select
                 value={slippageBps}
+                disabled={!decisionEnabled}
                 onChange={(e) => setSlippageBps(Number(e.target.value) as SlippageLimitOption)}
-                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 font-mono text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf]"
+                className="w-full rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-1.5 font-mono text-xs text-[#e6edf3] outline-none focus:border-[#2dd4bf] disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <option value={50}>标准 50 bps</option>
                 <option value={100}>较宽 100 bps</option>
@@ -1019,8 +1101,41 @@ export function BacktestPanel({
                   className="rounded border border-[#1f2937] bg-[#11161f] px-2 py-1 font-mono text-xs text-[#e6edf3]"
                 />
               </label>
+              <label
+                className="flex items-center gap-2 text-[#8b98a8]"
+                title="模拟真实跟单从捕获信号到成交的网络与下单延迟，默认 15000ms（15秒）"
+              >
+                <span>模拟跟单延迟(ms)</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="120000"
+                  step="1000"
+                  value={executionLatencyMsInput}
+                  onChange={(e) => setExecutionLatencyMsInput(e.target.value)}
+                  className="w-24 rounded border border-[#1f2937] bg-[#11161f] px-2 py-1 font-mono tabular-nums text-xs text-[#e6edf3]"
+                />
+              </label>
             </div>
-          ) : null}
+          ) : (
+            <div className="flex flex-wrap items-center justify-end gap-2 text-[11px] text-[#8b98a8]">
+              <label
+                className="inline-flex items-center gap-1.5"
+                title="模拟真实跟单从捕获信号到成交的网络与下单延迟，默认 15000ms（15秒）"
+              >
+                <span>模拟跟单延迟(ms)</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="120000"
+                  step="1000"
+                  value={executionLatencyMsInput}
+                  onChange={(e) => setExecutionLatencyMsInput(e.target.value)}
+                  className="w-20 rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono tabular-nums text-[#e6edf3]"
+                />
+              </label>
+            </div>
+          )}
 
           {!isLoggedIn ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#38bdf8]/35 bg-[#38bdf8]/10 px-3 py-2 text-xs text-[#38bdf8]">
@@ -1099,7 +1214,7 @@ export function BacktestPanel({
               <div>
                 <div className="text-[#8b98a8]">最大回撤</div>
                 <div className="font-mono tabular-nums text-[#f59e0b]">
-                  -{formatPct(summary.blindFollow.maxDrawdownPct)}
+                  {formatDrawdownPct(summary.blindFollow.maxDrawdownPct)}
                 </div>
               </div>
             </div>
@@ -1108,21 +1223,27 @@ export function BacktestPanel({
 
         <Card
           title="带快速决策模型"
-          className="!bg-[#11161f] !border-[#1f2937]"
+          className={`!bg-[#11161f] !border-[#1f2937] ${decisionEnabled ? "" : "opacity-65"}`}
           action={
-            <button
-              type="button"
-              onClick={() => setDiscardDecisionModel((prev) => !prev)}
-              className={[
-                "rounded border px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
-                discardDecisionModel
-                  ? "border-[#f59e0b]/40 bg-[#f59e0b]/15 text-[#f59e0b]"
-                  : "border-[#1f2937] bg-[#0b0e14] text-[#8b98a8] hover:text-[#e6edf3]",
-              ].join(" ")}
-              data-testid="discard-model-toggle"
-            >
-              {discardDecisionModel ? "已弃用决策模型" : "弃用决策模型"}
-            </button>
+            decisionEnabled ? (
+              <button
+                type="button"
+                onClick={() => setDiscardDecisionModel((prev) => !prev)}
+                className={[
+                  "rounded border px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
+                  discardDecisionModel
+                    ? "border-[#f59e0b]/40 bg-[#f59e0b]/15 text-[#f59e0b]"
+                    : "border-[#1f2937] bg-[#0b0e14] text-[#8b98a8] hover:text-[#e6edf3]",
+                ].join(" ")}
+                data-testid="discard-model-toggle"
+              >
+                {discardDecisionModel ? "已弃用决策模型" : "弃用决策模型"}
+              </button>
+            ) : (
+              <span className="rounded border border-[#1f2937] bg-[#0b0e14] px-2 py-0.5 text-[11px] text-[#8b98a8]">
+                未启用决策模型
+              </span>
+            )
           }
         >
           <div className="space-y-2">
@@ -1138,29 +1259,24 @@ export function BacktestPanel({
                     : "text-[#f43f5e]",
                 ].join(" ")}
               >
-                {formatSignedPct(
-                  effectiveUseModel
-                    ? summary.withDecisionModel.returnPct
-                    : summary.blindFollow.returnPct,
-                )}
+                {effectiveUseModel
+                  ? formatSignedPct(summary.withDecisionModel.returnPct)
+                  : "未启用"}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2 border-t border-[#1f2937] pt-2 text-xs">
               <div>
                 <div className="text-[#8b98a8]">期末权益</div>
                 <div className="font-mono tabular-nums text-[#e6edf3]">
-                  {formatUsd(
-                    effectiveUseModel
-                      ? summary.withDecisionModel.finalEquityUsd
-                      : summary.blindFollow.finalEquityUsd,
-                  )}
+                  {effectiveUseModel
+                    ? formatUsd(summary.withDecisionModel.finalEquityUsd)
+                    : formatUsd(summary.blindFollow.finalEquityUsd)}
                 </div>
               </div>
               <div>
                 <div className="text-[#8b98a8]">最大回撤</div>
                 <div className="font-mono tabular-nums text-[#f59e0b]">
-                  -
-                  {formatPct(
+                  {formatDrawdownPct(
                     effectiveUseModel
                       ? summary.withDecisionModel.maxDrawdownPct
                       : summary.blindFollow.maxDrawdownPct,
@@ -1171,12 +1287,12 @@ export function BacktestPanel({
           </div>
         </Card>
 
-        <Card title="Alpha 收益差" className="!bg-[#11161f] !border-[#1f2937]">
+        <Card title="Alpha 收益差（百分点）" className="!bg-[#11161f] !border-[#1f2937]">
           <div className="space-y-2">
             <div className="flex items-baseline justify-between">
               <span className="inline-flex items-center gap-1 text-xs text-[#8b98a8]">
                 <TrendingUp className="h-3.5 w-3.5 text-[#2dd4bf]" aria-hidden="true" />
-                模型相对盲跟
+                模型相对盲跟（初始本金口径）
               </span>
               <span
                 className={[
@@ -1186,7 +1302,7 @@ export function BacktestPanel({
                     : "text-[#f43f5e]",
                 ].join(" ")}
               >
-                {formatSignedPct(effectiveUseModel ? summary.alphaPct : 0)}
+                {effectiveUseModel ? formatSignedPct(summary.alphaPct) : "0.00%"}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2 border-t border-[#1f2937] pt-2 text-xs">
@@ -1333,43 +1449,16 @@ export function BacktestPanel({
         title={`历史回测记录（${historyJobs.length} 条）`}
         className="!bg-[#11161f] !border-[#1f2937]"
         action={
-          <div className="flex flex-wrap items-center gap-3 text-[11px]">
-            <label className="inline-flex items-center gap-1.5 text-[#8b98a8]">
-              <span>K 线周期</span>
-              <select
-                value={candleInterval}
-                onChange={(e) => setCandleInterval(e.target.value as "15m" | "1h" | "4h" | "1d")}
-                className="rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[#e6edf3]"
-              >
-                <option value="15m">15m</option>
-                <option value="1h">1h</option>
-                <option value="4h">4h</option>
-                <option value="1d">1d</option>
-              </select>
-            </label>
-            <label className="inline-flex items-center gap-1.5 text-[#8b98a8]">
-              <span>延迟(ms)</span>
-              <input
-                type="number"
-                min="0"
-                max="120000"
-                step="1000"
-                value={executionLatencyMsInput}
-                onChange={(e) => setExecutionLatencyMsInput(e.target.value)}
-                className="w-20 rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono tabular-nums text-[#e6edf3]"
-              />
-            </label>
-            {isLoggedIn && onListRemoteJobs ? (
-              <Button
-                variant="ghost"
-                className="px-2 py-0.5 text-[11px]"
-                disabled={historyLoading}
-                onClick={() => void refreshHistoryJobs()}
-              >
-                {historyLoading ? "刷新中..." : "刷新记录"}
-              </Button>
-            ) : null}
-          </div>
+          isLoggedIn && onListRemoteJobs ? (
+            <Button
+              variant="ghost"
+              className="px-2 py-0.5 text-[11px]"
+              disabled={historyLoading}
+              onClick={() => void refreshHistoryJobs()}
+            >
+              {historyLoading ? "刷新中..." : "刷新记录"}
+            </Button>
+          ) : undefined
         }
       >
         {!isLoggedIn ? (
@@ -1404,7 +1493,7 @@ export function BacktestPanel({
                     }
                   >
                     <td className="py-2 pr-2 font-mono text-[#e6edf3]">{job.name}</td>
-                    <td className="py-2 px-2 text-[#8b98a8]">{job.status}</td>
+                    <td className="py-2 px-2 text-[#8b98a8]">{formatBacktestStatusLabel(job.status)}</td>
                     <td className="py-2 px-2 text-right font-mono tabular-nums text-[#e6edf3]">
                       {job.progressPct.toFixed(0)}%
                     </td>
@@ -1437,7 +1526,36 @@ export function BacktestPanel({
           title={`K 线看板与买卖点标记（${klineCoin} · ${candleInterval} · MAINNET）`}
           className="!bg-[#11161f] !border-[#1f2937]"
           action={
-            <div className="flex items-center gap-3 text-[11px] text-[#8b98a8]">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#8b98a8]">
+              <label className="inline-flex items-center gap-1.5">
+                <span>K 线周期</span>
+                <select
+                  value={candleInterval}
+                  onChange={(e) => setCandleInterval(e.target.value as "15m" | "1h" | "4h" | "1d")}
+                  className="rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[#e6edf3]"
+                >
+                  <option value="15m">15m</option>
+                  <option value="1h">1h</option>
+                  <option value="4h">4h</option>
+                  <option value="1d">1d</option>
+                </select>
+              </label>
+              {availableCoins.length > 0 ? (
+                <label className="inline-flex items-center gap-1.5">
+                  <span>标的</span>
+                  <select
+                    value={klineCoin}
+                    onChange={(e) => setKlineCoin(e.target.value)}
+                    className="rounded border border-[#1f2937] bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[#e6edf3]"
+                  >
+                    {availableCoins.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <span className="inline-flex items-center gap-1">
                 <span className="h-2 w-2 rounded-full bg-[#10b981]" aria-hidden="true" />
                 买入标记

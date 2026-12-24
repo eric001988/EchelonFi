@@ -311,13 +311,24 @@ func (v *JWTVerifier) VerifyWithType(ctx context.Context, rawToken string) (stre
 		return streamcore.AuthClaims{}, "", ErrTokenInvalid
 	}
 
-	if v.cfg.Revocations != nil && parsedClaims.ID != "" {
-		revoked, revErr := v.cfg.Revocations.IsTokenRevoked(ctx, parsedClaims.ID)
-		if revErr != nil {
-			return streamcore.AuthClaims{}, "", fmt.Errorf("check token revocation: %w", revErr)
+	if v.cfg.Revocations != nil {
+		if parsedClaims.ID != "" {
+			revoked, revErr := v.cfg.Revocations.IsTokenRevoked(ctx, parsedClaims.ID)
+			if revErr != nil {
+				return streamcore.AuthClaims{}, "", fmt.Errorf("check token revocation: %w", revErr)
+			}
+			if revoked {
+				return streamcore.AuthClaims{}, "", ErrTokenRevoked
+			}
 		}
-		if revoked {
-			return streamcore.AuthClaims{}, "", ErrTokenRevoked
+		if parsedClaims.SessionID != "" {
+			revoked, revErr := v.cfg.Revocations.IsTokenRevoked(ctx, "sid:"+parsedClaims.SessionID)
+			if revErr != nil {
+				return streamcore.AuthClaims{}, "", fmt.Errorf("check session revocation: %w", revErr)
+			}
+			if revoked {
+				return streamcore.AuthClaims{}, "", ErrTokenRevoked
+			}
 		}
 	}
 
@@ -339,10 +350,16 @@ func (v *JWTVerifier) VerifyWithType(ctx context.Context, rawToken string) (stre
 	}, strings.ToLower(strings.TrimSpace(parsedClaims.TokenType)), nil
 }
 
-// Verify 校验 RS256 Access JWT（签名、kid、iss、aud、exp、nbf 及吊销状态）。
+// Verify 校验 RS256 Access JWT（签名、kid、iss、aud、exp、nbf、token_type=access 及吊销状态）。
 func (v *JWTVerifier) Verify(ctx context.Context, rawToken string) (streamcore.AuthClaims, error) {
-	claims, _, err := v.VerifyWithType(ctx, rawToken)
-	return claims, err
+	claims, tokenType, err := v.VerifyWithType(ctx, rawToken)
+	if err != nil {
+		return streamcore.AuthClaims{}, err
+	}
+	if tokenType != "access" {
+		return streamcore.AuthClaims{}, fmt.Errorf("%w: access token required", ErrTokenInvalid)
+	}
+	return claims, nil
 }
 
 func (v *JWTVerifier) resolveKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {

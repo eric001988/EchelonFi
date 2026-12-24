@@ -376,6 +376,14 @@ func NewCachedDecisionEvaluator(
 	}
 }
 
+// Concurrency 返回评估器允许的最大并发调用数。
+func (e *CachedDecisionEvaluator) Concurrency() int {
+	if e == nil || cap(e.sem) <= 0 {
+		return DefaultModelConcurrency
+	}
+	return cap(e.sem)
+}
+
 // Evaluate 严格按「查缓存 -> 命中零计费不扣配额 -> 未命中扣配额调模型 -> 写回缓存」流程执行。
 func (e *CachedDecisionEvaluator) Evaluate(
 	ctx context.Context,

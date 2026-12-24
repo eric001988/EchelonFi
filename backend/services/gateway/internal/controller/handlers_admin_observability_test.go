@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"echelonfi/gen/echelon/admin"
@@ -145,7 +146,72 @@ func TestObservabilityHandlersDegradedWithoutDeps(t *testing.T) {
 	if resp, err := opsH.GetRuntimeActivity(ctx, connect.NewRequest(&admin.GetRuntimeActivityRequest{})); err != nil || resp.Msg.GetObservedAtMs() == 0 {
 		t.Fatalf("GetRuntimeActivity degraded failed: %v", err)
 	}
+	if resp, err := opsH.GetCopyTradeOverview(ctx, connect.NewRequest(&admin.GetCopyTradeOverviewRequest{})); err != nil || resp.Msg.GetSummary() == nil || resp.Msg.GetObservedAtMs() == 0 {
+		t.Fatalf("GetCopyTradeOverview degraded failed: %v", err)
+	}
+	if resp, err := opsH.ListBacktestAssets(ctx, connect.NewRequest(&admin.ListBacktestAssetsRequest{})); err != nil || resp.Msg.GetSummary() == nil || resp.Msg.GetPagination() == nil || resp.Msg.GetObservedAtMs() == 0 {
+		t.Fatalf("ListBacktestAssets degraded failed: %v", err)
+	}
 	if _, err := radarH.GetRadarFunnel(ctx, connect.NewRequest(&admin.GetRadarFunnelRequest{})); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("expected CodeUnavailable without PG, got %v", err)
+	}
+}
+
+func TestValidateBuilderFeeSignMessage(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	addr := "0x000000000000000000000000000000000000dead"
+	digest := strings.Repeat("a", 64)
+	buildMsg := func(fee, ts string, enabled string, activeAddr string) string {
+		return strings.Join([]string{
+			"EchelonFi Builder Fee Config Change Confirmation",
+			"network: mainnet",
+			"enabled: " + enabled,
+			"active_address: " + activeAddr,
+			"fee_tenths_bps: " + fee,
+			"grace_days: 60",
+			"force_revoke_previous: false",
+			"expected_config_digest: " + digest,
+			"timestamp: " + ts,
+		}, "\n")
+	}
+
+	if err := validateBuilderFeeSignMessage(buildMsg("50", now.Format(time.RFC3339), "true", addr), "mainnet", true, addr, 50, 60, false, digest, now); err != nil {
+		t.Fatalf("expected valid sign message, got %v", err)
+	}
+	if err := validateBuilderFeeSignMessage(buildMsg("50", now.Format(time.RFC3339), "true", addr), "mainnet", true, addr, 0, 60, false, digest, now); err == nil {
+		t.Fatal("expected tampered fee_tenths_bps rejected")
+	}
+	if err := validateBuilderFeeSignMessage(buildMsg("50", now.Add(-10*time.Minute).Format(time.RFC3339), "true", addr), "mainnet", true, addr, 50, 60, false, digest, now); err == nil {
+		t.Fatal("expected expired timestamp rejected")
+	}
+	if err := validateBuilderFeeSignMessage(buildMsg("50", now.Format(time.RFC3339), "true", ""), "mainnet", true, "", 50, 60, false, digest, now); err == nil {
+		t.Fatal("expected empty active_address rejected when enabled=true")
+	}
+}
+
+func TestClientIPFromPeer(t *testing.T) {
+	if got := clientIPFromPeer("127.0.0.1:54321"); got != "127.0.0.1" {
+		t.Fatalf("expected 127.0.0.1, got %s", got)
+	}
+	if got := clientIPFromPeer("[::1]:54321"); got != "::1" {
+		t.Fatalf("expected ::1, got %s", got)
+	}
+}
+
+func TestClassifyWatermarkPipelineStatus(t *testing.T) {
+	if got := classifyWatermarkPipelineStatus(5000, 5, 0, 6000); got != "retrying" {
+		t.Fatalf("expected retrying for <3%% failure, got %s", got)
+	}
+	if got := classifyWatermarkPipelineStatus(90, 5, 0, 95); got != "degraded" {
+		t.Fatalf("expected degraded for >=3%% failure, got %s", got)
+	}
+	if got := classifyWatermarkPipelineStatus(5000, 5, 2, 6000); got != "throttled" {
+		t.Fatalf("expected throttled when backoff>0, got %s", got)
+	}
+	if got := classifyWatermarkPipelineStatus(100, 0, 0, 100); got != "running" {
+		t.Fatalf("expected running when no failures, got %s", got)
+	}
+	if got := classifyWatermarkPipelineStatus(0, 0, 0, 100); got != "idle" {
+		t.Fatalf("expected idle when empty, got %s", got)
 	}
 }

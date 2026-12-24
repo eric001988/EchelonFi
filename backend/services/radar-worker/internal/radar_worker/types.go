@@ -18,14 +18,14 @@ const (
 	DefaultNetwork = "mainnet"
 	// DefaultLookbackDays 为历史指标计算回溯天数。
 	DefaultLookbackDays = 90
-	// DefaultRescoreInterval 为定时全量复算周期。
-	DefaultRescoreInterval = 15 * time.Minute
+	// DefaultRescoreInterval 为定时复算检查周期（仅拉取到期候选，无到期时不触发 CH 查询）。
+	DefaultRescoreInterval = 2 * time.Minute
 	// DefaultConfigReloadInterval 为配置与规则集热更新兜底轮询周期。
 	DefaultConfigReloadInterval = 30 * time.Second
 	// DefaultMaxCandidatesPerRun 为单轮最大复算候选数量。
 	DefaultMaxCandidatesPerRun = 200
-	// DefaultBlindSimConcurrency 为 L4 并发真实盲跟验证默认协程数。
-	DefaultBlindSimConcurrency = 6
+	// DefaultBlindSimConcurrency 为 L4 并发真实盲跟验证默认协程数（匹配 ClickHouse 6GB 配额）。
+	DefaultBlindSimConcurrency = 4
 	// MaxBlindSimConcurrency 为 L4 并发真实盲跟验证协程数上限。
 	MaxBlindSimConcurrency = 16
 	// HardMinTrades7d 为不可降级的用户业务红线：近 7 天交易笔数硬下限 20 笔。
@@ -256,6 +256,7 @@ type TraderCandidate struct {
 
 // WhaleRecord 描述待持久化至 radar.whales 的锦鲤主表记录。
 type WhaleRecord struct {
+	Network          string
 	Address          string
 	Source           string
 	Status           string // candidate | whitelisted | demoted | eliminated

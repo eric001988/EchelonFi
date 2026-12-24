@@ -85,6 +85,26 @@ func (s *fakeLeaseStore) AdvanceSyncWatermarkMonotonic(_ context.Context, taskTy
 	return nil
 }
 
+func (s *fakeLeaseStore) AdvanceSyncWatermarkWithFlags(_ context.Context, taskType, network, scopeKey string, lastSyncedMs, earliestMs, recordsAdded int64, isTruncated, reachedGenesis bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := taskType + "|" + network + "|" + scopeKey
+	wm := s.watermarks[k]
+	if lastSyncedMs > wm.LastSyncedTimeMs {
+		wm.LastSyncedTimeMs = lastSyncedMs
+	}
+	if earliestMs > 0 && (wm.EarliestCoveredTimeMs == 0 || earliestMs < wm.EarliestCoveredTimeMs) {
+		wm.EarliestCoveredTimeMs = earliestMs
+	}
+	wm.RecordsSyncedTotal += recordsAdded
+	wm.IsTruncated = wm.IsTruncated || isTruncated
+	wm.ReachedGenesis = wm.ReachedGenesis || reachedGenesis
+	wm.Status = "ok"
+	s.watermarks[k] = wm
+	s.advancedMarks = append(s.advancedMarks, lastSyncedMs)
+	return nil
+}
+
 func (s *fakeLeaseStore) MarkSyncWatermarkFailed(_ context.Context, taskType, network, scopeKey, lastErr string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -442,5 +462,33 @@ func TestWorker_ReloadRuntimeConfigFromDB(t *testing.T) {
 	}
 	if len(snap.FallbackCandles.EnabledChannels) != 1 || snap.FallbackCandles.EnabledChannels[0] != "okx_swap" {
 		t.Fatalf("expected fallback channels hot reloaded to [okx_swap], got %v", snap.FallbackCandles.EnabledChannels)
+	}
+}
+
+func TestWorker_ShutdownCancelDoesNotMarkWatermarkFailed(t *testing.T) {
+	store := newFakeLeaseStore()
+	w, err := New(DefaultConfig(), Deps{
+		LeaseStore:   store,
+		CHWriter:     &fakeCHWriter{},
+		MarketSource: &fakeMarketSource{},
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("New worker: %v", err)
+	}
+
+	// 1. 错误本身包含 context.Canceled：绝不记红条。
+	w.markWatermarkFailed(context.Background(), TaskCandles, "BTC:15m", fmt.Errorf("fetch aborted: %w", context.Canceled))
+	// 2. ctx 已因停机取消：绝不记红条。
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w.markWatermarkFailed(cancelledCtx, TaskTraderFills, "0xabc", errors.New("partial io error"))
+	if len(store.failedMarks) != 0 {
+		t.Fatalf("expected 0 failed marks on shutdown cancel, got %v", store.failedMarks)
+	}
+
+	// 3. 真实非取消错误：照常记失败。
+	w.markWatermarkFailed(context.Background(), TaskCandles, "ETH:15m", errors.New("upstream 502"))
+	if len(store.failedMarks) != 1 || store.failedMarks[0] != TaskCandles+"|mainnet|ETH:15m:upstream 502" {
+		t.Fatalf("expected real error recorded once, got %v", store.failedMarks)
 	}
 }

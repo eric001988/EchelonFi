@@ -74,8 +74,22 @@ VALUES (
 )
 ON CONFLICT (execution_network, account_addr, coin) DO UPDATE
 SET open_epoch = engine.position_epochs.open_epoch + 1,
-    pending_risk_cnt = engine.position_epochs.pending_risk_cnt + 1,
-    fence_token = engine.position_epochs.fence_token + 1,
+    pending_risk_cnt = CASE
+        WHEN engine.position_epochs.lease_expires_at IS NOT NULL
+         AND engine.position_epochs.lease_expires_at < NOW()
+        THEN 1
+        WHEN engine.position_epochs.lease_expires_at IS NULL
+          OR engine.position_epochs.lease_owner = EXCLUDED.lease_owner
+        THEN engine.position_epochs.pending_risk_cnt + 1
+        ELSE engine.position_epochs.pending_risk_cnt
+    END,
+    fence_token = CASE
+        WHEN engine.position_epochs.lease_expires_at IS NULL
+          OR engine.position_epochs.lease_expires_at < NOW()
+          OR engine.position_epochs.lease_owner = EXCLUDED.lease_owner
+        THEN engine.position_epochs.fence_token + 1
+        ELSE engine.position_epochs.fence_token
+    END,
     lease_owner = CASE
         WHEN engine.position_epochs.lease_expires_at IS NULL
           OR engine.position_epochs.lease_expires_at < NOW()

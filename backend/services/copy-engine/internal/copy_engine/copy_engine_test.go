@@ -299,6 +299,30 @@ func (s *memSubStore) ListActiveSubscriptionsBySignalWhale(_ context.Context, si
 	return out, nil
 }
 
+func (s *memSubStore) ListRiskReducingSubscriptionsBySignalWhale(_ context.Context, signalNetwork Network, whaleAddr string) ([]SubscriptionView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []SubscriptionView
+	for _, sub := range s.subs {
+		if sub.SignalNetwork == signalNetwork && strings.EqualFold(sub.WhaleAddress, whaleAddr) &&
+			(sub.Status == "active" || sub.Status == "paused" || sub.Status == "circuit_broken") {
+			out = append(out, sub)
+		}
+	}
+	return out, nil
+}
+
+func (s *memSubStore) GetSubscriptionByID(_ context.Context, subscriptionID string) (SubscriptionView, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sub := range s.subs {
+		if sub.ID == subscriptionID {
+			return sub, true, nil
+		}
+	}
+	return SubscriptionView{}, false, nil
+}
+
 func (s *memSubStore) UpdateSubscriptionCoinRoutes(_ context.Context, subscriptionID string, routes map[string]IsolatedAccountRoute) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1619,5 +1643,92 @@ func TestBuilderFeeAttachmentAndExecutionRecording(t *testing.T) {
 	}
 	if len(rec3.records) != 1 || !rec3.records[0].BuilderFeeUSDC.IsZero() {
 		t.Fatalf("expected close execution recorded with zero builder fee, got %+v", rec3.records)
+	}
+}
+
+func TestUrgentSignal_TargetSubscriptionIsolationAndLeaseRefresh(t *testing.T) {
+	now := time.Now().UTC()
+	lh := LeaseHandle{}
+	lh.InitExpiry(now.Add(1 * time.Second))
+	if lh.HasSafeSubmitWindow(now) {
+		t.Fatal("expected initial 1s lease below safe submit window")
+	}
+	copyHandle := lh
+	lh.InitExpiry(now.Add(5 * time.Second))
+	if !copyHandle.HasSafeSubmitWindow(now) {
+		t.Fatal("expected shared atomic expiry visible across value copy")
+	}
+
+	raw := []byte(`{
+		"signal_id": "sig-manual-1",
+		"signal_network": "mainnet",
+		"whale_address": "0x1111111111111111111111111111111111111111",
+		"coin": "BTC",
+		"signal_kind": "manual_close",
+		"side": "sell",
+		"whale_px": "1",
+		"whale_sz": "1",
+		"signal_time_ms": 1700000000000,
+		"contract_digest": "0123456789abcdef",
+		"subscription_id": "sub-target"
+	}`)
+	sig, err := DecodeUrgentSignal(raw)
+	if err != nil {
+		t.Fatalf("DecodeUrgentSignal failed: %v", err)
+	}
+	if sig.TargetSubscriptionID != "sub-target" {
+		t.Fatalf("expected TargetSubscriptionID=sub-target, got %q", sig.TargetSubscriptionID)
+	}
+
+	subs := &memSubStore{
+		subs: []SubscriptionView{
+			{ID: "sub-target", SignalNetwork: NetworkMainnet, ExecutionNetwork: NetworkTestnet, WhaleAddress: "0x1111111111111111111111111111111111111111", CopyAccountAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Status: "stopped", StopLossPct: decimal.RequireFromString("0.05")},
+			{ID: "sub-other", SignalNetwork: NetworkMainnet, ExecutionNetwork: NetworkTestnet, WhaleAddress: "0x1111111111111111111111111111111111111111", CopyAccountAddress: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Status: "active", StopLossPct: decimal.RequireFromString("0.05")},
+		},
+	}
+	var mu sync.Mutex
+	var closedAccts []string
+	signer := &fakeSigner{
+		snapshot: HLAccountSnapshot{
+			AccountValue: decimal.NewFromInt(1000),
+			Withdrawable: decimal.NewFromInt(1000),
+			PositionsByCoin: map[string]HLPositionSnapshot{
+				"BTC": {Coin: "BTC", Szi: decimal.RequireFromString("0.1"), EntryPx: decimal.NewFromInt(50000)},
+			},
+		},
+		placeFn: func(req PlaceOrderRequest) (HLPlaceResponse, error) {
+			mu.Lock()
+			closedAccts = append(closedAccts, strings.ToLower(req.AccountAddr))
+			mu.Unlock()
+			px := decimal.NewFromInt(50000)
+			return HLPlaceResponse{Accepted: true, Filled: true, FilledSz: req.Size, AvgFillPx: &px}, nil
+		},
+	}
+	eng := NewEngine(Config{InstanceID: "ce-test", FanoutConcurrency: 4, LeaseTTL: 5 * time.Second}, Dependencies{
+		Subscriptions: subs,
+		Epochs:        newMemEpochStore(time.Now),
+		Orders:        newMemOrderStore(),
+		Signer:        signer,
+		Prices:        fakePrices{mid: decimal.NewFromInt(50000), asset: hlsdk.ResolvedPerpAsset{AssetIndex: 0, SzDecimals: 4}},
+		Now:           time.Now,
+	}, nil)
+	if err := eng.processUrgentSignal(context.Background(), sig); err != nil {
+		t.Fatalf("processUrgentSignal targeted failed: %v", err)
+	}
+	if len(closedAccts) != 1 || closedAccts[0] != "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("expected only target account closed, got %v", closedAccts)
+	}
+
+	// 无 TargetSubscriptionID 时应覆盖 active/paused/circuit_broken 但排除 stopped。
+	subs.subs[0].Status = "paused"
+	closedAccts = nil
+	whaleClose := sig
+	whaleClose.TargetSubscriptionID = ""
+	whaleClose.SignalID = "sig-whale-close-2"
+	if err := eng.processUrgentSignal(context.Background(), whaleClose); err != nil {
+		t.Fatalf("processUrgentSignal whale close failed: %v", err)
+	}
+	if len(closedAccts) != 2 {
+		t.Fatalf("expected active and paused subscriptions closed, got %v", closedAccts)
 	}
 }

@@ -100,7 +100,7 @@ func (w *Worker) SyncLeaderboardAndVaultsOnce(ctx context.Context) error {
 		slog.Int("vault_leader_candidates", vaultCount),
 	)
 	if lbErr != nil && vErr != nil {
-		return fmt.Errorf("leaderboard: %w; vaults: %v", lbErr, vErr)
+		return fmt.Errorf("leaderboard: %w; vaults: %w", lbErr, vErr)
 	}
 	return nil
 }

@@ -238,6 +238,9 @@ func (g *Gateway) WrapHTTPMiddleware(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

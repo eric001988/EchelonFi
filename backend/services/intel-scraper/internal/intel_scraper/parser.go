@@ -76,14 +76,29 @@ func ValidateSourceURL(rawURL string, allowPrivateHosts bool) (*url.URL, error) 
 	return parsed, nil
 }
 
+var disallowedExtraPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),  // RFC 6598 CGNAT
+	netip.MustParsePrefix("192.0.0.0/24"),   // IETF Protocol Assignments
+	netip.MustParsePrefix("198.18.0.0/15"),  // Benchmarking
+	netip.MustParsePrefix("169.254.169.254/32"), // Cloud metadata
+}
+
 func isPrivateOrLocalAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	return addr.IsPrivate() ||
+	if addr.IsPrivate() ||
 		addr.IsLoopback() ||
 		addr.IsLinkLocalUnicast() ||
 		addr.IsLinkLocalMulticast() ||
 		addr.IsMulticast() ||
-		addr.IsUnspecified()
+		addr.IsUnspecified() {
+		return true
+	}
+	for _, p := range disallowedExtraPrefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // NewSafeDialContext 创建在 DNS 解析后复核 IP 的安全拨号器，降低 DNS Rebinding SSRF 风险。
@@ -137,6 +152,9 @@ func FetchSource(ctx context.Context, client *http.Client, src SourceConfig, cfg
 		if errors.Is(fetchErr, ErrUnsafeURL) || errors.Is(fetchErr, ErrUnsupportedFeedFormat) || attempt == attempts-1 {
 			break
 		}
+		if client != nil && isResettableConnError(fetchErr) {
+			client.CloseIdleConnections()
+		}
 		delay := cfg.RetryBaseDelay * time.Duration(1<<attempt)
 		timer := time.NewTimer(delay)
 		select {
@@ -147,6 +165,14 @@ func FetchSource(ctx context.Context, client *http.Client, src SourceConfig, cfg
 		}
 	}
 	return nil, fmt.Errorf("fetch source %s failed after %d retries: %w", src.SourceKey, cfg.MaxRetries, lastErr)
+}
+
+func isResettableConnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "eof") || strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe")
 }
 
 func fetchOnce(ctx context.Context, client *http.Client, targetURL string, src SourceConfig, maxBytes int64) (entries []RawEntry, retErr error) {

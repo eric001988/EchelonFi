@@ -96,6 +96,7 @@ describe("web 顶栏与极简三步引导", () => {
           accountId: "acc-1",
           role: "funding",
           address: "0x8a42c19d70e5b31a4c9f6e8d12b4a709c3e5f812",
+          executionNetwork: "NETWORK_MODE_MAINNET",
           availableUsdc: 12480.5,
           marginUsedUsdc: 0,
           provisioned: true,
@@ -243,7 +244,7 @@ describe("web 多锦鲤组合历史回测看板", () => {
     expect(html).toContain("无模型盲跟");
     expect(html).toContain("带快速决策模型");
     expect(html).toContain("Alpha 收益差");
-    expect(html).toContain("弃用决策模型");
+    expect(html).toContain("未启用决策模型");
     expect(html).toContain("无模型盲跟权益曲线".slice(0, 4));
     expect(html).toContain("已禁用任何假数据回放");
     expect(html).toContain('aria-valuenow="0"');
@@ -288,7 +289,7 @@ describe("web 市场情报与 WS 安全地址", () => {
     );
     expect(html).toContain("市场情报与脱敏资讯");
     expect(html).toContain("WS 已连接");
-    expect(html).toContain("StreamTicket + AuthFrame");
+    expect(html).toContain("加密实时推送连接");
   });
 
   it("buildCleanWsUrl 绝不在 URL Query 中拼接令牌", () => {

@@ -13,6 +13,7 @@ import (
 	"echelonfi/internal/model/pg"
 	"echelonfi/pkg/hlsdk"
 	"echelonfi/services/copy-engine/internal/copy_engine"
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
 
@@ -157,6 +158,9 @@ func (a *pgEngineAdapters) AcquireRiskReducingFence(ctx context.Context, execNet
 			return copy_engine.LeaseHandle{}, copy_engine.ErrFenceLost
 		}
 		return copy_engine.LeaseHandle{}, fmt.Errorf("acquire risk reducing fence: %w", err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(row.LeaseOwner), strings.TrimSpace(ownerID)) {
+		return copy_engine.LeaseHandle{}, copy_engine.ErrFenceBusy
 	}
 	var exp time.Time
 	if row.LeaseExpiresAt != nil {
@@ -346,6 +350,33 @@ func (a *pgEngineAdapters) ListActiveSubscriptionsBySignalWhale(ctx context.Cont
 	if err != nil {
 		return nil, fmt.Errorf("list active subscriptions: %w", err)
 	}
+	return fromPGSubscriptions(rows)
+}
+
+func (a *pgEngineAdapters) ListRiskReducingSubscriptionsBySignalWhale(ctx context.Context, signalNetwork copy_engine.Network, whaleAddr string) ([]copy_engine.SubscriptionView, error) {
+	rows, err := a.store.ListRiskReducingSubscriptionsBySignalWhale(ctx, string(signalNetwork), strings.ToLower(strings.TrimSpace(whaleAddr)))
+	if err != nil {
+		return nil, fmt.Errorf("list risk reducing subscriptions: %w", err)
+	}
+	return fromPGSubscriptions(rows)
+}
+
+func (a *pgEngineAdapters) GetSubscriptionByID(ctx context.Context, subscriptionID string) (copy_engine.SubscriptionView, bool, error) {
+	row, err := a.store.GetSubscriptionByID(ctx, strings.TrimSpace(subscriptionID))
+	if err != nil {
+		if pg.IsNotFound(err) {
+			return copy_engine.SubscriptionView{}, false, nil
+		}
+		return copy_engine.SubscriptionView{}, false, fmt.Errorf("get subscription by id: %w", err)
+	}
+	list, err := fromPGSubscriptions([]pg.EngineSubscription{row})
+	if err != nil {
+		return copy_engine.SubscriptionView{}, false, err
+	}
+	return list[0], true, nil
+}
+
+func fromPGSubscriptions(rows []pg.EngineSubscription) ([]copy_engine.SubscriptionView, error) {
 	out := make([]copy_engine.SubscriptionView, len(rows))
 	for i := range rows {
 		var routes map[string]copy_engine.IsolatedAccountRoute
@@ -556,9 +587,17 @@ func (a *pgEngineAdapters) RetryOrEscalateReclaimTask(ctx context.Context, taskI
 	return fromPGReclaimTask(row), nil
 }
 
+func normalizeOutboxEventID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if _, err := uuid.Parse(trimmed); err == nil {
+		return trimmed
+	}
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(trimmed)).String()
+}
+
 func (a *pgEngineAdapters) EnqueueOutbox(ctx context.Context, eventID, streamName, subject, contentType string, payload []byte) error {
 	if _, err := a.store.InsertMsgOutbox(ctx, pg.InsertMsgOutboxParams{
-		EventID:           eventID,
+		EventID:           normalizeOutboxEventID(eventID),
 		StreamName:        streamName,
 		Subject:           subject,
 		ContractDigest:    a.contractDigest,

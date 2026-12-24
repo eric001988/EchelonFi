@@ -643,9 +643,16 @@ function mapSubscriptionStatus(raw: string | undefined): "active" | "paused" | "
 
 export async function fetchMySubscriptions(
   accessToken: string,
+  executionNetwork?: "mainnet" | "testnet",
 ): Promise<readonly ActiveCopySubscription[]> {
+  const execFilter =
+    executionNetwork === "mainnet"
+      ? "NETWORK_MODE_MAINNET"
+      : executionNetwork === "testnet"
+        ? "NETWORK_MODE_TESTNET"
+        : undefined;
   const resp = await callRpc<
-    { pagination: { pageSize: number } },
+    { pagination: { pageSize: number }; executionNetworkFilter?: string },
     {
       subscriptions?: Array<{
         subscriptionId?: string;
@@ -665,7 +672,11 @@ export async function fetchMySubscriptions(
         createdAtMs?: string | number;
       }>;
     }
-  >(APP_COPY_ROUTES.listSubscriptions, { pagination: { pageSize: 20 } }, accessToken);
+  >(
+    APP_COPY_ROUTES.listSubscriptions,
+    { pagination: { pageSize: 20 }, ...(execFilter ? { executionNetworkFilter: execFilter } : {}) },
+    accessToken,
+  );
 
   return (resp.subscriptions ?? []).map((sub) => {
     const bpsRaw = Number(sub.maxOpenSlippageBps ?? 50);
@@ -694,9 +705,19 @@ export async function fetchMySubscriptions(
   });
 }
 
-export async function fetchMyOrders(accessToken: string): Promise<readonly CopyOperationRecord[]> {
+export async function fetchMyOrders(
+  accessToken: string,
+  executionNetwork?: "mainnet" | "testnet",
+  traderBySubId?: ReadonlyMap<string, string>,
+): Promise<readonly CopyOperationRecord[]> {
+  const execFilter =
+    executionNetwork === "mainnet"
+      ? "NETWORK_MODE_MAINNET"
+      : executionNetwork === "testnet"
+        ? "NETWORK_MODE_TESTNET"
+        : undefined;
   const resp = await callRpc<
-    { pagination: { pageSize: number } },
+    { pagination: { pageSize: number }; executionNetworkFilter?: string },
     {
       orders?: Array<{
         orderId?: string;
@@ -715,7 +736,11 @@ export async function fetchMyOrders(accessToken: string): Promise<readonly CopyO
         createdAtMs?: string | number;
       }>;
     }
-  >(APP_COPY_ROUTES.listOrders, { pagination: { pageSize: 50 } }, accessToken);
+  >(
+    APP_COPY_ROUTES.listOrders,
+    { pagination: { pageSize: 50 }, ...(execFilter ? { executionNetworkFilter: execFilter } : {}) },
+    accessToken,
+  );
 
   return (resp.orders ?? []).map((ord, idx): CopyOperationRecord => {
     const price = Number(ord.avgFillPx || ord.limitPx || 0);
@@ -732,11 +757,13 @@ export async function fetchMyOrders(accessToken: string): Promise<readonly CopyO
     const legRaw = (ord.leg ?? "OPEN").toUpperCase();
     const leg: CopyOperationRecord["leg"] =
       legRaw === "CLOSE" ? "CLOSE" : legRaw === "REDUCE" ? "REDUCE" : "OPEN";
+    const subId = ord.subscriptionId ?? "";
+    const whaleAddr = traderBySubId?.get(subId) ?? "";
 
     return {
       id: ord.orderId ?? `ord-${idx}`,
-      subscriptionId: ord.subscriptionId ?? "",
-      traderAddress: ord.accountAddr ?? "",
+      subscriptionId: subId,
+      traderAddress: whaleAddr || ord.accountAddr || "",
       coin: ord.coin ?? "--",
       side: (ord.side ?? "").toUpperCase().includes("SELL") ? "SELL" : "BUY",
       leg,
@@ -750,6 +777,34 @@ export async function fetchMyOrders(accessToken: string): Promise<readonly CopyO
       decisionId: ord.decisionId || undefined,
     };
   });
+}
+
+export async function fetchMyRealizedPnlUsd(
+  accessToken: string,
+  executionNetwork?: "mainnet" | "testnet",
+): Promise<number> {
+  const execFilter =
+    executionNetwork === "mainnet"
+      ? "NETWORK_MODE_MAINNET"
+      : executionNetwork === "testnet"
+        ? "NETWORK_MODE_TESTNET"
+        : undefined;
+  const resp = await callRpc<
+    { pagination: { pageSize: number }; executionNetworkFilter?: string },
+    { allocations?: Array<{ executionNetwork?: string; realizedPnlUsdc?: string }> }
+  >(
+    APP_COPY_ROUTES.listPositionAllocations,
+    { pagination: { pageSize: 100 }, ...(execFilter ? { executionNetworkFilter: execFilter } : {}) },
+    accessToken,
+  );
+  return (resp.allocations ?? []).reduce((sum, a) => {
+    const net = (a.executionNetwork ?? "").toLowerCase();
+    if (executionNetwork && net && !net.includes(executionNetwork)) {
+      return sum;
+    }
+    const v = Number(a.realizedPnlUsdc ?? 0);
+    return Number.isFinite(v) ? sum + v : sum;
+  }, 0);
 }
 
 export async function createCopySubscription(

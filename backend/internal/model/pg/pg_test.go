@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,9 @@ func openTestStore(t *testing.T) *Store {
 	defer cancel()
 
 	cfg := LoadConfigFromEnv()
+	if testDSN := strings.TrimSpace(os.Getenv("PG_TEST_DSN")); testDSN != "" {
+		cfg.DSN = testDSN
+	}
 	store, err := Open(ctx, cfg)
 	if err != nil {
 		t.Skipf("postgres unavailable at %s: %v", cfg.DSN, err)

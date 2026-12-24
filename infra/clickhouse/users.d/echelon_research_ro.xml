@@ -9,7 +9,7 @@
     <profiles>
         <research_ro>
             <readonly>1</readonly>
-            <max_memory_usage>1000000000</max_memory_usage>
+            <max_memory_usage>3000000000</max_memory_usage>
             <max_execution_time>30</max_execution_time>
         </research_ro>
     </profiles>

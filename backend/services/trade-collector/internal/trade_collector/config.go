@@ -55,7 +55,7 @@ const (
 	// DefaultCandleConcurrency 为 K 线同步与历史回补的受控并发协程数。
 	DefaultCandleConcurrency = 6
 	// DefaultHistoryBackfillDays 为历史 K 线深度滚动回补目标天数（0 表示关闭）。
-	DefaultHistoryBackfillDays = 90
+	DefaultHistoryBackfillDays = 180
 	// DefaultHistoryBackfillCoinsPerCycle 为每轮滚动历史回补的最大任务数。
 	DefaultHistoryBackfillCoinsPerCycle = 10
 	// DefaultCandleWriteBatchRows 为 ClickHouse candles 单批写入最大行数（控制内存峰值）。

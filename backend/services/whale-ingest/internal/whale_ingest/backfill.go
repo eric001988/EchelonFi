@@ -203,18 +203,21 @@ func (b *GapBackfiller) ProcessOne(ctx context.Context, req BackfillRequest) err
 		}
 		return joined
 	}
-	if maxTS > 0 {
-		var advErr error
-		if ext, ok := b.store.(interface {
-			AdvanceWatermarkWithDelta(ctx context.Context, key WhaleKey, syncedTimeMs, delta int64) error
-		}); ok {
-			advErr = ext.AdvanceWatermarkWithDelta(ctx, req.Key, maxTS, persistedCount)
-		} else {
-			advErr = b.store.AdvanceWatermark(ctx, req.Key, maxTS)
-		}
-		if advErr != nil {
-			return fmt.Errorf("advance watermark after backfill for %s: %w", req.Key.WhaleAddress, advErr)
-		}
+	advTS := maxTS
+	if advTS <= 0 {
+		// 整窗无错误但无新成交时仍推进水位清除历史 failed 状态，避免僵尸地址永不恢复 ok。
+		advTS = max(req.ToTimeMs-5000, 1)
+	}
+	var advErr error
+	if ext, ok := b.store.(interface {
+		AdvanceWatermarkWithDelta(ctx context.Context, key WhaleKey, syncedTimeMs, delta int64) error
+	}); ok {
+		advErr = ext.AdvanceWatermarkWithDelta(ctx, req.Key, advTS, persistedCount)
+	} else {
+		advErr = b.store.AdvanceWatermark(ctx, req.Key, advTS)
+	}
+	if advErr != nil {
+		return fmt.Errorf("advance watermark after backfill for %s: %w", req.Key.WhaleAddress, advErr)
 	}
 	return nil
 }

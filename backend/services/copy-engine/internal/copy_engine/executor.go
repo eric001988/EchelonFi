@@ -417,7 +417,9 @@ func (e *Executor) ExecuteRiskReducing(
 	execAcctID, execAddr, isolated := sub.ResolveExecutionAccount(sig.Coin)
 
 	// 可选平仓延期重询与连续 3 次否决强制平仓保护。
-	if e.closeVeto != nil && e.vetoCounter != nil {
+	// 手动强平与风控熔断绝不进入延迟否决策略，确保逃命通道绝对畅通。
+	allowVeto := sig.Kind != RiskReducingManualClose && sig.Kind != RiskReducingCircuitBreak
+	if allowVeto && e.closeVeto != nil && e.vetoCounter != nil {
 		deferClose, reason, vErr := e.closeVeto.ShouldDeferClose(ctx, sig, sub)
 		if vErr != nil {
 			e.logger.Warn("close veto check error, forcing close proceed",
@@ -558,12 +560,44 @@ func (e *Executor) ExecuteRiskReducing(
 	})
 	if persistErr != nil {
 		if errors.Is(persistErr, ErrOrderAlreadyExists) {
-			return FullyClosed{
-				orderID:          cloid,
-				ExecutionNetwork: sub.ExecutionNetwork,
-				AccountAddr:      execAddr,
-				Coin:             sig.Coin,
-			}, nil
+			existing, getErr := e.orders.GetOrderByCloid(ctx, cloid)
+			if getErr != nil {
+				return nil, fmt.Errorf("fetch existing risk reducing order %s: %w", cloid, getErr)
+			}
+			switch existing.Status {
+			case OrderStatusSubmitting, OrderStatusSubmittedPendingVerify:
+				st, recErr := e.RecoverPendingVerify(ctx, existing, lease)
+				if recErr != nil {
+					return nil, fmt.Errorf("recover pending risk reducing order %s: %w", cloid, recErr)
+				}
+				if st == OrderStatusFilled {
+					return FullyClosed{
+						orderID:          existing.ID,
+						ExecutionNetwork: sub.ExecutionNetwork,
+						AccountAddr:      execAddr,
+						Coin:             sig.Coin,
+					}, nil
+				}
+				return nil, fmt.Errorf("risk reducing order %s ended as %s, retrying", cloid, st)
+			case OrderStatusFilled:
+				// 二次确认链上是否已归零，若仍存在仓位则走递增 seq 重试平仓。
+				return FullyClosed{
+					orderID:          existing.ID,
+					ExecutionNetwork: sub.ExecutionNetwork,
+					AccountAddr:      execAddr,
+					Coin:             sig.Coin,
+				}, nil
+			default:
+				// 若旧单为 EXPIRED_SAFE / REJECTED / CANCELED / ABORTED_SUPERSEDED 且当前链上仍有持仓，
+				// 用递增重试序号派生新 cloid 重新提交，绝不误报 FullyClosed 吞掉平仓单！
+				retrySeq := sig.LegSeq + 1
+				if retrySeq <= 5 {
+					retrySig := sig
+					retrySig.LegSeq = retrySeq
+					return e.ExecuteRiskReducing(ctx, retrySig, sub, lease)
+				}
+				return nil, fmt.Errorf("risk reducing order %s stuck in %s after retries", cloid, existing.Status)
+			}
 		}
 		return nil, persistErr
 	}
@@ -623,6 +657,10 @@ func (e *Executor) ExecuteRiskReducing(
 		ErrorMessage:   resp.ErrorMsg,
 	}); casErr != nil {
 		return nil, fmt.Errorf("advance risk reducing order status: %w", casErr)
+	}
+	// reduceOnly 逃命单遇限流拒单或 IOC 0 成交取消时，严禁静默落入“重挂止损”并 Ack 吞单，必须返回可重试错误。
+	if resp.FilledSz.LessThanOrEqual(decimal.Zero) && (nextStatus == OrderStatusRejected || nextStatus == OrderStatusCanceled) {
+		return nil, fmt.Errorf("risk reducing order %s zero-fill status=%s: %s", cloid, nextStatus, resp.ErrorMsg)
 	}
 
 	// 计算平仓后真实剩余仓位。

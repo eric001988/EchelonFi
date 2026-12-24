@@ -335,7 +335,10 @@ func (w *Worker) takeBatch(limit int) []pendingEntry {
 	n := min(limit, len(w.buf))
 	batch := make([]pendingEntry, n)
 	copy(batch, w.buf[:n])
-	w.buf = w.buf[n:]
+	clear(w.buf[:n])
+	remaining := copy(w.buf, w.buf[n:])
+	clear(w.buf[remaining:])
+	w.buf = w.buf[:remaining]
 	w.metrics.Buffered.Set(int64(len(w.buf)))
 	return batch
 }

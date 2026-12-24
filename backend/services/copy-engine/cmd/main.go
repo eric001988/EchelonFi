@@ -41,7 +41,7 @@ func main() {
 	hbCtx, hbCancel := context.WithCancel(context.Background())
 	defer hbCancel()
 	valkey.StartHeartbeatLoop(hbCtx, service, "dual_lane_exec", 15*time.Second, func() valkey.TaskHeartbeat {
-		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "快慢双轨监听 (urgent:16 / open:8) 与止损自愈"}
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "极速减仓与开仓双轨监听及止损自愈"}
 	})
 
 	instanceID := config.String("COPY_ENGINE_INSTANCE_ID", service+"-1")

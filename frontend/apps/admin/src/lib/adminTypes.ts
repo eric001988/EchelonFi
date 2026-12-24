@@ -1,4 +1,11 @@
-export type AdminModuleId = "overview" | "revenue" | "pipeline" | "radar" | "ops";
+export type AdminModuleId =
+  | "overview"
+  | "revenue"
+  | "copytrade"
+  | "backtest"
+  | "pipeline"
+  | "radar"
+  | "ops";
 
 export type ServiceHealthCode = "healthy" | "degraded" | "draining" | "unavailable" | "unspecified";
 
@@ -279,6 +286,16 @@ export interface BuilderFeeConfigView {
   readonly activatedAtMs: number;
 }
 
+export interface BuilderAddressRewardView {
+  readonly address: string;
+  readonly isActive: boolean;
+  readonly claimedRewardsUsdc: string;
+  readonly unclaimedRewardsUsdc: string;
+  readonly builderRewardsUsdc: string;
+  readonly accountValueUsdc: string;
+  readonly reconcileError: string;
+}
+
 export interface NetworkBusinessSummaryView {
   readonly executionNetwork: NetworkModeLabel;
   readonly executionsSyncReady: boolean;
@@ -301,6 +318,7 @@ export interface NetworkBusinessSummaryView {
   readonly approvalApprovedLegacy: number;
   readonly approvalUnapproved: number;
   readonly totalOrderCount: number;
+  readonly addressRewards: readonly BuilderAddressRewardView[];
 }
 
 export interface BusinessOverviewView {
@@ -472,6 +490,144 @@ export interface PagedResult<T> {
   readonly nextCursor: string;
 }
 
+export interface CopyTradeAssetSummaryView {
+  readonly activeSubscriptions: number;
+  readonly totalSubscriptions: number;
+  readonly totalSignals: number;
+  readonly totalOrders: number;
+  readonly filledOrders: number;
+  readonly failedOrRejectedOrders: number;
+  readonly totalExecutions: number;
+  readonly totalVolumeUsdc: string;
+  readonly totalBuilderFeeUsdc: string;
+}
+
+export interface AdminSubscriptionView {
+  readonly id: string;
+  readonly userWallet: string;
+  readonly copyAccountAddress: string;
+  readonly whaleAddress: string;
+  readonly signalNetwork: string;
+  readonly executionNetwork: string;
+  readonly status: string;
+  readonly copyMode: string;
+  readonly followDirection: string;
+  readonly fixedMarginUsdc: string;
+  readonly proportionalRatio: string;
+  readonly maxLeverage: number;
+  readonly riskPreference: string;
+  readonly decisionEnabled: boolean;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface AdminSignalView {
+  readonly id: string;
+  readonly signalNetwork: string;
+  readonly whaleAddress: string;
+  readonly coin: string;
+  readonly signalKind: string;
+  readonly side: string;
+  readonly whalePx: string;
+  readonly whaleSz: string;
+  readonly dispatchLane: string;
+  readonly dispatchStatus: string;
+  readonly signalTimeMs: number;
+  readonly createdAtMs: number;
+}
+
+export interface AdminOrderView {
+  readonly id: string;
+  readonly subscriptionId: string;
+  readonly signalId: string;
+  readonly userWallet: string;
+  readonly executionNetwork: string;
+  readonly accountAddr: string;
+  readonly coin: string;
+  readonly leg: string;
+  readonly side: string;
+  readonly orderType: string;
+  readonly reduceOnly: boolean;
+  readonly limitPx: string;
+  readonly requestedSz: string;
+  readonly filledSz: string;
+  readonly avgFillPx: string;
+  readonly status: string;
+  readonly decisionId: string;
+  readonly errorCode: string;
+  readonly errorMessage: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface AdminExecutionView {
+  readonly id: string;
+  readonly orderId: string;
+  readonly subscriptionId: string;
+  readonly executionNetwork: string;
+  readonly accountAddr: string;
+  readonly coin: string;
+  readonly side: string;
+  readonly px: string;
+  readonly sz: string;
+  readonly feeUsdc: string;
+  readonly builderFeeUsdc: string;
+  readonly hlTid: number;
+  readonly executedAtMs: number;
+}
+
+export interface CopyTradeOverviewView {
+  readonly summary: CopyTradeAssetSummaryView;
+  readonly subscriptions: readonly AdminSubscriptionView[];
+  readonly signals: readonly AdminSignalView[];
+  readonly orders: readonly AdminOrderView[];
+  readonly executions: readonly AdminExecutionView[];
+  readonly observedAtMs: number;
+}
+
+export interface BacktestAssetSummaryView {
+  readonly totalJobs: number;
+  readonly runningJobs: number;
+  readonly queuedJobs: number;
+  readonly completedJobs: number;
+  readonly failedJobs: number;
+  readonly cancelledJobs: number;
+  readonly totalJobEvents: number;
+  readonly totalPromptCacheEntries: number;
+}
+
+export interface AdminBacktestJobView {
+  readonly jobId: string;
+  readonly userId: string;
+  readonly userWallet: string;
+  readonly name: string;
+  readonly network: string;
+  readonly datasetSplit: string;
+  readonly status: string;
+  readonly windowStartMs: number;
+  readonly windowEndMs: number;
+  readonly progressPct: string;
+  readonly processedEvents: number;
+  readonly totalEventsEst: number;
+  readonly ownerInstanceId: string;
+  readonly configSnapshotJson: string;
+  readonly summaryMetricsJson: string;
+  readonly errorMessage: string;
+  readonly startedAtMs: number;
+  readonly completedAtMs: number;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface BacktestAssetsPageView {
+  readonly summary: BacktestAssetSummaryView;
+  readonly jobs: readonly AdminBacktestJobView[];
+  readonly totalCount: number;
+  readonly hasMore: boolean;
+  readonly nextCursor: string;
+  readonly observedAtMs: number;
+}
+
 export interface AdminSnapshot {
   readonly services: readonly ServiceStatusView[];
   readonly disks: readonly DiskWatermarkView[];
@@ -496,6 +652,8 @@ export interface AdminSnapshot {
   readonly radarFunnel?: RadarFunnelView | null;
   readonly radarCandidatesPage?: PagedResult<RadarCandidateAdminView>;
   readonly radarPoolEventsPage?: PagedResult<RadarPoolEventView>;
+  readonly copyTradeOverview?: CopyTradeOverviewView | null;
+  readonly backtestAssetsPage?: BacktestAssetsPageView | null;
   readonly observedAtMs: number;
 }
 

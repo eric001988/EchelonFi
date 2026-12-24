@@ -125,7 +125,11 @@ func ParseAuditMessage(msg mq.Message, nowMs int64) (UserOperationLog, bool, err
 		rec.AfterStateJSON = "{}"
 	}
 	if strings.TrimSpace(rec.ContextJSON) == "" {
-		rec.ContextJSON = "{}"
+		if hasUnmappedAuditFields(payload) {
+			rec.ContextJSON = strings.TrimSpace(string(payload))
+		} else {
+			rec.ContextJSON = "{}"
+		}
 	}
 	if strings.TrimSpace(rec.ActorSource) == "" {
 		rec.ActorSource = "web_panel"
@@ -141,6 +145,26 @@ func ParseAuditMessage(msg mq.Message, nowMs int64) (UserOperationLog, bool, err
 		rec.IngestedAtMs = nowMs
 	}
 	return rec, hasUnknown, nil
+}
+
+var knownAuditFields = map[string]struct{}{
+	"event_id": {}, "user_id": {}, "copy_account_address": {}, "subscription_id": {},
+	"network": {}, "operation_type": {}, "target_entity_type": {}, "target_entity_id": {},
+	"before_state_json": {}, "after_state_json": {}, "context_json": {}, "actor_source": {},
+	"event_time_ms": {}, "ingested_at_ms": {},
+}
+
+func hasUnmappedAuditFields(payload []byte) bool {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return false
+	}
+	for k := range m {
+		if _, ok := knownAuditFields[k]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 func deriveOperationType(subject string) string {

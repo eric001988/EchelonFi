@@ -111,9 +111,16 @@ func (h *authPublicHandler) Logout(ctx context.Context, req *connect.Request[pub
 		rawAuth := strings.TrimSpace(req.Header().Get("Authorization"))
 		if strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
 			token := strings.TrimSpace(rawAuth[len("bearer "):])
-			if claims, err := h.gw.verifier.Verify(ctx, token); err == nil && claims.JTI != "" {
-				if revErr := h.gw.revoker.RevokeToken(ctx, claims.JTI, claims.ExpiresAt); revErr == nil {
-					revoked = true
+			if claims, err := h.gw.verifier.Verify(ctx, token); err == nil {
+				if claims.JTI != "" {
+					if revErr := h.gw.revoker.RevokeToken(ctx, claims.JTI, claims.ExpiresAt); revErr == nil {
+						revoked = true
+					}
+				}
+				if claims.SessionID != "" {
+					if revErr := h.gw.revoker.RevokeToken(ctx, "sid:"+claims.SessionID, now.Add(7*24*time.Hour)); revErr == nil {
+						revoked = true
+					}
 				}
 			}
 		}
@@ -262,25 +269,58 @@ func (h *intelPublicHandler) ListMacroIndices(ctx context.Context, req *connect.
 		rows = append(rows, part...)
 	}
 	points := make([]*public.MacroIndexPoint, 0, len(rows))
-	prevByKey := make(map[string]float64)
-	for _, r := range rows {
-		change := "0"
-		if prev, ok := prevByKey[r.IndexName]; ok {
-			change = strconv.FormatFloat(r.ValueNum-prev, 'f', 4, 64)
+	if len(req.Msg.GetIndexKeys()) == 0 {
+		latestByKey := make(map[string]ch.IntelMacroIndexRow)
+		prevByKey := make(map[string]ch.IntelMacroIndexRow)
+		orderKeys := make([]string, 0)
+		for _, r := range rows {
+			if _, exists := latestByKey[r.IndexName]; !exists {
+				latestByKey[r.IndexName] = r
+				orderKeys = append(orderKeys, r.IndexName)
+			} else if _, hasPrev := prevByKey[r.IndexName]; !hasPrev {
+				prevByKey[r.IndexName] = r
+			}
 		}
-		prevByKey[r.IndexName] = r.ValueNum
-		display := r.IndexName
-		if r.Classification != "" {
-			display = r.IndexName + " (" + r.Classification + ")"
+		for _, k := range orderKeys {
+			r := latestByKey[k]
+			change := "0"
+			if prev, ok := prevByKey[k]; ok {
+				change = strconv.FormatFloat(r.ValueNum-prev.ValueNum, 'f', 2, 64)
+			}
+			display := r.IndexName
+			if r.Classification != "" {
+				display = r.IndexName + " (" + r.Classification + ")"
+			}
+			points = append(points, &public.MacroIndexPoint{
+				IndexKey:               r.IndexName,
+				DisplayName:            display,
+				Value:                  strconv.FormatFloat(r.ValueNum, 'f', 2, 64),
+				ChangeValue:            change,
+				PublishedAtMs:          r.PublishedAtMs,
+				EffectiveAvailableAtMs: r.EffectiveAvailableAtMs,
+			})
 		}
-		points = append(points, &public.MacroIndexPoint{
-			IndexKey:               r.IndexName,
-			DisplayName:            display,
-			Value:                  strconv.FormatFloat(r.ValueNum, 'f', 4, 64),
-			ChangeValue:            change,
-			PublishedAtMs:          r.PublishedAtMs,
-			EffectiveAvailableAtMs: r.EffectiveAvailableAtMs,
-		})
+	} else {
+		prevByKey := make(map[string]float64)
+		for _, r := range rows {
+			change := "0"
+			if prev, ok := prevByKey[r.IndexName]; ok {
+				change = strconv.FormatFloat(r.ValueNum-prev, 'f', 4, 64)
+			}
+			prevByKey[r.IndexName] = r.ValueNum
+			display := r.IndexName
+			if r.Classification != "" {
+				display = r.IndexName + " (" + r.Classification + ")"
+			}
+			points = append(points, &public.MacroIndexPoint{
+				IndexKey:               r.IndexName,
+				DisplayName:            display,
+				Value:                  strconv.FormatFloat(r.ValueNum, 'f', 4, 64),
+				ChangeValue:            change,
+				PublishedAtMs:          r.PublishedAtMs,
+				EffectiveAvailableAtMs: r.EffectiveAvailableAtMs,
+			})
+		}
 	}
 	return connect.NewResponse(&public.ListMacroIndicesResponse{
 		Points:     points,

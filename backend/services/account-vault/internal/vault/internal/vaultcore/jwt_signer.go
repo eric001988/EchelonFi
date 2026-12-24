@@ -314,6 +314,9 @@ func (s *JWTSigner) VerifyAccessToken(tokenStr string, now time.Time) (*AccessCl
 		}
 		return nil, ErrInvalidJWT
 	}
+	if !strings.EqualFold(strings.TrimSpace(parsed.TokenType), "access") {
+		return nil, fmt.Errorf("%w: access token required", ErrInvalidJWT)
+	}
 
 	exp := time.Time{}
 	if parsed.ExpiresAt != nil {

@@ -60,6 +60,8 @@ export const ADMIN_OPS_ROUTES = {
   getBusinessOverview: "/echelon.admin.OpsAdminService/GetBusinessOverview",
   updateBuilderFeeConfig: "/echelon.admin.OpsAdminService/UpdateBuilderFeeConfig",
   getRuntimeActivity: "/echelon.admin.OpsAdminService/GetRuntimeActivity",
+  getCopyTradeOverview: "/echelon.admin.OpsAdminService/GetCopyTradeOverview",
+  listBacktestAssets: "/echelon.admin.OpsAdminService/ListBacktestAssets",
   watchJobLogs: "/echelon.admin.OpsAdminService/WatchJobLogs",
 } as const;
 
@@ -131,6 +133,8 @@ export const ADMIN_SERVICES = {
       ackAlertEvent: { path: ADMIN_OPS_ROUTES.ackAlertEvent, kind: "unary" },
       forceRotateAgent: { path: ADMIN_OPS_ROUTES.forceRotateAgent, kind: "unary" },
       getSystemStatus: { path: ADMIN_OPS_ROUTES.getSystemStatus, kind: "unary" },
+      getCopyTradeOverview: { path: ADMIN_OPS_ROUTES.getCopyTradeOverview, kind: "unary" },
+      listBacktestAssets: { path: ADMIN_OPS_ROUTES.listBacktestAssets, kind: "unary" },
       watchJobLogs: { path: ADMIN_OPS_ROUTES.watchJobLogs, kind: "server_streaming" },
     },
   },

@@ -16,8 +16,8 @@ import (
 
 	"echelonfi/internal/model/envelope"
 	"echelonfi/internal/model/mq"
+	"echelonfi/internal/model/pg"
 	"echelonfi/internal/platform/metrics"
-	"github.com/jackc/pgx/v5"
 )
 
 type fakeConfigLoader struct {
@@ -554,7 +554,7 @@ func (f *fakeIntelLoaderWithRTC) GetActiveRuntimeConfigJSON(_ context.Context, _
 type conflictOutboxWriter struct{}
 
 func (conflictOutboxWriter) InsertOutboxEvent(_ context.Context, _ OutboxEvent) error {
-	return pgx.ErrNoRows
+	return pg.ErrNotFound
 }
 
 func TestIntelWorker_HotReloadConcurrencyFromDB(t *testing.T) {
@@ -587,5 +587,25 @@ func TestIntelWorker_HotReloadConcurrencyFromDB(t *testing.T) {
 	pubCount, pubErr := w.publishIngestedEvents(context.Background(), []IntelIngestedEvent{{ItemID: "dup-1", EventCategory: categoryNone}})
 	if pubErr != nil || pubCount != 0 || w.mDedup.Load() != 1 {
 		t.Fatalf("expected outbox conflict skipped cleanly, pub=%d dedup=%d err=%v", pubCount, w.mDedup.Load(), pubErr)
+	}
+}
+
+func TestSafeRedirectAndCGNATBlock(t *testing.T) {
+	if _, err := ValidateSourceURL("http://100.64.0.1/feed", false); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected CGNAT 100.64.0.1 blocked, got %v", err)
+	}
+	check := newSafeCheckRedirect(false)
+	prevReq, _ := http.NewRequest(http.MethodGet, "https://example.com/rss", nil)
+	nextLocal, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:28222/jsz", nil)
+	if err := check(nextLocal, []*http.Request{prevReq}); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected redirect to loopback blocked, got %v", err)
+	}
+	nextHTTP, _ := http.NewRequest(http.MethodGet, "http://example.com/rss2", nil)
+	if err := check(nextHTTP, []*http.Request{prevReq}); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected https->http downgrade blocked, got %v", err)
+	}
+	nextOK, _ := http.NewRequest(http.MethodGet, "https://news.example.com/feed", nil)
+	if err := check(nextOK, []*http.Request{prevReq}); err != nil {
+		t.Fatalf("expected valid https redirect allowed, got %v", err)
 	}
 }

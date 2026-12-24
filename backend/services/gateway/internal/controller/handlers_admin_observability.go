@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -204,6 +206,53 @@ func fetchBuilderChainReconcile(ctx context.Context, execNet, builderAddr string
 	return res
 }
 
+func (h *opsAdminHandler) collectPlatformBuilderAddresses(ctx context.Context, net string, activeCfg builderFeeConfigJSON) []string {
+	seen := make(map[string]struct{}, 4)
+	out := make([]string, 0, 4)
+	add := func(raw string) {
+		addr := strings.ToLower(strings.TrimSpace(raw))
+		if len(addr) != 42 || !strings.HasPrefix(addr, "0x") {
+			return
+		}
+		if _, dup := seen[addr]; dup {
+			return
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	add(activeCfg.ActiveAddress)
+	for _, p := range activeCfg.PreviousAddresses {
+		add(p)
+	}
+	if h.gw.deps.PG != nil {
+		if rows, err := h.gw.deps.PG.ListRuntimeConfigsFiltered(ctx, "engine.builder_fee."+net, false, 100, 0); err == nil {
+			for i := range rows {
+				var histCfg builderFeeConfigJSON
+				if json.Unmarshal(rows[i].ValueJSON, &histCfg) != nil {
+					continue
+				}
+				add(histCfg.ActiveAddress)
+				for _, p := range histCfg.PreviousAddresses {
+					add(p)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func parseDecOrZero(raw string) decimal.Decimal {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return decimal.Zero
+	}
+	d, err := decimal.NewFromString(s)
+	if err != nil {
+		return decimal.Zero
+	}
+	return d
+}
+
 func (h *opsAdminHandler) buildNetworkBusinessSummary(ctx context.Context, net string, since time.Time) *admin.NetworkBusinessSummary {
 	protoNet := parseNetworkMode(net)
 	sum := &admin.NetworkBusinessSummary{
@@ -232,9 +281,9 @@ func (h *opsAdminHandler) buildNetworkBusinessSummary(ctx context.Context, net s
 		sum.UniqueActiveAccounts = uint64(max(sub.UniqueActiveAccounts, 0))
 		sum.ConfiguredMarginUsdc = sub.ConfiguredMarginUsdc.StringFixed(2)
 	}
+	var parsed builderFeeConfigJSON
 	cfgRow, err := h.gw.deps.PG.GetActiveRuntimeConfig(ctx, "engine.builder_fee."+net)
 	if err == nil {
-		var parsed builderFeeConfigJSON
 		_ = json.Unmarshal(cfgRow.ValueJSON, &parsed)
 		var actMs int64
 		if cfgRow.ActivatedAt != nil {
@@ -252,28 +301,68 @@ func (h *opsAdminHandler) buildNetworkBusinessSummary(ctx context.Context, net s
 			ActivatedAtMs:     actMs,
 		}
 		if strings.TrimSpace(parsed.ActiveAddress) != "" {
-			rec := fetchBuilderChainReconcile(ctx, net, parsed.ActiveAddress)
-			if rec.claimed != "" {
-				sum.ChainClaimedRewardsUsdc = rec.claimed
-			}
-			if rec.unclaimed != "" {
-				sum.ChainUnclaimedRewardsUsdc = rec.unclaimed
-			}
-			if rec.builderTotal != "" {
-				sum.ChainBuilderRewardsUsdc = rec.builderTotal
-			}
-			if rec.accountValue != "" {
-				sum.BuilderAccountValueUsdc = rec.accountValue
-			}
-			sum.BuilderAbstraction = rec.abstraction
-			sum.BuilderAccountHealthy = rec.healthy
-			sum.ReconcileError = rec.errMsg
 			if cov, cErr := h.gw.deps.PG.GetBuilderApprovalCoverage(ctx, net, parsed.ActiveAddress); cErr == nil {
 				sum.ApprovalApprovedCurrent = uint64(max(cov.ApprovedCurrent, 0))
 				sum.ApprovalApprovedLegacy = uint64(max(cov.ApprovedLegacy, 0))
 				sum.ApprovalUnapproved = uint64(max(cov.Unapproved, 0))
 			}
 		}
+	}
+
+	// 并表汇总该网络下全部历史 + 当前平台收款地址的链上返佣，确保切换收款地址不丢弃任何历史收益。
+	activeAddrLower := strings.ToLower(strings.TrimSpace(parsed.ActiveAddress))
+	addrs := h.collectPlatformBuilderAddresses(ctx, net, parsed)
+	if len(addrs) > 0 {
+		recs := make([]chainBuilderReconcileCache, len(addrs))
+		var wg sync.WaitGroup
+		for i, addr := range addrs {
+			wg.Add(1)
+			go func(idx int, a string) {
+				defer wg.Done()
+				recs[idx] = fetchBuilderChainReconcile(ctx, net, a)
+			}(i, addr)
+		}
+		wg.Wait()
+
+		totalClaimed := decimal.Zero
+		totalUnclaimed := decimal.Zero
+		totalBuilder := decimal.Zero
+		items := make([]*admin.BuilderAddressRewardItem, 0, len(addrs))
+		for i, addr := range addrs {
+			rec := recs[i]
+			cDec := parseDecOrZero(rec.claimed)
+			uDec := parseDecOrZero(rec.unclaimed)
+			bDec := parseDecOrZero(rec.builderTotal)
+			totalClaimed = totalClaimed.Add(cDec)
+			totalUnclaimed = totalUnclaimed.Add(uDec)
+			totalBuilder = totalBuilder.Add(bDec)
+			av := "0"
+			if strings.TrimSpace(rec.accountValue) != "" {
+				av = rec.accountValue
+			}
+			isActive := activeAddrLower != "" && addr == activeAddrLower
+			items = append(items, &admin.BuilderAddressRewardItem{
+				Address:              addr,
+				IsActive:             isActive,
+				ClaimedRewardsUsdc:   cDec.String(),
+				UnclaimedRewardsUsdc: uDec.String(),
+				BuilderRewardsUsdc:   bDec.String(),
+				AccountValueUsdc:     av,
+				ReconcileError:       rec.errMsg,
+			})
+			if isActive {
+				if rec.accountValue != "" {
+					sum.BuilderAccountValueUsdc = rec.accountValue
+				}
+				sum.BuilderAbstraction = rec.abstraction
+				sum.BuilderAccountHealthy = rec.healthy
+				sum.ReconcileError = rec.errMsg
+			}
+		}
+		sum.ChainClaimedRewardsUsdc = totalClaimed.String()
+		sum.ChainUnclaimedRewardsUsdc = totalUnclaimed.String()
+		sum.ChainBuilderRewardsUsdc = totalBuilder.String()
+		sum.AddressRewards = items
 	}
 	return sum
 }
@@ -332,15 +421,24 @@ func (h *opsAdminHandler) UpdateBuilderFeeConfig(ctx context.Context, req *conne
 		}
 	}
 
-	// 3. 校验签名消息绑定字段并恢复管理员主钱包地址
+	// 3. 强解析签名消息全部关键字段并比对请求体 + 校验 timestamp ±5 分钟窗口 + 防重放
 	signMsg := req.Msg.GetAdminSignMessage()
-	if !strings.Contains(strings.ToLower(signMsg), strings.ToLower(net)) ||
-		!strings.Contains(strings.ToLower(signMsg), strings.ToLower(normAddr)) ||
-		!strings.Contains(signMsg, req.Msg.GetExpectedConfigDigest()) {
-		return nil, NewConnectError(connect.CodeInvalidArgument, "sign_message_mismatch", "签名原文必须绑定目标网络、新地址与当前配置摘要", false, reqID)
+	if sErr := validateBuilderFeeSignMessage(signMsg, net, req.Msg.GetEnabled(), normAddr, req.Msg.GetFeeTenthsBps(), req.Msg.GetGraceDays(), req.Msg.GetForceRevokePrevious(), req.Msg.GetExpectedConfigDigest(), time.Now().UTC()); sErr != nil {
+		return nil, NewConnectError(connect.CodeInvalidArgument, "sign_message_mismatch", sErr.Error(), false, reqID)
 	}
 	if sErr := verifyAdminPersonalSign(signMsg, req.Msg.GetAdminSignature(), claims.WalletAddress); sErr != nil {
 		return nil, NewConnectError(connect.CodePermissionDenied, "invalid_admin_signature", sErr.Error(), false, reqID)
+	}
+	if h.gw.deps.Valkey != nil {
+		sigHash := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(req.Msg.GetAdminSignature()))))
+		replayKey := "bf_sig_used:" + hex.EncodeToString(sigHash[:])
+		fresh, rErr := h.gw.deps.Valkey.SetOnceNX(ctx, replayKey, 10*time.Minute)
+		if rErr != nil {
+			return nil, MapError(ctx, rErr)
+		}
+		if !fresh {
+			return nil, NewConnectError(connect.CodePermissionDenied, "signature_replayed", "该签名已被使用，请重新签名确认", false, reqID)
+		}
 	}
 
 	// 4. 主网启用或变更地址时执行链上前置体检（>=100 USDC 且 default 抽象模式）
@@ -459,7 +557,7 @@ func (h *opsAdminHandler) UpdateBuilderFeeConfig(ctx context.Context, req *conne
 			"actor_source":       "admin_gateway",
 			"event_time_ms":      time.Now().UTC().UnixMilli(),
 		})
-		_, _ = h.gw.deps.PG.InsertMsgOutbox(txCtx, pg.InsertMsgOutboxParams{
+		if _, outErr := h.gw.deps.PG.InsertMsgOutbox(txCtx, pg.InsertMsgOutboxParams{
 			EventID:           auditEventID,
 			StreamName:        mq.StreamAuditLog,
 			Subject:           "audit.admin.builder_fee_update",
@@ -468,7 +566,9 @@ func (h *opsAdminHandler) UpdateBuilderFeeConfig(ctx context.Context, req *conne
 			ContentType:       "application/json",
 			HeadersJSON:       []byte("{}"),
 			PayloadPB:         auditPayload,
-		})
+		}); outErr != nil {
+			return fmt.Errorf("insert builder fee audit outbox: %w", outErr)
+		}
 		return nil
 	})
 	if err != nil {
@@ -524,13 +624,16 @@ func fetchNatsStreamsCached(ctx context.Context) []*admin.NatsStreamItem {
 	if monURL == "" {
 		monURL = "http://127.0.0.1:28222"
 	}
+	if !strings.HasPrefix(monURL, "http://") && !strings.HasPrefix(monURL, "https://") {
+		return nil
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, monURL+"/jsz?streams=true&consumers=true", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, monURL+"/jsz?streams=true&consumers=true", nil) //nolint:gosec // NATS_MONITOR_URL 为服务端可信运维环境变量
 	if err != nil {
 		return nil
 	}
-	resp, err := (&http.Client{Timeout: 1500 * time.Millisecond}).Do(req)
+	resp, err := (&http.Client{Timeout: 1500 * time.Millisecond}).Do(req) //nolint:gosec // NATS_MONITOR_URL 为服务端可信运维环境变量
 	if err != nil {
 		return nil
 	}
@@ -577,11 +680,52 @@ func fetchNatsStreamsCached(ctx context.Context) []*admin.NatsStreamItem {
 			out = append(out, item)
 		}
 	}
+	streamOrder := map[string]int{
+		"EXEC_FAST":  0,
+		"CMD_WORK":   1,
+		"EVT_DOMAIN": 2,
+		"AUDIT_LOG":  3,
+		"DLQ_EVENTS": 4,
+	}
+	sort.Slice(out, func(i, j int) bool {
+		oi, oki := streamOrder[out[i].Name]
+		oj, okj := streamOrder[out[j].Name]
+		if oki && okj && oi != oj {
+			return oi < oj
+		}
+		if oki != okj {
+			return oki
+		}
+		return out[i].Name < out[j].Name
+	})
+	for _, s := range out {
+		sort.Slice(s.Consumers, func(i, j int) bool {
+			return s.Consumers[i].Name < s.Consumers[j].Name
+		})
+	}
 	natsJSZMu.Lock()
 	natsJSZItems = append([]*admin.NatsStreamItem(nil), out...)
 	natsJSZAt = time.Now()
 	natsJSZMu.Unlock()
 	return out
+}
+
+// classifyWatermarkPipelineStatus 按失败占比与限流态分级着色：零星偶发重试（<3%）不整条染红。
+func classifyWatermarkPipelineStatus(okCount, failedCount, backoffCount, denom int64) string {
+	if backoffCount > 0 {
+		return "throttled"
+	}
+	if failedCount > 0 {
+		base := max(okCount+failedCount, denom)
+		if okCount > 0 && base > 0 && failedCount*100 < base*3 {
+			return "retrying"
+		}
+		return "degraded"
+	}
+	if okCount > 0 {
+		return "running"
+	}
+	return "idle"
 }
 
 func (h *opsAdminHandler) GetRuntimeActivity(ctx context.Context, _ *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error) {
@@ -666,14 +810,7 @@ func (h *opsAdminHandler) GetRuntimeActivity(ctx context.Context, _ *connect.Req
 
 		addWM := func(key, label, svc, taskType, unit string, denom int64, hasDenom bool) {
 			w := wmMap[taskType]
-			status := "idle"
-			if w.BackoffCount > 0 {
-				status = "throttled"
-			} else if w.FailedCount > 0 {
-				status = "degraded"
-			} else if w.OkCount > 0 {
-				status = "running"
-			}
+			status := classifyWatermarkPipelineStatus(w.OkCount, w.FailedCount, w.BackoffCount, denom)
 			var updMs int64
 			if w.LastUpdatedAt != nil {
 				updMs = w.LastUpdatedAt.UTC().UnixMilli()
@@ -681,6 +818,10 @@ func (h *opsAdminHandler) GetRuntimeActivity(ctx context.Context, _ *connect.Req
 			completed := w.OkCount
 			if !hasDenom {
 				completed = w.TotalRecords
+			}
+			effDenom := denom
+			if hasDenom && effDenom > 0 && completed > effDenom {
+				effDenom = completed
 			}
 			resp.Pipelines = append(resp.Pipelines, &admin.PipelineProgressItem{
 				PipelineKey:    key,
@@ -690,8 +831,8 @@ func (h *opsAdminHandler) GetRuntimeActivity(ctx context.Context, _ *connect.Req
 				Status:         status,
 				Unit:           unit,
 				Completed:      uint64(max(completed, 0)),
-				Denominator:    uint64(max(denom, 0)),
-				HasDenominator: hasDenom && denom > 0,
+				Denominator:    uint64(max(effDenom, 0)),
+				HasDenominator: hasDenom && effDenom > 0,
 				TruncatedCount: uint64(max(w.TruncatedCount, 0)),
 				FailedCount:    uint64(max(w.FailedCount, 0)),
 				LastError:      w.SampleError,
@@ -755,7 +896,11 @@ func (h *opsAdminHandler) GetRuntimeActivity(ctx context.Context, _ *connect.Req
 
 		intelStatus := "running"
 		if intelAgg.FailedCount > 0 {
-			intelStatus = "degraded"
+			if intelAgg.HealthyCount > 0 && intelAgg.FailedCount == 1 && intelAgg.EnabledCount >= 8 {
+				intelStatus = "retrying"
+			} else {
+				intelStatus = "degraded"
+			}
 		}
 		var intelUpd int64
 		if intelAgg.LastSuccessAt != nil {
@@ -1042,4 +1187,294 @@ func (g *Gateway) StartBuilderFeeReconcileLoop(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// validateBuilderFeeSignMessage 严格解析管理员改址 personal_sign 原文并逐字段比对，杜绝子串绕过与过期签名重放。
+func validateBuilderFeeSignMessage(
+	signMsg, net string,
+	enabled bool,
+	normAddr string,
+	feeTenthsBps, graceDays uint32,
+	forceRevoke bool,
+	expectedDigest string,
+	now time.Time,
+) error {
+	fields := make(map[string]string, 10)
+	for _, rawLine := range strings.Split(signMsg, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if idx := strings.IndexByte(line, ':'); idx > 0 {
+			k := strings.ToLower(strings.TrimSpace(line[:idx]))
+			v := strings.TrimSpace(line[idx+1:])
+			fields[k] = v
+		}
+	}
+	if !strings.EqualFold(fields["network"], net) {
+		return fmt.Errorf("签名原文 network 不匹配")
+	}
+	wantEnabled := "false"
+	if enabled {
+		wantEnabled = "true"
+	}
+	if !strings.EqualFold(fields["enabled"], wantEnabled) {
+		return fmt.Errorf("签名原文 enabled 参数不匹配")
+	}
+	if enabled && strings.TrimSpace(fields["active_address"]) == "" {
+		return fmt.Errorf("签名原文缺少 active_address")
+	}
+	if !strings.EqualFold(strings.TrimSpace(fields["active_address"]), strings.TrimSpace(normAddr)) {
+		return fmt.Errorf("签名原文 active_address 与请求不一致")
+	}
+	if fields["fee_tenths_bps"] != strconv.FormatUint(uint64(feeTenthsBps), 10) {
+		return fmt.Errorf("签名原文 fee_tenths_bps 与请求不一致")
+	}
+	if fields["grace_days"] != strconv.FormatUint(uint64(graceDays), 10) {
+		return fmt.Errorf("签名原文 grace_days 与请求不一致")
+	}
+	wantRevoke := "false"
+	if forceRevoke {
+		wantRevoke = "true"
+	}
+	if !strings.EqualFold(fields["force_revoke_previous"], wantRevoke) {
+		return fmt.Errorf("签名原文 force_revoke_previous 与请求不一致")
+	}
+	if expectedDigest == "" || fields["expected_config_digest"] != expectedDigest {
+		return fmt.Errorf("签名原文 expected_config_digest 与请求不一致")
+	}
+	tsRaw := fields["timestamp"]
+	if tsRaw == "" {
+		return fmt.Errorf("签名原文缺少 timestamp")
+	}
+	parsedTS, err := time.Parse(time.RFC3339Nano, tsRaw)
+	if err != nil {
+		return fmt.Errorf("签名原文 timestamp 格式无效")
+	}
+	diff := now.Sub(parsedTS.UTC())
+	if diff < -5*time.Minute || diff > 5*time.Minute {
+		return fmt.Errorf("签名已超过 5 分钟有效期，请重新签名")
+	}
+	return nil
+}
+
+// GetCopyTradeOverview 查询全站跟单实况（汇总 + 订阅/信号/订单/成交回报明细）。
+func (h *opsAdminHandler) GetCopyTradeOverview(ctx context.Context, req *connect.Request[admin.GetCopyTradeOverviewRequest]) (*connect.Response[admin.GetCopyTradeOverviewResponse], error) {
+	nowMs := time.Now().UTC().UnixMilli()
+	resp := &admin.GetCopyTradeOverviewResponse{
+		Summary: &admin.CopyTradeAssetSummary{
+			TotalVolumeUsdc:     "0",
+			TotalBuilderFeeUsdc: "0",
+		},
+		ObservedAtMs: nowMs,
+	}
+	if h.gw.deps.PG == nil {
+		return connect.NewResponse(resp), nil
+	}
+	execNet := networkStringFromProto(req.Msg.GetExecutionNetwork())
+	statusFilter := strings.TrimSpace(req.Msg.GetStatusFilter())
+	query := strings.TrimSpace(req.Msg.GetQuery())
+	limit := int32(req.Msg.GetLimit())
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	if sum, err := h.gw.deps.PG.GetCopyTradeAssetSummary(ctx, execNet); err == nil {
+		resp.Summary = &admin.CopyTradeAssetSummary{
+			ActiveSubscriptions:    uint64(max(sum.ActiveSubscriptions, 0)),
+			TotalSubscriptions:     uint64(max(sum.TotalSubscriptions, 0)),
+			TotalSignals:           uint64(max(sum.TotalSignals, 0)),
+			TotalOrders:            uint64(max(sum.TotalOrders, 0)),
+			FilledOrders:           uint64(max(sum.FilledOrders, 0)),
+			FailedOrRejectedOrders: uint64(max(sum.FailedOrRejectedOrders, 0)),
+			TotalExecutions:        uint64(max(sum.TotalExecutions, 0)),
+			TotalVolumeUsdc:        sum.TotalVolumeUsdc.StringFixed(2),
+			TotalBuilderFeeUsdc:    sum.TotalBuilderFeeUsdc.StringFixed(6),
+		}
+	}
+
+	if subs, err := h.gw.deps.PG.ListAdminSubscriptions(ctx, execNet, statusFilter, query, limit); err == nil {
+		resp.Subscriptions = make([]*admin.AdminSubscriptionItem, 0, len(subs))
+		for _, s := range subs {
+			resp.Subscriptions = append(resp.Subscriptions, &admin.AdminSubscriptionItem{
+				Id:                 s.ID,
+				UserWallet:         s.UserWallet,
+				CopyAccountAddress: s.CopyAccountAddress,
+				WhaleAddress:       s.WhaleAddress,
+				SignalNetwork:      s.SignalNetwork,
+				ExecutionNetwork:   s.ExecutionNetwork,
+				Status:             s.Status,
+				CopyMode:           s.CopyMode,
+				FollowDirection:    s.FollowDirection,
+				FixedMarginUsdc:    s.FixedMarginUsdc.StringFixed(2),
+				ProportionalRatio:  s.ProportionalRatio.String(),
+				MaxLeverage:        uint32(max(s.MaxLeverage, 0)),
+				RiskPreference:     s.RiskPreference,
+				DecisionEnabled:    s.DecisionEnabled,
+				CreatedAtMs:        s.CreatedAt.UTC().UnixMilli(),
+				UpdatedAtMs:        s.UpdatedAt.UTC().UnixMilli(),
+			})
+		}
+	}
+
+	if sigs, err := h.gw.deps.PG.ListAdminSignals(ctx, execNet, query, limit); err == nil {
+		resp.Signals = make([]*admin.AdminSignalItem, 0, len(sigs))
+		for _, sig := range sigs {
+			resp.Signals = append(resp.Signals, &admin.AdminSignalItem{
+				Id:             sig.ID,
+				SignalNetwork:  sig.SignalNetwork,
+				WhaleAddress:   sig.WhaleAddress,
+				Coin:           sig.Coin,
+				SignalKind:     sig.SignalKind,
+				Side:           sig.Side,
+				WhalePx:        sig.WhalePx.String(),
+				WhaleSz:        sig.WhaleSz.String(),
+				DispatchLane:   sig.DispatchLane,
+				DispatchStatus: sig.DispatchStatus,
+				SignalTimeMs:   sig.SignalTimeMs,
+				CreatedAtMs:    sig.CreatedAt.UTC().UnixMilli(),
+			})
+		}
+	}
+
+	if orders, err := h.gw.deps.PG.ListAdminOrders(ctx, execNet, statusFilter, query, limit); err == nil {
+		resp.Orders = make([]*admin.AdminOrderItem, 0, len(orders))
+		for _, o := range orders {
+			avgPx := ""
+			if o.AvgFillPx != nil {
+				avgPx = o.AvgFillPx.String()
+			}
+			resp.Orders = append(resp.Orders, &admin.AdminOrderItem{
+				Id:               o.ID,
+				SubscriptionId:   o.SubscriptionID,
+				SignalId:         o.SignalID,
+				UserWallet:       o.UserWallet,
+				ExecutionNetwork: o.ExecutionNetwork,
+				AccountAddr:      o.AccountAddr,
+				Coin:             o.Coin,
+				Leg:              o.Leg,
+				Side:             o.Side,
+				OrderType:        o.OrderType,
+				ReduceOnly:       o.ReduceOnly,
+				LimitPx:          o.LimitPx.String(),
+				RequestedSz:      o.RequestedSz.String(),
+				FilledSz:         o.FilledSz.String(),
+				AvgFillPx:        avgPx,
+				Status:           o.Status,
+				DecisionId:       o.DecisionID,
+				ErrorCode:        o.ErrorCode,
+				ErrorMessage:     o.ErrorMessage,
+				CreatedAtMs:      o.CreatedAt.UTC().UnixMilli(),
+				UpdatedAtMs:      o.UpdatedAt.UTC().UnixMilli(),
+			})
+		}
+	}
+
+	if execs, err := h.gw.deps.PG.ListAdminExecutions(ctx, execNet, query, limit); err == nil {
+		resp.Executions = make([]*admin.AdminExecutionItem, 0, len(execs))
+		for _, e := range execs {
+			resp.Executions = append(resp.Executions, &admin.AdminExecutionItem{
+				Id:               e.ID,
+				OrderId:          e.OrderID,
+				SubscriptionId:   e.SubscriptionID,
+				ExecutionNetwork: e.ExecutionNetwork,
+				AccountAddr:      e.AccountAddr,
+				Coin:             e.Coin,
+				Side:             e.Side,
+				Px:               e.Px.String(),
+				Sz:               e.Sz.String(),
+				FeeUsdc:          e.FeeUsdc.StringFixed(6),
+				BuilderFeeUsdc:   e.BuilderFeeUsdc.StringFixed(6),
+				HlTid:            e.HlTid,
+				ExecutedAtMs:     e.ExecutedAt.UTC().UnixMilli(),
+			})
+		}
+	}
+
+	return connect.NewResponse(resp), nil
+}
+
+// ListBacktestAssets 分页查询全站历史回测实时队列与永续资产库。
+func (h *opsAdminHandler) ListBacktestAssets(ctx context.Context, req *connect.Request[admin.ListBacktestAssetsRequest]) (*connect.Response[admin.ListBacktestAssetsResponse], error) {
+	nowMs := time.Now().UTC().UnixMilli()
+	resp := &admin.ListBacktestAssetsResponse{
+		Summary:      &admin.BacktestAssetSummary{},
+		Pagination:   &common.PaginationMeta{},
+		ObservedAtMs: nowMs,
+	}
+	if h.gw.deps.PG == nil {
+		return connect.NewResponse(resp), nil
+	}
+
+	if sum, err := h.gw.deps.PG.GetBacktestAssetSummary(ctx); err == nil {
+		resp.Summary = &admin.BacktestAssetSummary{
+			TotalJobs:               uint64(max(sum.TotalJobs, 0)),
+			RunningJobs:             uint64(max(sum.RunningJobs, 0)),
+			QueuedJobs:              uint64(max(sum.QueuedJobs, 0)),
+			CompletedJobs:           uint64(max(sum.CompletedJobs, 0)),
+			FailedJobs:              uint64(max(sum.FailedJobs, 0)),
+			CancelledJobs:           uint64(max(sum.CancelledJobs, 0)),
+			TotalJobEvents:          uint64(max(sum.TotalJobEvents, 0)),
+			TotalPromptCacheEntries: uint64(max(sum.TotalPromptCacheEntries, 0)),
+		}
+	}
+
+	limit, offset := parsePagination(req.Msg.GetPagination(), 30)
+	if limit > 100 {
+		limit = 100
+	}
+	rows, total, err := h.gw.deps.PG.ListAdminBacktestJobs(
+		ctx,
+		strings.TrimSpace(req.Msg.GetStatusFilter()),
+		strings.TrimSpace(req.Msg.GetNetworkFilter()),
+		strings.TrimSpace(req.Msg.GetQuery()),
+		limit,
+		offset,
+	)
+	if err != nil {
+		return nil, MapError(ctx, err)
+	}
+	jobs := make([]*admin.AdminBacktestJobItem, 0, len(rows))
+	for _, j := range rows {
+		var est uint64
+		if j.TotalEventsEst != nil && *j.TotalEventsEst > 0 {
+			est = uint64(*j.TotalEventsEst)
+		}
+		var startedMs, completedMs int64
+		if j.StartedAt != nil {
+			startedMs = j.StartedAt.UTC().UnixMilli()
+		}
+		if j.CompletedAt != nil {
+			completedMs = j.CompletedAt.UTC().UnixMilli()
+		}
+		jobs = append(jobs, &admin.AdminBacktestJobItem{
+			JobId:              j.ID,
+			UserId:             j.UserID,
+			UserWallet:         j.UserWallet,
+			Name:               j.Name,
+			Network:            j.Network,
+			DatasetSplit:       j.DatasetSplit,
+			Status:             j.Status,
+			WindowStartMs:      j.WindowStartMs,
+			WindowEndMs:        j.WindowEndMs,
+			ProgressPct:        j.ProgressPct.StringFixed(1),
+			ProcessedEvents:    uint64(max(j.ProcessedEvents, 0)),
+			TotalEventsEst:     est,
+			OwnerInstanceId:    j.OwnerInstanceID,
+			ConfigSnapshotJson: string(j.ConfigSnapshot),
+			SummaryMetricsJson: string(j.SummaryMetrics),
+			ErrorMessage:       j.ErrorMessage,
+			StartedAtMs:        startedMs,
+			CompletedAtMs:      completedMs,
+			CreatedAtMs:        j.CreatedAt.UTC().UnixMilli(),
+			UpdatedAtMs:        j.UpdatedAt.UTC().UnixMilli(),
+		})
+	}
+	resp.Jobs = jobs
+	resp.Pagination = &common.PaginationMeta{
+		NextCursor: nextCursor(offset, limit, len(jobs)),
+		HasMore:    int64(offset)+int64(len(jobs)) < total,
+		TotalCount: uint64(max(total, 0)),
+	}
+	return connect.NewResponse(resp), nil
 }

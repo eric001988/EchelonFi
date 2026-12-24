@@ -4,6 +4,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -250,6 +251,9 @@ func (a *TradeCollectorPGAdapter) AdvanceSyncWatermarkWithFlags(ctx context.Cont
 }
 
 func (a *TradeCollectorPGAdapter) MarkSyncWatermarkFailed(ctx context.Context, taskType, network, scopeKey, lastErr string) error {
+	if errors.Is(ctx.Err(), context.Canceled) || strings.Contains(strings.ToLower(lastErr), "context canceled") {
+		return nil
+	}
 	if err := a.Store.MarkSyncWatermarkFailed(ctx, taskType, network, scopeKey, lastErr); err != nil {
 		return fmt.Errorf("mark sync watermark failed: %w", err)
 	}

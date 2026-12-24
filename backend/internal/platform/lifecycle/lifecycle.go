@@ -158,14 +158,16 @@ func (c *Controller) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 // Options 描述 Run 所需的监听与排水回调配置。
 type Options struct {
-	Service      string
-	Addr         string
-	DrainTimeout time.Duration
-	Logger       *slog.Logger
-	Mux          *http.ServeMux
-	ExtraServers []*http.Server
-	OnStart      func(ctx context.Context) error
-	OnDrain      func(ctx context.Context) error
+	Service             string
+	Addr                string
+	DrainTimeout        time.Duration
+	Logger              *slog.Logger
+	Mux                 *http.ServeMux
+	ExtraServers        []*http.Server
+	FatalErrCh          <-chan error
+	OnStart             func(ctx context.Context) error
+	OnDrain             func(ctx context.Context) error
+	OnAfterHTTPShutdown func(ctx context.Context) error
 }
 
 // Run 绑定系统 SIGINT/SIGTERM 信号，启动 HTTP 探针服务并在收到停机信号时按
@@ -234,6 +236,11 @@ func RunWithContext(ctx context.Context, opts Options) error {
 			if shutErr := mainSrv.Shutdown(drainCtx); shutErr != nil {
 				errs = append(errs, fmt.Errorf("shutdown main server after start failure: %w", shutErr))
 			}
+			for _, extra := range opts.ExtraServers {
+				if shutErr := extra.Shutdown(drainCtx); shutErr != nil {
+					errs = append(errs, fmt.Errorf("shutdown extra server %s after start failure: %w", extra.Addr, shutErr))
+				}
+			}
 			cancelDrain()
 			if trErr := ctrl.Transition(StateExited); trErr != nil {
 				errs = append(errs, trErr)
@@ -257,6 +264,11 @@ func RunWithContext(ctx context.Context, opts Options) error {
 	case srvErr := <-errCh:
 		runErr = srvErr
 		logger.Error("http server exited unexpectedly", slog.String("error", srvErr.Error()))
+	case fatalErr := <-opts.FatalErrCh:
+		if fatalErr != nil {
+			runErr = fatalErr
+			logger.Error("background worker exited unexpectedly, draining service", slog.String("error", fatalErr.Error()))
+		}
 	}
 
 	// 进入排水态：/readyz 立即 503，/livez 保持 200。
@@ -280,6 +292,11 @@ func RunWithContext(ctx context.Context, opts Options) error {
 	for _, extra := range opts.ExtraServers {
 		if shutErr := extra.Shutdown(drainCtx); shutErr != nil && runErr == nil {
 			runErr = fmt.Errorf("shutdown extra server %s: %w", extra.Addr, shutErr)
+		}
+	}
+	if opts.OnAfterHTTPShutdown != nil {
+		if afterErr := opts.OnAfterHTTPShutdown(drainCtx); afterErr != nil && runErr == nil {
+			runErr = fmt.Errorf("on after http shutdown %s: %w", opts.Service, afterErr)
 		}
 	}
 

@@ -33,6 +33,13 @@ WHERE signal_network = $1
   AND status = 'active'
 ORDER BY created_at ASC;
 
+-- name: ListRiskReducingSubscriptionsBySignalWhale :many
+SELECT * FROM engine.subscriptions
+WHERE signal_network = $1
+  AND whale_address = LOWER($2)
+  AND status IN ('active', 'paused', 'circuit_broken')
+ORDER BY created_at ASC;
+
 -- name: ListSubscriptionsByUser :many
 SELECT * FROM engine.subscriptions
 WHERE user_id = $1

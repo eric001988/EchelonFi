@@ -84,6 +84,8 @@ func New(cfg Config, deps Deps, logger *slog.Logger) *Worker {
 	client := deps.HTTPClient
 	if client == nil {
 		if poolCfg, poolErr := netpool.LoadFromEnv("INTEL_SCRAPER_HTTP_PROXY_POOL"); poolErr == nil && poolCfg.Enabled() {
+			poolCfg.DialContext = NewSafeDialContext(cfg.HTTPTimeout, cfg.AllowPrivateHosts)
+			poolCfg.CheckRedirect = newSafeCheckRedirect(cfg.AllowPrivateHosts)
 			if pooled, cliErr := netpool.NewHTTPClient(cfg.HTTPTimeout, poolCfg); cliErr == nil {
 				client = pooled
 				logger.Info("intel-scraper proxy pool enabled", slog.String("proxy_pool", poolCfg.Summary()))
@@ -190,10 +192,27 @@ func newDirectSafeClient(cfg Config) *http.Client {
 		DialContext:           NewSafeDialContext(cfg.HTTPTimeout, cfg.AllowPrivateHosts),
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       60 * time.Second,
+		IdleConnTimeout:       25 * time.Second,
 		ResponseHeaderTimeout: cfg.HTTPTimeout,
 	}
-	return &http.Client{Timeout: cfg.HTTPTimeout, Transport: transport}
+	return &http.Client{
+		Timeout:       cfg.HTTPTimeout,
+		Transport:     transport,
+		CheckRedirect: newSafeCheckRedirect(cfg.AllowPrivateHosts),
+	}
+}
+
+func newSafeCheckRedirect(allowPrivateHosts bool) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("%w: too many redirects", ErrUnsafeURL)
+		}
+		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+			return fmt.Errorf("%w: https to http downgrade forbidden", ErrUnsafeURL)
+		}
+		_, err := ValidateSourceURL(req.URL.String(), allowPrivateHosts)
+		return err
+	}
 }
 
 func (w *Worker) reloadIntelRuntimeOverrides(ctx context.Context) {
@@ -234,7 +253,12 @@ func (w *Worker) reloadIntelRuntimeOverrides(ctx context.Context) {
 			if ov.HTTPProxyCooldownSec != nil && *ov.HTTPProxyCooldownSec > 0 {
 				cd = time.Duration(*ov.HTTPProxyCooldownSec) * time.Second
 			}
-			poolCfg := netpool.Config{Endpoints: ov.HTTPProxyPool, Cooldown: cd}
+			poolCfg := netpool.Config{
+				Endpoints:     ov.HTTPProxyPool,
+				Cooldown:      cd,
+				DialContext:   NewSafeDialContext(w.cfg.HTTPTimeout, w.cfg.AllowPrivateHosts),
+				CheckRedirect: newSafeCheckRedirect(w.cfg.AllowPrivateHosts),
+			}
 			if pooled, cliErr := netpool.NewHTTPClient(w.cfg.HTTPTimeout, poolCfg); cliErr == nil {
 				if old := w.clientPtr.Swap(pooled); old != nil {
 					old.CloseIdleConnections()

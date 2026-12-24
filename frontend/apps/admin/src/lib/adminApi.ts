@@ -6,13 +6,20 @@ import {
 } from "@echelonfi/proto-client/admin";
 import { PUBLIC_AUTH_ROUTES } from "@echelonfi/proto-client/public";
 import type {
+  AdminBacktestJobView,
+  AdminExecutionView,
+  AdminOrderView,
   AdminSession,
+  AdminSignalView,
   AdminSnapshot,
+  AdminSubscriptionView,
   AlertEventView,
   AlertSeverity,
+  BacktestAssetsPageView,
   BacktestJobProgressView,
   BuilderFeeConfigView,
   BusinessOverviewView,
+  CopyTradeOverviewView,
   DeadLetterView,
   DiskWatermarkView,
   ExperimentRoundView,
@@ -63,6 +70,7 @@ export async function callConnectJson<TResp>(
   payload: Record<string, unknown>,
   accessToken?: string,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs = 15_000,
 ): Promise<TResp> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -71,11 +79,19 @@ export async function callConnectJson<TResp>(
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  const resp = await fetchImpl(route, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-  });
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let resp: Response;
+  try {
+    resp = await fetchImpl(route, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (!resp.ok) {
     let message = `RPC 请求失败 (${resp.status})`;
     let code: string | undefined;
@@ -89,6 +105,26 @@ export async function callConnectJson<TResp>(
     throw makeRpcError(message, resp.status, code);
   }
   return (await resp.json()) as TResp;
+}
+
+export async function refreshAdminSession(
+  refreshToken: string,
+  currentSession: AdminSession,
+): Promise<AdminSession> {
+  const resp = await callConnectJson<{
+    accessToken?: string;
+    expiresAtMs?: string | number;
+    roles?: string[];
+  }>(PUBLIC_AUTH_ROUTES.refreshSession, { refreshToken });
+  if (!resp.accessToken) {
+    throw makeRpcError("会话续期失败，请重新登录", 401, "unauthenticated");
+  }
+  return {
+    ...currentSession,
+    accessToken: resp.accessToken,
+    expiresAtMs: parseNumber(resp.expiresAtMs),
+    roles: resp.roles && resp.roles.length > 0 ? resp.roles : currentSession.roles,
+  };
 }
 
 export async function checkGatewayHealth(fetchImpl: typeof fetch = fetch): Promise<{
@@ -907,6 +943,17 @@ function mapNetworkBusinessSummary(
     approvalApprovedLegacy: parseNumber(raw?.approvalApprovedLegacy),
     approvalUnapproved: parseNumber(raw?.approvalUnapproved),
     totalOrderCount: parseNumber(raw?.totalOrderCount),
+    addressRewards: Array.isArray(raw?.addressRewards)
+      ? (raw.addressRewards as RawRecord[]).map((item) => ({
+          address: String(item.address ?? ""),
+          isActive: Boolean(item.isActive),
+          claimedRewardsUsdc: String(item.claimedRewardsUsdc ?? "0"),
+          unclaimedRewardsUsdc: String(item.unclaimedRewardsUsdc ?? "0"),
+          builderRewardsUsdc: String(item.builderRewardsUsdc ?? "0"),
+          accountValueUsdc: String(item.accountValueUsdc ?? "0"),
+          reconcileError: String(item.reconcileError ?? ""),
+        }))
+      : [],
   };
 }
 
@@ -1047,6 +1094,200 @@ export async function fetchRuntimeActivity(accessToken: string): Promise<Runtime
   };
 }
 
+export async function fetchCopyTradeOverview(
+  params: {
+    readonly executionNetwork?: "" | "mainnet" | "testnet";
+    readonly statusFilter?: string;
+    readonly query?: string;
+    readonly limit?: number;
+  },
+  accessToken: string,
+): Promise<CopyTradeOverviewView> {
+  const executionNetwork =
+    params.executionNetwork === "mainnet"
+      ? "NETWORK_MODE_MAINNET"
+      : params.executionNetwork === "testnet"
+        ? "NETWORK_MODE_TESTNET"
+        : "NETWORK_MODE_UNSPECIFIED";
+  const resp = await callConnectJson<{
+    summary?: RawRecord;
+    subscriptions?: RawRecord[];
+    signals?: RawRecord[];
+    orders?: RawRecord[];
+    executions?: RawRecord[];
+    observedAtMs?: unknown;
+  }>(
+    ADMIN_OPS_ROUTES.getCopyTradeOverview,
+    {
+      executionNetwork,
+      statusFilter: params.statusFilter ?? "",
+      query: params.query ?? "",
+      limit: params.limit ?? 30,
+    },
+    accessToken,
+  );
+  const sumRaw = resp.summary ?? {};
+  const subscriptions: AdminSubscriptionView[] = (resp.subscriptions ?? []).map((s) => ({
+    id: String(s.id ?? ""),
+    userWallet: String(s.userWallet ?? ""),
+    copyAccountAddress: String(s.copyAccountAddress ?? ""),
+    whaleAddress: String(s.whaleAddress ?? ""),
+    signalNetwork: String(s.signalNetwork ?? ""),
+    executionNetwork: String(s.executionNetwork ?? ""),
+    status: String(s.status ?? ""),
+    copyMode: String(s.copyMode ?? ""),
+    followDirection: String(s.followDirection ?? "forward"),
+    fixedMarginUsdc: String(s.fixedMarginUsdc ?? "0"),
+    proportionalRatio: String(s.proportionalRatio ?? "0"),
+    maxLeverage: parseNumber(s.maxLeverage),
+    riskPreference: String(s.riskPreference ?? ""),
+    decisionEnabled: Boolean(s.decisionEnabled),
+    createdAtMs: parseNumber(s.createdAtMs),
+    updatedAtMs: parseNumber(s.updatedAtMs),
+  }));
+  const signals: AdminSignalView[] = (resp.signals ?? []).map((sig) => ({
+    id: String(sig.id ?? ""),
+    signalNetwork: String(sig.signalNetwork ?? ""),
+    whaleAddress: String(sig.whaleAddress ?? ""),
+    coin: String(sig.coin ?? ""),
+    signalKind: String(sig.signalKind ?? ""),
+    side: String(sig.side ?? ""),
+    whalePx: String(sig.whalePx ?? "0"),
+    whaleSz: String(sig.whaleSz ?? "0"),
+    dispatchLane: String(sig.dispatchLane ?? ""),
+    dispatchStatus: String(sig.dispatchStatus ?? ""),
+    signalTimeMs: parseNumber(sig.signalTimeMs),
+    createdAtMs: parseNumber(sig.createdAtMs),
+  }));
+  const orders: AdminOrderView[] = (resp.orders ?? []).map((o) => ({
+    id: String(o.id ?? ""),
+    subscriptionId: String(o.subscriptionId ?? ""),
+    signalId: String(o.signalId ?? ""),
+    userWallet: String(o.userWallet ?? ""),
+    executionNetwork: String(o.executionNetwork ?? ""),
+    accountAddr: String(o.accountAddr ?? ""),
+    coin: String(o.coin ?? ""),
+    leg: String(o.leg ?? ""),
+    side: String(o.side ?? ""),
+    orderType: String(o.orderType ?? ""),
+    reduceOnly: Boolean(o.reduceOnly),
+    limitPx: String(o.limitPx ?? "0"),
+    requestedSz: String(o.requestedSz ?? "0"),
+    filledSz: String(o.filledSz ?? "0"),
+    avgFillPx: String(o.avgFillPx ?? ""),
+    status: String(o.status ?? ""),
+    decisionId: String(o.decisionId ?? ""),
+    errorCode: String(o.errorCode ?? ""),
+    errorMessage: String(o.errorMessage ?? ""),
+    createdAtMs: parseNumber(o.createdAtMs),
+    updatedAtMs: parseNumber(o.updatedAtMs),
+  }));
+  const executions: AdminExecutionView[] = (resp.executions ?? []).map((e) => ({
+    id: String(e.id ?? ""),
+    orderId: String(e.orderId ?? ""),
+    subscriptionId: String(e.subscriptionId ?? ""),
+    executionNetwork: String(e.executionNetwork ?? ""),
+    accountAddr: String(e.accountAddr ?? ""),
+    coin: String(e.coin ?? ""),
+    side: String(e.side ?? ""),
+    px: String(e.px ?? "0"),
+    sz: String(e.sz ?? "0"),
+    feeUsdc: String(e.feeUsdc ?? "0"),
+    builderFeeUsdc: String(e.builderFeeUsdc ?? "0"),
+    hlTid: parseNumber(e.hlTid),
+    executedAtMs: parseNumber(e.executedAtMs),
+  }));
+  return {
+    summary: {
+      activeSubscriptions: parseNumber(sumRaw.activeSubscriptions),
+      totalSubscriptions: parseNumber(sumRaw.totalSubscriptions),
+      totalSignals: parseNumber(sumRaw.totalSignals),
+      totalOrders: parseNumber(sumRaw.totalOrders),
+      filledOrders: parseNumber(sumRaw.filledOrders),
+      failedOrRejectedOrders: parseNumber(sumRaw.failedOrRejectedOrders),
+      totalExecutions: parseNumber(sumRaw.totalExecutions),
+      totalVolumeUsdc: String(sumRaw.totalVolumeUsdc ?? "0"),
+      totalBuilderFeeUsdc: String(sumRaw.totalBuilderFeeUsdc ?? "0"),
+    },
+    subscriptions,
+    signals,
+    orders,
+    executions,
+    observedAtMs: parseNumber(resp.observedAtMs, Date.now()),
+  };
+}
+
+export async function fetchBacktestAssets(
+  params: {
+    readonly statusFilter?: string;
+    readonly networkFilter?: string;
+    readonly query?: string;
+    readonly cursor?: string;
+    readonly limit?: number;
+  },
+  accessToken: string,
+): Promise<BacktestAssetsPageView> {
+  const resp = await callConnectJson<{
+    summary?: RawRecord;
+    jobs?: RawRecord[];
+    pagination?: RawRecord;
+    observedAtMs?: unknown;
+  }>(
+    ADMIN_OPS_ROUTES.listBacktestAssets,
+    {
+      statusFilter: params.statusFilter ?? "",
+      networkFilter: params.networkFilter ?? "",
+      query: params.query ?? "",
+      pagination: {
+        pageSize: params.limit ?? 30,
+        cursor: params.cursor ?? "",
+      },
+    },
+    accessToken,
+  );
+  const sumRaw = resp.summary ?? {};
+  const pgRaw = resp.pagination ?? {};
+  const jobs: AdminBacktestJobView[] = (resp.jobs ?? []).map((j) => ({
+    jobId: String(j.jobId ?? ""),
+    userId: String(j.userId ?? ""),
+    userWallet: String(j.userWallet ?? ""),
+    name: String(j.name ?? ""),
+    network: String(j.network ?? "mainnet"),
+    datasetSplit: String(j.datasetSplit ?? "validation"),
+    status: String(j.status ?? ""),
+    windowStartMs: parseNumber(j.windowStartMs),
+    windowEndMs: parseNumber(j.windowEndMs),
+    progressPct: String(j.progressPct ?? "0"),
+    processedEvents: parseNumber(j.processedEvents),
+    totalEventsEst: parseNumber(j.totalEventsEst),
+    ownerInstanceId: String(j.ownerInstanceId ?? ""),
+    configSnapshotJson: String(j.configSnapshotJson ?? "{}"),
+    summaryMetricsJson: String(j.summaryMetricsJson ?? "{}"),
+    errorMessage: String(j.errorMessage ?? ""),
+    startedAtMs: parseNumber(j.startedAtMs),
+    completedAtMs: parseNumber(j.completedAtMs),
+    createdAtMs: parseNumber(j.createdAtMs),
+    updatedAtMs: parseNumber(j.updatedAtMs),
+  }));
+  return {
+    summary: {
+      totalJobs: parseNumber(sumRaw.totalJobs),
+      runningJobs: parseNumber(sumRaw.runningJobs),
+      queuedJobs: parseNumber(sumRaw.queuedJobs),
+      completedJobs: parseNumber(sumRaw.completedJobs),
+      failedJobs: parseNumber(sumRaw.failedJobs),
+      cancelledJobs: parseNumber(sumRaw.cancelledJobs),
+      totalJobEvents: parseNumber(sumRaw.totalJobEvents),
+      totalPromptCacheEntries: parseNumber(sumRaw.totalPromptCacheEntries),
+    },
+    jobs,
+    totalCount: parseNumber(pgRaw.totalCount, jobs.length),
+    hasMore: Boolean(pgRaw.hasMore),
+    nextCursor: String(pgRaw.nextCursor ?? ""),
+    observedAtMs: parseNumber(resp.observedAtMs, Date.now()),
+  };
+}
+
 export async function fetchRadarFunnel(
   accessToken: string,
   signalNetwork: NetworkModeLabel = "NETWORK_MODE_MAINNET",
@@ -1120,7 +1361,7 @@ export async function fetchRadarCandidates(
       antiCheatStatusFilter: params.antiCheatStatusFilter ?? "",
       sourceFilter: params.sourceFilter ?? "",
       addressQuery: params.addressQuery ?? "",
-      pagination: { limit: params.limit ?? 30, cursor: params.cursor ?? "" },
+      pagination: { pageSize: params.limit ?? 30, cursor: params.cursor ?? "" },
     },
     accessToken,
   );
@@ -1172,7 +1413,7 @@ export async function fetchRadarPoolEvents(
       signalNetwork: params.signalNetwork ?? "NETWORK_MODE_MAINNET",
       eventTypeFilter: params.eventTypeFilter ?? "",
       addressQuery: params.addressQuery ?? "",
-      pagination: { limit: params.limit ?? 30, cursor: params.cursor ?? "" },
+      pagination: { pageSize: params.limit ?? 30, cursor: params.cursor ?? "" },
     },
     accessToken,
   );

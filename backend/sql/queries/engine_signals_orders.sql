@@ -1,15 +1,15 @@
 -- name: InsertSignalOnConflictDoNothing :one
 INSERT INTO engine.signals (
-    signal_network, whale_address, coin, source_tid, leg_seq,
+    id, signal_network, whale_address, coin, source_tid, leg_seq,
     signal_kind, side, whale_px, whale_sz, closed_pnl_usdc,
     signal_time_ms, ingested_at_ms, ingest_source, dispatch_lane,
     dispatch_status, contract_digest, outbox_event_id, raw_payload
 )
 VALUES (
-    $1, LOWER($2), $3, $4, $5,
-    $6, $7, $8, $9, $10,
-    $11, $12, $13, $14,
-    $15, $16, sqlc.narg('outbox_event_id'), $17
+    $1, $2, LOWER($3), $4, $5, $6,
+    $7, $8, $9, $10, $11,
+    $12, $13, $14, $15,
+    $16, $17, sqlc.narg('outbox_event_id'), $18
 )
 ON CONFLICT (signal_network, whale_address, coin, source_tid, leg_seq) DO NOTHING
 RETURNING *;

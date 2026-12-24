@@ -86,6 +86,23 @@ export function IntelStreamPanel({
           ? "握手中"
           : "等待认证连接";
 
+  const dedupedMacroIndices = useMemo(() => {
+    const seen = new Set<string>();
+    return macroIndices.filter((idx) => {
+      if (seen.has(idx.indexKey)) {
+        return false;
+      }
+      seen.add(idx.indexKey);
+      return true;
+    });
+  }, [macroIndices]);
+
+  const formatMacroVal = (raw: string): string => {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return raw;
+    return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, "");
+  };
+
   return (
     <div className="space-y-4">
       {errorMessage ? (
@@ -106,13 +123,13 @@ export function IntelStreamPanel({
       ) : null}
 
       {/* 脱敏宏观指数条 */}
-      {macroIndices.length === 0 ? (
+      {dedupedMacroIndices.length === 0 ? (
         <div className="rounded-lg border border-[#1f2937] bg-[#11161f] px-4 py-3 text-xs text-[#8b98a8]">
           后端暂未返回脱敏宏观指数数据点。
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {macroIndices.map((idx) => (
+          {dedupedMacroIndices.map((idx) => (
             <div
               key={idx.indexKey}
               className="rounded-lg border border-[#1f2937] bg-[#11161f] p-3.5"
@@ -120,7 +137,7 @@ export function IntelStreamPanel({
               <div className="text-[11px] text-[#8b98a8]">{idx.displayName}</div>
               <div className="mt-1.5 flex items-baseline justify-between gap-2">
                 <span className="font-mono text-lg font-semibold tabular-nums text-[#e6edf3]">
-                  {idx.value}
+                  {formatMacroVal(idx.value)}
                 </span>
                 <span
                   className={`font-mono text-xs tabular-nums ${changeColorClass(idx.changeValue)}`}
@@ -245,7 +262,7 @@ export function IntelStreamPanel({
 
         {/* 实时流状态与推送通知 */}
         <Card
-          title="/ws/stream 实时流"
+          title="实时行情与状态推送"
           className="lg:col-span-4 !bg-[#11161f] !border-[#1f2937]"
           action={<StatusBadge tone={streamTone} label={streamLabel} />}
         >
@@ -256,7 +273,7 @@ export function IntelStreamPanel({
                 aria-hidden="true"
               />
               <span>
-                严格使用一次性 StreamTicket + AuthFrame 首帧握手（绝不在 URL 查询参数中拼接令牌）。
+                登录后自动建立加密实时推送连接，即时同步信号提醒、回测进度与订单状态变更。
               </span>
             </div>
 

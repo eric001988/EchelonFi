@@ -311,12 +311,23 @@ export function mapTaxonomySeverity(raw: unknown): {
   if (upper === "P2") return { severity: "P2", label: "P2" };
   if (/^\d+$/.test(text)) {
     const level = Number(text);
-    if (level >= 3) return { severity: "P0", label: `P0 (${level})` };
-    if (level === 2) return { severity: "P1", label: `P1 (${level})` };
-    if (level === 1) return { severity: "P2", label: `P2 (${level})` };
-    return { severity: "P2", label: "常规 (0)" };
+    if (level >= 3) return { severity: "P0", label: "紧急" };
+    if (level === 2) return { severity: "P1", label: "重要" };
+    if (level === 1) return { severity: "P2", label: "提示" };
+    return { severity: "P2", label: "常规" };
   }
-  return { severity: "P2", label: text || "P2" };
+  return { severity: "P2", label: text || "提示" };
+}
+
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "实时";
+  if (ms < 1000) return `${Math.round(ms)} 毫秒`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${Number.isInteger(sec) ? sec : sec.toFixed(1)} 秒`;
+  const min = sec / 60;
+  if (min < 60) return `${Number.isInteger(min) ? min : min.toFixed(1)} 分钟`;
+  const hr = min / 60;
+  return `${Number.isInteger(hr) ? hr : hr.toFixed(1)} 小时`;
 }
 
 export interface DecodedJwtClaims {

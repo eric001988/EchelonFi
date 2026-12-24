@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"reflect"
@@ -161,7 +162,7 @@ func isNilAnyResponse(resp connect.AnyResponse) bool {
 	}
 	rv := reflect.ValueOf(resp)
 	switch rv.Kind() {
-	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
 		return rv.IsNil()
 	default:
 		return false
@@ -503,7 +504,7 @@ func NewInterceptorChain(deps InterceptorDeps) []connect.Interceptor {
 				if deps.RateLimiter == nil {
 					return next(ctx, req)
 				}
-				subject := req.Peer().Addr
+				subject := clientIPFromPeer(req.Peer().Addr)
 				if claims, ok := ClaimsFromContext(ctx); ok {
 					subject = "u:" + claims.SubjectID
 				}
@@ -527,7 +528,7 @@ func NewInterceptorChain(deps InterceptorDeps) []connect.Interceptor {
 				if deps.RateLimiter == nil {
 					return next(ctx, conn)
 				}
-				subject := conn.Peer().Addr
+				subject := clientIPFromPeer(conn.Peer().Addr)
 				if claims, ok := ClaimsFromContext(ctx); ok {
 					subject = "u:" + claims.SubjectID
 				}
@@ -610,6 +611,17 @@ func isDisabledResearchProcedure(proc string) bool {
 
 func isResearchFeatureEnabled() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("ADMIN_RESEARCH_ENABLED")), "true")
+}
+
+func clientIPFromPeer(peerAddr string) string {
+	trimmed := strings.TrimSpace(peerAddr)
+	if trimmed == "" {
+		return "unknown"
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil && strings.TrimSpace(host) != "" {
+		return strings.TrimSpace(host)
+	}
+	return trimmed
 }
 
 func newRequestID() string {

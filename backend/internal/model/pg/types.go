@@ -73,6 +73,9 @@ func TimestamptzFromTime(t time.Time) Timestamptz {
 	return Timestamptz{Time: t.UTC(), Valid: true}
 }
 
+// ErrNotFound 对外暴露统一未命中哨兵错误，避免业务层或测试层直接导入 pgx 驱动。
+var ErrNotFound = pgx.ErrNoRows
+
 // IsNotFound 判断错误是否为未查到记录（pgx.ErrNoRows）。
 func IsNotFound(err error) bool {
 	return errors.Is(err, pgx.ErrNoRows)

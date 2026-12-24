@@ -97,6 +97,8 @@ type StreamSpec struct {
 	Discard    jetstream.DiscardPolicy
 	MaxAge     time.Duration
 	MaxBytes   int64
+	MaxMsgs    int64
+	MaxMsgSize int32
 	Duplicates time.Duration
 }
 
@@ -128,9 +130,11 @@ func DefaultStreams() []StreamSpec {
 			Subjects:   []string{"evt.>"},
 			Retention:  jetstream.LimitsPolicy,
 			Storage:    jetstream.FileStorage,
-			Discard:    jetstream.DiscardNew,
+			Discard:    jetstream.DiscardOld,
 			MaxAge:     7 * 24 * time.Hour,
 			MaxBytes:   2 * bytesPerGB,
+			MaxMsgs:    2_000_000,
+			MaxMsgSize: 2 * 1024 * 1024,
 			Duplicates: 2 * time.Minute,
 		},
 		{
@@ -141,6 +145,8 @@ func DefaultStreams() []StreamSpec {
 			Discard:    jetstream.DiscardNew,
 			MaxAge:     7 * 24 * time.Hour,
 			MaxBytes:   2 * bytesPerGB,
+			MaxMsgs:    2_000_000,
+			MaxMsgSize: 2 * 1024 * 1024,
 			Duplicates: 5 * time.Minute,
 		},
 		{
@@ -148,9 +154,11 @@ func DefaultStreams() []StreamSpec {
 			Subjects:   []string{"dlq.>"},
 			Retention:  jetstream.LimitsPolicy,
 			Storage:    jetstream.FileStorage,
-			Discard:    jetstream.DiscardNew,
+			Discard:    jetstream.DiscardOld,
 			MaxAge:     30 * 24 * time.Hour,
 			MaxBytes:   bytesPerGB,
+			MaxMsgs:    2_000_000,
+			MaxMsgSize: 2 * 1024 * 1024,
 			Duplicates: 5 * time.Minute,
 		},
 	}
@@ -243,9 +251,21 @@ func (c *Client) EnsureStreams(ctx context.Context) error {
 			Discard:    spec.Discard,
 			MaxAge:     spec.MaxAge,
 			MaxBytes:   spec.MaxBytes,
+			MaxMsgs:    spec.MaxMsgs,
+			MaxMsgSize: spec.MaxMsgSize,
 			Duplicates: spec.Duplicates,
 		}
 		if _, err := c.js.CreateOrUpdateStream(ctx, jsCfg); err != nil {
+			// 若已有 Stream 不允许就地修改部分不可变属性，则保留既有 Discard 策略重试更新其余参数，避免阻断启动。
+			if existing, sErr := c.js.Stream(ctx, spec.Name); sErr == nil {
+				if info, iErr := existing.Info(ctx); iErr == nil {
+					jsCfg.Discard = info.Config.Discard
+					jsCfg.MaxMsgSize = info.Config.MaxMsgSize
+					if _, uErr := c.js.UpdateStream(ctx, jsCfg); uErr == nil {
+						continue
+					}
+				}
+			}
 			return fmt.Errorf("ensure stream %s: %w", spec.Name, err)
 		}
 	}
@@ -350,7 +370,8 @@ func (c *Client) NewPullConsumer(ctx context.Context, cfg ConsumerConfig) (*JetS
 	consCfg := jetstream.ConsumerConfig{
 		Durable:       normalized.Durable,
 		AckPolicy:     jetstream.AckExplicitPolicy,
-		MaxDeliver:    normalized.MaxDeliver,
+		// 服务端 MaxDeliver 留出 +2 余量，确保客户端在第 N 次转投 DLQ 失败走 Nak 时消息不会被服务端提前静默丢弃。
+		MaxDeliver:    normalized.MaxDeliver + 2,
 		AckWait:       normalized.AckWait,
 		MaxAckPending: normalized.MaxAckPending,
 		FilterSubject: normalized.FilterSubject,
@@ -427,7 +448,13 @@ func (c *JetStreamConsumer) Run(fetchCtx, drainCtx context.Context, handler func
 			continue
 		}
 
-		for _, msg := range batch {
+		for i, msg := range batch {
+			if fetchCtx.Err() != nil || c.draining.Load() {
+				for _, rem := range batch[i:] {
+					_ = rem.Nak(drainCtx)
+				}
+				break
+			}
 			if processErr := c.handleOne(drainCtx, msg, handler); processErr != nil {
 				// 单条消息处理失败已在 handleOne 内执行 Nak 或 DLQ 转投；仅当 drainCtx 已取消时终止。
 				if drainCtx.Err() != nil {

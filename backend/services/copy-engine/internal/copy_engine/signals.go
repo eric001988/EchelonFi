@@ -108,8 +108,9 @@ type RiskReducingSignal struct {
 	WhaleSide      SignalSide
 	WhalePx        decimal.Decimal
 	WhaleSz        decimal.Decimal
-	SignalTimeMs   int64
-	ContractDigest string
+	SignalTimeMs         int64
+	ContractDigest       string
+	TargetSubscriptionID string
 }
 
 func (RiskReducingSignal) executionLaneSignal() {}
@@ -163,7 +164,8 @@ type wireSignalPayload struct {
 	WhalePx        json.RawMessage      `json:"whale_px"`
 	WhaleSz        json.RawMessage      `json:"whale_sz"`
 	SignalTimeMs   int64                `json:"signal_time_ms"`
-	ContractDigest string               `json:"contract_digest"`
+	ContractDigest string `json:"contract_digest"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
 	Decision       *wireDecisionPayload `json:"decision,omitempty"`
 
 	// 兼容 decision_worker OpenCopyOrderEvent 扁平字段。
@@ -261,8 +263,9 @@ func DecodeUrgentSignal(raw []byte) (RiskReducingSignal, error) {
 		WhaleSide:      side,
 		WhalePx:        px,
 		WhaleSz:        sz,
-		SignalTimeMs:   wire.SignalTimeMs,
-		ContractDigest: strings.TrimSpace(wire.ContractDigest),
+		SignalTimeMs:         wire.SignalTimeMs,
+		ContractDigest:       strings.TrimSpace(wire.ContractDigest),
+		TargetSubscriptionID: strings.TrimSpace(wire.SubscriptionID),
 	}, nil
 }
 
@@ -543,5 +546,7 @@ func (s SubscriptionView) ResolveExecutionAccount(coin string) (accountID, accou
 // SubscriptionStore 定义订阅查询与隔离路由更新的最小接口（对齐 engine_subscriptions.sql）。
 type SubscriptionStore interface {
 	ListActiveSubscriptionsBySignalWhale(ctx context.Context, signalNetwork Network, whaleAddr string) ([]SubscriptionView, error)
+	ListRiskReducingSubscriptionsBySignalWhale(ctx context.Context, signalNetwork Network, whaleAddr string) ([]SubscriptionView, error)
+	GetSubscriptionByID(ctx context.Context, subscriptionID string) (SubscriptionView, bool, error)
 	UpdateSubscriptionCoinRoutes(ctx context.Context, subscriptionID string, routes map[string]IsolatedAccountRoute) error
 }

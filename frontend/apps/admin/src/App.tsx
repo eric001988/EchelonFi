@@ -1,4 +1,4 @@
-import { Button, StatusBadge } from "@echelonfi/ui";
+import { Button, ErrorBoundary, StatusBadge } from "@echelonfi/ui";
 import {
   QueryClient,
   QueryClientProvider,
@@ -7,8 +7,10 @@ import {
 } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowRightLeft,
   BellRing,
   Coins,
+  History,
   KeyRound,
   Pause,
   Play,
@@ -17,9 +19,11 @@ import {
   ShieldCheck,
   TrendingUp,
 } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AuthModal } from "./components/AuthModal.js";
+import { BacktestModule, type BacktestFilterState } from "./components/BacktestModule.js";
 import { ConfirmDialog } from "./components/ConfirmDialog.js";
+import { CopyTradeModule, type CopyTradeFilterState } from "./components/CopyTradeModule.js";
 import { OpsAlertsModule } from "./components/OpsAlertsModule.js";
 import { OverviewModule } from "./components/OverviewModule.js";
 import { PipelineModule } from "./components/PipelineModule.js";
@@ -32,7 +36,9 @@ import { RevenueModule } from "./components/RevenueModule.js";
 import {
   adminMutations,
   checkGatewayHealth,
+  fetchBacktestAssets,
   fetchBusinessOverview,
+  fetchCopyTradeOverview,
   fetchOpsGovernance,
   fetchPipelineMeta,
   fetchRadarCandidates,
@@ -44,6 +50,7 @@ import {
   isForbiddenError,
   isUnauthorizedError,
   logoutAdminSession,
+  refreshAdminSession,
   type UpdateBuilderFeeConfigParams,
 } from "./lib/adminApi.js";
 import type {
@@ -80,31 +87,43 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
     id: "overview",
     label: "作战总览",
     shortLabel: "作战总览",
-    description: "盈利快照、13 服务呼吸灯、采集与雷达进度速览及队列告警态势",
+    description: "收益概览、核心服务健康状态、采集进度与告警态势",
   },
   {
     id: "revenue",
-    label: "盈利与费率治理",
+    label: "盈利与费率",
     shortLabel: "盈利与费率",
-    description: "主网 / 测试网严格隔离对账、授权覆盖率与 Builder Fee 5 步高危改址向导",
+    description: "主网与测试网收益对账、用户授权覆盖率及收款地址安全变更",
+  },
+  {
+    id: "copytrade",
+    label: "跟单实况",
+    shortLabel: "跟单实况",
+    description: "全站跟单订阅、带单信号、下单指令与成交回报永久资产视图",
+  },
+  {
+    id: "backtest",
+    label: "历史回测",
+    shortLabel: "历史回测",
+    description: "独立实时回测队列与全站永久留存回测资产库（AI 自主进化数据底座）",
   },
   {
     id: "pipeline",
-    label: "采集与数据管线",
+    label: "采集与数据",
     shortLabel: "采集与数据",
-    description: "常驻采集任务实时进度条、情报源字典与 ClickHouse 存储/磁盘水位",
+    description: "后台数据采集进度、资讯源管理与数据库磁盘空间",
   },
   {
     id: "radar",
-    label: "锦鲤雷达治理",
+    label: "锦鲤雷达",
     shortLabel: "锦鲤雷达",
-    description: "L0→L5 实时筛选漏斗、淘汰原因下钻、候选分页与池内状态转移流水",
+    description: "筛选漏斗分布、淘汰原因分析、候选名单与变动记录",
   },
   {
     id: "ops",
-    label: "运维与风控中心",
+    label: "运维与风控",
     shortLabel: "运维与风控",
-    description: "Valkey 秒级心跳、NATS/Outbox/回测队列、告警 DLQ、Agent 监控与决策配额",
+    description: "服务运行动态、消息投递队列、告警处理、授权监控与系统参数",
   },
 ];
 
@@ -114,6 +133,10 @@ function navIcon(id: AdminModuleId) {
       return <TrendingUp className="h-4 w-4 shrink-0" />;
     case "revenue":
       return <Coins className="h-4 w-4 shrink-0" />;
+    case "copytrade":
+      return <ArrowRightLeft className="h-4 w-4 shrink-0" />;
+    case "backtest":
+      return <History className="h-4 w-4 shrink-0" />;
     case "pipeline":
       return <Activity className="h-4 w-4 shrink-0" />;
     case "radar":
@@ -126,6 +149,55 @@ function navIcon(id: AdminModuleId) {
 interface ToastState {
   readonly tone: "ok" | "warn" | "err";
   readonly text: string;
+}
+
+const ADMIN_SESSION_STORAGE_KEY = "echelonfi.admin.session.v1";
+
+function readPersistedAdminSession(): AdminSession | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    // 清理早期写入 localStorage 的旧会话键，避免长期落盘残留
+    window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AdminSession>;
+    if (
+      !parsed.accessToken ||
+      !parsed.walletAddress ||
+      !Array.isArray(parsed.roles)
+    ) {
+      window.sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+      return null;
+    }
+    if (
+      !parsed.refreshToken &&
+      (!parsed.expiresAtMs || parsed.expiresAtMs <= Date.now())
+    ) {
+      window.sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed as AdminSession;
+  } catch {
+    return null;
+  }
+}
+
+function persistAdminSession(sess: AdminSession | null): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    if (!sess) {
+      window.sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(sess));
+  } catch {
+    // 忽略无存储权限环境
+  }
 }
 
 export interface AdminConsoleProps {
@@ -141,13 +213,16 @@ function AdminConsoleInner({
 }: AdminConsoleProps) {
   const queryClient = useQueryClient();
   const [activeModule, setActiveModule] = useState<AdminModuleId>(initialModule);
-  const [session, setSession] = useState<AdminSession | null>(null);
+  const [session, setSession] = useState<AdminSession | null>(() =>
+    initialSnapshot ? null : readPersistedAdminSession(),
+  );
   const [authOpen, setAuthOpen] = useState(false);
   const [confirmReq, setConfirmReq] = useState<ConfirmDialogRequest | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [forbidden, setForbidden] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [countdown, setCountdown] = useState(10);
+  const refreshingRef = useRef(false);
 
   const [candFilter, setCandFilter] = useState<RadarCandidateFilterState>({
     backfillStatus: "",
@@ -161,11 +236,28 @@ function AdminConsoleInner({
     addressQuery: "",
     cursor: "",
   });
+  const [copyTradeFilter, setCopyTradeFilter] = useState<CopyTradeFilterState>({
+    executionNetwork: "",
+    statusFilter: "",
+    query: "",
+  });
+  const [backtestFilter, setBacktestFilter] = useState<BacktestFilterState>({
+    statusFilter: "",
+    networkFilter: "",
+    query: "",
+    cursor: "",
+  });
 
   const liveMode = !initialSnapshot;
   const isAdminSession = Boolean(session?.roles.includes("admin"));
   const token = session?.accessToken ?? "";
-  const queryEnabled = liveMode && isAdminSession && !forbidden && Boolean(token);
+  const isAccessTokenStale = Boolean(
+    session?.authMode === "siwe" &&
+      session.refreshToken &&
+      (!session.expiresAtMs || session.expiresAtMs <= Date.now() + 60_000),
+  );
+  const queryEnabled =
+    liveMode && isAdminSession && !forbidden && Boolean(token) && !isAccessTokenStale;
   const canMutate = initialSnapshot ? true : isAdminSession;
   const fastInterval = autoRefresh ? 10_000 : false;
   const slowInterval = autoRefresh ? 30_000 : false;
@@ -189,10 +281,65 @@ function AdminConsoleInner({
     return () => window.clearInterval(timer);
   }, [queryEnabled, autoRefresh]);
 
+  // 页面刷新恢复会话后，若 accessToken 已临近或过期且存在 refreshToken，主动静默续期避免先撞 401
+  useEffect(() => {
+    if (
+      initialSnapshot ||
+      session?.authMode !== "siwe" ||
+      !session.refreshToken ||
+      !isAccessTokenStale ||
+      refreshingRef.current
+    ) {
+      return;
+    }
+    refreshingRef.current = true;
+    void refreshAdminSession(session.refreshToken, session)
+      .then((nextSession) => {
+        persistAdminSession(nextSession);
+        setSession(nextSession);
+        void queryClient.invalidateQueries({ queryKey: ["admin"] });
+      })
+      .catch(() => {
+        persistAdminSession(null);
+        setSession(null);
+        setForbidden(false);
+        setAuthOpen(true);
+        showToast("err", "管理员会话已失效，请重新签名登录");
+      })
+      .finally(() => {
+        refreshingRef.current = false;
+      });
+  }, [initialSnapshot, isAccessTokenStale, queryClient, session, showToast]);
+
   const handleQueryError = useCallback(
     (err: unknown) => {
       if (!err) return;
       if (isUnauthorizedError(err)) {
+        if (
+          session?.authMode === "siwe" &&
+          session.refreshToken &&
+          !refreshingRef.current
+        ) {
+          refreshingRef.current = true;
+          void refreshAdminSession(session.refreshToken, session)
+            .then((nextSession) => {
+              persistAdminSession(nextSession);
+              setSession(nextSession);
+              void queryClient.invalidateQueries({ queryKey: ["admin"] });
+            })
+            .catch(() => {
+              persistAdminSession(null);
+              setSession(null);
+              setForbidden(false);
+              setAuthOpen(true);
+              showToast("err", "管理员会话已失效（401），请重新登录");
+            })
+            .finally(() => {
+              refreshingRef.current = false;
+            });
+          return;
+        }
+        persistAdminSession(null);
         setSession(null);
         setForbidden(false);
         setAuthOpen(true);
@@ -202,7 +349,7 @@ function AdminConsoleInner({
         showToast("warn", "当前钱包无管理员权限（403）");
       }
     },
-    [showToast],
+    [queryClient, session, showToast],
   );
 
   const healthQuery = useQuery({
@@ -293,8 +440,43 @@ function AdminConsoleInner({
   const opsGovQuery = useQuery({
     queryKey: ["admin", "ops-gov", token],
     queryFn: () => fetchOpsGovernance(token),
-    enabled: queryEnabled && (activeModule === "overview" || activeModule === "ops"),
+    enabled:
+      queryEnabled &&
+      (activeModule === "overview" || activeModule === "pipeline" || activeModule === "ops"),
     refetchInterval: slowInterval,
+  });
+
+  const copyTradeQuery = useQuery({
+    queryKey: ["admin", "copy-trade", token, copyTradeFilter],
+    queryFn: () =>
+      fetchCopyTradeOverview(
+        {
+          executionNetwork: copyTradeFilter.executionNetwork,
+          statusFilter: copyTradeFilter.statusFilter,
+          query: copyTradeFilter.query,
+          limit: 30,
+        },
+        token,
+      ),
+    enabled: queryEnabled && activeModule === "copytrade",
+    refetchInterval: fastInterval,
+  });
+
+  const backtestAssetsQuery = useQuery({
+    queryKey: ["admin", "backtest-assets", token, backtestFilter],
+    queryFn: () =>
+      fetchBacktestAssets(
+        {
+          statusFilter: backtestFilter.statusFilter,
+          networkFilter: backtestFilter.networkFilter,
+          query: backtestFilter.query,
+          cursor: backtestFilter.cursor,
+          limit: 30,
+        },
+        token,
+      ),
+    enabled: queryEnabled && activeModule === "backtest",
+    refetchInterval: fastInterval,
   });
 
   useEffect(() => {
@@ -307,7 +489,9 @@ function AdminConsoleInner({
       radarCandidatesQuery.error ??
       radarEventsQuery.error ??
       radarRulesetsQuery.error ??
-      opsGovQuery.error;
+      opsGovQuery.error ??
+      copyTradeQuery.error ??
+      backtestAssetsQuery.error;
     if (firstErr) handleQueryError(firstErr);
   }, [
     sysStatusQuery.error,
@@ -319,6 +503,8 @@ function AdminConsoleInner({
     radarEventsQuery.error,
     radarRulesetsQuery.error,
     opsGovQuery.error,
+    copyTradeQuery.error,
+    backtestAssetsQuery.error,
     handleQueryError,
   ]);
 
@@ -388,6 +574,12 @@ function AdminConsoleInner({
         hasMore: false,
         nextCursor: "",
       });
+  const copyTradeOverview = initialSnapshot
+    ? (initialSnapshot.copyTradeOverview ?? null)
+    : (copyTradeQuery.data ?? null);
+  const backtestAssetsPage = initialSnapshot
+    ? (initialSnapshot.backtestAssetsPage ?? null)
+    : (backtestAssetsQuery.data ?? null);
   const observedAtMs =
     initialNowMs ??
     initialSnapshot?.observedAtMs ??
@@ -401,7 +593,9 @@ function AdminConsoleInner({
     businessQuery.isFetching ||
     pipelineMetaQuery.isFetching ||
     radarFunnelQuery.isFetching ||
-    opsGovQuery.isFetching;
+    opsGovQuery.isFetching ||
+    copyTradeQuery.isFetching ||
+    backtestAssetsQuery.isFetching;
 
   const gatewayOnline = healthQuery.data?.online ?? false;
   const gatewayLabel = healthQuery.data?.statusText ?? (liveMode ? "检测中" : "离线预览");
@@ -411,7 +605,9 @@ function AdminConsoleInner({
       businessQuery.isError ||
       pipelineMetaQuery.isError ||
       radarFunnelQuery.isError ||
-      opsGovQuery.isError,
+      opsGovQuery.isError ||
+      copyTradeQuery.isError ||
+      backtestAssetsQuery.isError,
   );
   const dataSource: "live" | "empty" | "error" = hasAnyError
     ? "error"
@@ -430,6 +626,7 @@ function AdminConsoleInner({
   }, [queryClient]);
 
   const handleAuthenticated = (nextSession: AdminSession) => {
+    persistAdminSession(nextSession);
     setSession(nextSession);
     if (!nextSession.roles.includes("admin")) {
       setForbidden(true);
@@ -443,6 +640,7 @@ function AdminConsoleInner({
 
   const handleLogout = () => {
     const activeToken = session?.accessToken;
+    persistAdminSession(null);
     setSession(null);
     setForbidden(false);
     queryClient.removeQueries({ queryKey: ["admin"] });
@@ -530,7 +728,7 @@ function AdminConsoleInner({
 
   return (
     <div className="flex min-h-screen bg-ops-canvas text-terminal-text">
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-ops-border bg-ops-panel lg:flex">
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-ops-border bg-ops-panel lg:sticky lg:top-0 lg:flex lg:h-screen">
         <div className="flex h-14 items-center gap-2.5 border-b border-ops-border px-4">
           <span className="flex h-7 w-7 items-center justify-center rounded-md bg-ops-teal/15 text-ops-teal">
             <ShieldCheck className="h-4 w-4" />
@@ -573,18 +771,18 @@ function AdminConsoleInner({
           })}
         </nav>
 
-        <div className="border-t border-ops-border p-3 font-mono text-[11px] space-y-1.5">
+        <div className="border-t border-ops-border p-3 text-[11px] space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className="text-terminal-muted">绑定地址</span>
-            <span className="ops-tabular text-ops-teal">127.0.0.1:5281</span>
+            <span className="text-terminal-muted">管理台地址</span>
+            <span className="font-mono ops-tabular text-ops-teal">127.0.0.1:5281</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-terminal-muted">内部直连</span>
-            <span className="text-ops-p0">已物理阻断</span>
+            <span className="text-terminal-muted">内网直连</span>
+            <span className="text-ops-ok">已安全隔离</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-terminal-muted">契约边界</span>
-            <span className="text-terminal-text">public / admin</span>
+            <span className="text-terminal-muted">访问权限</span>
+            <span className="text-terminal-text">仅限管理员</span>
           </div>
         </div>
       </aside>
@@ -683,7 +881,7 @@ function AdminConsoleInner({
                   <span className="rounded border border-ops-border bg-ops-panel-alt px-1.5 py-0.5 font-mono text-[11px] text-ops-p1">
                     {session.roles.join(", ") || "user"}
                   </span>
-                  ，未命中管理员白名单（ADMIN_WALLETS）。后台已暂停拉取管理接口。
+                  未在管理员白名单中，后台已暂停加载管理数据。
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2 pt-1">
@@ -697,7 +895,7 @@ function AdminConsoleInner({
               </div>
             </div>
           ) : (
-            <>
+            <ErrorBoundary>
               {activeModule === "overview" && (
                 <OverviewModule
                   services={services}
@@ -716,6 +914,22 @@ function AdminConsoleInner({
                   adminWallet={session?.walletAddress ?? ""}
                   canMutate={canMutate}
                   onUpdateBuilderFee={handleUpdateBuilderFee}
+                />
+              )}
+
+              {activeModule === "copytrade" && (
+                <CopyTradeModule
+                  overview={copyTradeOverview}
+                  filter={copyTradeFilter}
+                  onFilterChange={setCopyTradeFilter}
+                />
+              )}
+
+              {activeModule === "backtest" && (
+                <BacktestModule
+                  page={backtestAssetsPage}
+                  filter={backtestFilter}
+                  onFilterChange={setBacktestFilter}
                 />
               )}
 
@@ -772,7 +986,7 @@ function AdminConsoleInner({
                   onSaveRuntimeConfig={handleSaveRuntimeConfig}
                 />
               )}
-            </>
+            </ErrorBoundary>
           )}
         </main>
       </div>

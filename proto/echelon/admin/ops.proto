@@ -499,6 +499,17 @@ message BuilderFeeConfigItem {
   int64 activated_at_ms = 9;
 }
 
+// 单个平台收款地址的链上返佣明细（含当前活跃地址与历史轮换归档地址）。
+message BuilderAddressRewardItem {
+  string address = 1;
+  bool is_active = 2;
+  string claimed_rewards_usdc = 3;
+  string unclaimed_rewards_usdc = 4;
+  string builder_rewards_usdc = 5;
+  string account_value_usdc = 6;
+  string reconcile_error = 7;
+}
+
 // 单网络平台盈利与 Builder Fee 对账总览。
 message NetworkBusinessSummary {
   echelon.common.NetworkMode execution_network = 1;
@@ -522,6 +533,7 @@ message NetworkBusinessSummary {
   uint64 approval_approved_legacy = 19;
   uint64 approval_unapproved = 20;
   uint64 total_order_count = 21;
+  repeated BuilderAddressRewardItem address_rewards = 22;
 }
 
 // 查询平台盈利与 Builder Fee 总览请求。
@@ -656,6 +668,167 @@ message GetRuntimeActivityResponse {
   int64 observed_at_ms = 6;
 }
 
+// 全站跟单核心资产汇总统计。
+message CopyTradeAssetSummary {
+  uint64 active_subscriptions = 1;
+  uint64 total_subscriptions = 2;
+  uint64 total_signals = 3;
+  uint64 total_orders = 4;
+  uint64 filled_orders = 5;
+  uint64 failed_or_rejected_orders = 6;
+  uint64 total_executions = 7;
+  string total_volume_usdc = 8;
+  string total_builder_fee_usdc = 9;
+}
+
+// 管理后台跟单订阅明细条目。
+message AdminSubscriptionItem {
+  string id = 1;
+  string user_wallet = 2;
+  string copy_account_address = 3;
+  string whale_address = 4;
+  string signal_network = 5;
+  string execution_network = 6;
+  string status = 7;
+  string copy_mode = 8;
+  string follow_direction = 9;
+  string fixed_margin_usdc = 10;
+  string proportional_ratio = 11;
+  uint32 max_leverage = 12;
+  string risk_preference = 13;
+  bool decision_enabled = 14;
+  int64 created_at_ms = 15;
+  int64 updated_at_ms = 16;
+}
+
+// 管理后台带单信号明细条目。
+message AdminSignalItem {
+  string id = 1;
+  string signal_network = 2;
+  string whale_address = 3;
+  string coin = 4;
+  string signal_kind = 5;
+  string side = 6;
+  string whale_px = 7;
+  string whale_sz = 8;
+  string dispatch_lane = 9;
+  string dispatch_status = 10;
+  int64 signal_time_ms = 11;
+  int64 created_at_ms = 12;
+}
+
+// 管理后台跟单订单明细条目。
+message AdminOrderItem {
+  string id = 1;
+  string subscription_id = 2;
+  string signal_id = 3;
+  string user_wallet = 4;
+  string execution_network = 5;
+  string account_addr = 6;
+  string coin = 7;
+  string leg = 8;
+  string side = 9;
+  string order_type = 10;
+  bool reduce_only = 11;
+  string limit_px = 12;
+  string requested_sz = 13;
+  string filled_sz = 14;
+  string avg_fill_px = 15;
+  string status = 16;
+  string decision_id = 17;
+  string error_code = 18;
+  string error_message = 19;
+  int64 created_at_ms = 20;
+  int64 updated_at_ms = 21;
+}
+
+// 管理后台跟单成交回报条目。
+message AdminExecutionItem {
+  string id = 1;
+  string order_id = 2;
+  string subscription_id = 3;
+  string execution_network = 4;
+  string account_addr = 5;
+  string coin = 6;
+  string side = 7;
+  string px = 8;
+  string sz = 9;
+  string fee_usdc = 10;
+  string builder_fee_usdc = 11;
+  int64 hl_tid = 12;
+  int64 executed_at_ms = 13;
+}
+
+// 查询全站跟单实况请求。
+message GetCopyTradeOverviewRequest {
+  echelon.common.NetworkMode execution_network = 1;
+  string status_filter = 2;
+  string query = 3;
+  uint32 limit = 4;
+}
+
+// 查询全站跟单实况响应。
+message GetCopyTradeOverviewResponse {
+  CopyTradeAssetSummary summary = 1;
+  repeated AdminSubscriptionItem subscriptions = 2;
+  repeated AdminSignalItem signals = 3;
+  repeated AdminOrderItem orders = 4;
+  repeated AdminExecutionItem executions = 5;
+  int64 observed_at_ms = 6;
+}
+
+// 全站历史回测核心资产汇总。
+message BacktestAssetSummary {
+  uint64 total_jobs = 1;
+  uint64 running_jobs = 2;
+  uint64 queued_jobs = 3;
+  uint64 completed_jobs = 4;
+  uint64 failed_jobs = 5;
+  uint64 cancelled_jobs = 6;
+  uint64 total_job_events = 7;
+  uint64 total_prompt_cache_entries = 8;
+}
+
+// 管理后台历史回测任务与资产明细条目。
+message AdminBacktestJobItem {
+  string job_id = 1;
+  string user_id = 2;
+  string user_wallet = 3;
+  string name = 4;
+  string network = 5;
+  string dataset_split = 6;
+  string status = 7;
+  int64 window_start_ms = 8;
+  int64 window_end_ms = 9;
+  string progress_pct = 10;
+  uint64 processed_events = 11;
+  uint64 total_events_est = 12;
+  string owner_instance_id = 13;
+  string config_snapshot_json = 14;
+  string summary_metrics_json = 15;
+  string error_message = 16;
+  int64 started_at_ms = 17;
+  int64 completed_at_ms = 18;
+  int64 created_at_ms = 19;
+  int64 updated_at_ms = 20;
+}
+
+// 查询全站历史回测队列与资产库请求。
+message ListBacktestAssetsRequest {
+  string status_filter = 1;
+  string network_filter = 2;
+  string query = 3;
+  echelon.common.PaginationRequest pagination = 4;
+}
+
+// 查询全站历史回测队列与资产库响应。
+message ListBacktestAssetsResponse {
+  BacktestAssetSummary summary = 1;
+  repeated AdminBacktestJobItem jobs = 2;
+  echelon.common.PaginationMeta pagination = 3;
+  int64 observed_at_ms = 4;
+}
+
 // 管理后台运维服务（仅限管理员 RBAC 角色调用，严禁暴露给普通用户端）。
 service OpsAdminService {
   // 查询研究实验轮次列表。
@@ -706,4 +879,8 @@ service OpsAdminService {
   rpc UpdateBuilderFeeConfig(UpdateBuilderFeeConfigRequest) returns (UpdateBuilderFeeConfigResponse);
   // 查询全部采集管线进度、Valkey 常驻心跳、NATS 积压、Outbox 与回测任务进度。
   rpc GetRuntimeActivity(GetRuntimeActivityRequest) returns (GetRuntimeActivityResponse);
+  // 查询全站跟单实况（订阅、带单信号、订单与成交回报汇总及明细）。
+  rpc GetCopyTradeOverview(GetCopyTradeOverviewRequest) returns (GetCopyTradeOverviewResponse);
+  // 查询全站历史回测实时队列与永续资产库（含模拟轨迹与 AI 决策缓存计数）。
+  rpc ListBacktestAssets(ListBacktestAssetsRequest) returns (ListBacktestAssetsResponse);
 }

@@ -7,10 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"echelonfi/pkg/netpool"
 )
 
 const (
@@ -50,15 +55,19 @@ type RetryPolicy struct {
 
 // InfoConfig 描述 REST InfoClient 配置。
 type InfoConfig struct {
-	APIURL     string
-	HTTPClient *http.Client
-	Retry      RetryPolicy
+	APIURL         string
+	HTTPClient     *http.Client
+	Retry          RetryPolicy
+	RequestsPerSec float64
+	Burst          int
+	CooldownOn429  time.Duration
 }
 
 // InfoAPIError 表示 Info 接口返回的具体 HTTP 错误。
 type InfoAPIError struct {
 	StatusCode int
 	Body       string
+	RetryAfter time.Duration
 }
 
 // Error 实现 error 接口。
@@ -100,11 +109,19 @@ func IsTransientError(err error) bool {
 	return false
 }
 
-// InfoClient 为 Hyperliquid /info REST 只读查询客户端（内置指数退避重试与 ctx 取消）。
+// InfoClient 为 Hyperliquid /info REST 只读查询客户端（内置令牌桶限速、429 共享冷却与指数退避重试）。
 type InfoClient struct {
 	infoURL    string
 	httpClient *http.Client
 	retry      RetryPolicy
+
+	rlMu          sync.Mutex
+	tokens        float64
+	lastRefill    time.Time
+	cooldownUntil time.Time
+	reqPerSec     float64
+	burst         float64
+	cooldownOn429 time.Duration
 }
 
 // NewInfoClient 创建 InfoClient。
@@ -131,11 +148,136 @@ func NewInfoClient(cfg InfoConfig) *InfoClient {
 	if cfg.Retry.MaxRetries == 0 && cfg.Retry.BaseDelay == 0 && cfg.Retry.MaxDelay == 0 {
 		retry.MaxRetries = DefaultMaxRetries
 	}
-	return &InfoClient{
-		infoURL:    apiURL + "/info",
-		httpClient: hc,
-		retry:      retry,
+	var burst float64
+	if cfg.RequestsPerSec > 0 {
+		if cfg.Burst > 0 {
+			burst = float64(cfg.Burst)
+		} else {
+			burst = float64(max(int(math.Ceil(cfg.RequestsPerSec)), 1))
+		}
 	}
+	return &InfoClient{
+		infoURL:       apiURL + "/info",
+		httpClient:    hc,
+		retry:         retry,
+		tokens:        burst,
+		lastRefill:    time.Now(),
+		reqPerSec:     cfg.RequestsPerSec,
+		burst:         burst,
+		cooldownOn429: cfg.CooldownOn429,
+	}
+}
+
+type poolRateLimiter interface {
+	AllInCooldown() bool
+	Acquire(ctx context.Context, weight float64) (context.Context, error)
+}
+
+func (c *InfoClient) poolManagedLimiter() (poolRateLimiter, bool) {
+	if c == nil || c.httpClient == nil || c.httpClient.Transport == nil {
+		return nil, false
+	}
+	rl, ok := c.httpClient.Transport.(poolRateLimiter)
+	return rl, ok
+}
+
+func infoPayloadWeight(payload any) float64 {
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return 20
+	}
+	typ, _ := m["type"].(string)
+	switch typ {
+	case "l2Book", "allMids", "clearinghouseState", "orderStatus", "spotClearinghouseState", "exchangeStatus":
+		return 2
+	case "userRole":
+		return 60
+	default:
+		return 20
+	}
+}
+
+// InRateLimitCooldown 返回当前客户端是否仍处于 HTTP 429 共享冷却窗口。
+// 当底层 Transport 由 netpool 管理时，仅在全部出口均冷却时返回 true。
+func (c *InfoClient) InRateLimitCooldown() bool {
+	if c == nil {
+		return false
+	}
+	if rl, ok := c.poolManagedLimiter(); ok {
+		return rl.AllInCooldown()
+	}
+	c.rlMu.Lock()
+	inCooldown := !c.cooldownUntil.IsZero() && time.Now().Before(c.cooldownUntil)
+	c.rlMu.Unlock()
+	return inCooldown
+}
+
+func (c *InfoClient) noteRateLimit429(retryAfter time.Duration) {
+	dur := max(c.cooldownOn429, retryAfter)
+	if dur <= 0 {
+		return
+	}
+	until := time.Now().Add(dur)
+	c.rlMu.Lock()
+	if until.After(c.cooldownUntil) {
+		c.cooldownUntil = until
+	}
+	c.rlMu.Unlock()
+}
+
+func (c *InfoClient) waitRateLimit(ctx context.Context) error {
+	for {
+		c.rlMu.Lock()
+		now := time.Now()
+		var wait time.Duration
+		if !c.cooldownUntil.IsZero() && now.Before(c.cooldownUntil) {
+			wait = c.cooldownUntil.Sub(now)
+		} else if c.reqPerSec > 0 {
+			if !c.cooldownUntil.IsZero() {
+				// 冷却刚结束：重置为 1 个令牌防止多协程瞬间满额 burst 再次撞 429。
+				c.cooldownUntil = time.Time{}
+				c.tokens = 1.0
+				c.lastRefill = now
+			}
+			elapsed := now.Sub(c.lastRefill).Seconds()
+			if elapsed > 0 {
+				c.tokens = min(c.burst, c.tokens+elapsed*c.reqPerSec)
+				c.lastRefill = now
+			}
+			if c.tokens >= 1.0 {
+				c.tokens -= 1.0
+				c.rlMu.Unlock()
+				return nil
+			}
+			deficit := 1.0 - c.tokens
+			wait = time.Duration(deficit / c.reqPerSec * float64(time.Second))
+			if wait < time.Millisecond {
+				wait = time.Millisecond
+			}
+		} else {
+			c.rlMu.Unlock()
+			return nil
+		}
+		c.rlMu.Unlock()
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("hlsdk: rate limit wait cancelled: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+func isConnResetOrEOF(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "eof") ||
+		strings.Contains(lower, "connection reset") ||
+		strings.Contains(lower, "broken pipe")
 }
 
 // PerpAssetMeta 描述单个永续合约币种元数据。
@@ -1141,16 +1283,40 @@ func (c *InfoClient) postInfo(ctx context.Context, payload any, out any) error {
 		return fmt.Errorf("hlsdk: marshal info payload: %w", err)
 	}
 
+	poolRL, poolManaged := c.poolManagedLimiter()
+	weight := infoPayloadWeight(payload)
+
 	var lastErr error
 	for attempt := 0; attempt <= c.retry.MaxRetries; attempt++ {
 		if errCtx := ctx.Err(); errCtx != nil {
 			return fmt.Errorf("hlsdk: info request cancelled: %w", errCtx)
 		}
-		errDo := c.doInfoOnce(ctx, bodyBytes, out)
+		reqCtx := ctx
+		if poolManaged {
+			var acqErr error
+			reqCtx, acqErr = poolRL.Acquire(ctx, weight)
+			if acqErr != nil {
+				return fmt.Errorf("hlsdk: acquire pool slot: %w", acqErr)
+			}
+			reqCtx = netpool.WithRequestWeight(reqCtx, weight)
+		} else {
+			if rlErr := c.waitRateLimit(ctx); rlErr != nil {
+				return rlErr
+			}
+		}
+		errDo := c.doInfoOnce(reqCtx, bodyBytes, out)
 		if errDo == nil {
 			return nil
 		}
 		lastErr = errDo
+		var apiErr *InfoAPIError
+		if errors.As(errDo, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests {
+			if !poolManaged {
+				c.noteRateLimit429(apiErr.RetryAfter)
+			}
+		} else if isConnResetOrEOF(errDo) {
+			c.httpClient.CloseIdleConnections()
+		}
 		if attempt >= c.retry.MaxRetries || !IsTransientError(errDo) {
 			return errDo
 		}
@@ -1189,9 +1355,16 @@ func (c *InfoClient) doInfoOnce(ctx context.Context, bodyBytes []byte, out any) 
 		return fmt.Errorf("hlsdk: read info response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var retryAfter time.Duration
+		if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+			if secs, pErr := strconv.Atoi(ra); pErr == nil && secs > 0 {
+				retryAfter = time.Duration(secs) * time.Second
+			}
+		}
 		return &InfoAPIError{
 			StatusCode: resp.StatusCode,
 			Body:       string(respBytes),
+			RetryAfter: retryAfter,
 		}
 	}
 	if out != nil && len(bytes.TrimSpace(respBytes)) > 0 {

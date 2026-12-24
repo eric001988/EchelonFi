@@ -139,7 +139,7 @@ func (e *executor) upsertSlot(entry slotEntry) error {
 
 func verifyHMAC(r *http.Request, body []byte, secret string) bool {
 	if secret == "" {
-		return true
+		return false
 	}
 	ts := strings.TrimSpace(r.Header.Get(headerTimestamp))
 	sig := strings.TrimSpace(r.Header.Get(headerSignature))
@@ -400,11 +400,20 @@ func main() {
 		graceSec     int
 		readyTimeout time.Duration
 	)
+	repoRoot, _ := os.Getwd()
+	if repoRoot == "" {
+		repoRoot = "."
+	}
+	homeDir, _ := os.UserHomeDir()
+	defaultProcessDir := filepath.Join(repoRoot, ".tmp-logs")
+	if strings.TrimSpace(homeDir) != "" {
+		defaultProcessDir = filepath.Join(homeDir, ".codex", "process-records")
+	}
 	flag.StringVar(&addr, "addr", "127.0.0.1:4299", "监听地址")
-	flag.StringVar(&repoRoot, "repo-root", "/Users/qwusr/Documents/EchelonFi", "主仓库根目录")
-	flag.StringVar(&slotsFile, "slots-file", "/Users/qwusr/.codex/process-records/echelonfi-service-slots.json", "蓝绿槽位状态文件")
-	flag.StringVar(&binDir, "bin-dir", "/Users/qwusr/.codex/process-records/echelonfi-bins", "构建产物缓存目录")
-	flag.StringVar(&logDir, "log-dir", "/Users/qwusr/.codex/process-records/logs", "微服务槽位日志目录")
+	flag.StringVar(&repoRoot, "repo-root", repoRoot, "主仓库根目录")
+	flag.StringVar(&slotsFile, "slots-file", filepath.Join(defaultProcessDir, "echelonfi-service-slots.json"), "蓝绿槽位状态文件")
+	flag.StringVar(&binDir, "bin-dir", filepath.Join(defaultProcessDir, "echelonfi-bins"), "构建产物缓存目录")
+	flag.StringVar(&logDir, "log-dir", filepath.Join(defaultProcessDir, "logs"), "微服务槽位日志目录")
 	flag.StringVar(&callbackURL, "callback-url", "http://127.0.0.1:4209/echelon.internal.ResearchInternalService/NotifyRolloutResult", "ai-research-service NotifyRolloutResult 回调地址")
 	flag.IntVar(&graceSec, "grace", 15, "旧进程排水宽限秒数")
 	flag.DurationVar(&readyTimeout, "ready-timeout", 30*time.Second, "新进程就绪等待超时")
@@ -413,6 +422,9 @@ func main() {
 	secret := strings.TrimSpace(os.Getenv("RESEARCH_INTERNAL_HMAC_SECRET"))
 	if secret == "" {
 		secret = strings.TrimSpace(os.Getenv("INTERNAL_HMAC_SECRET"))
+	}
+	if secret == "" {
+		log.Fatal("[release-executor] RESEARCH_INTERNAL_HMAC_SECRET or INTERNAL_HMAC_SECRET is required")
 	}
 	ex := &executor{
 		repoRoot:     repoRoot,

@@ -340,15 +340,19 @@ func BuildTraderFillsPITSQL(q FeatureQuery) (string, error) {
 	}
 	return fmt.Sprintf(`
 SELECT tid, coin, side, dir, px, sz, notional_usd, start_position, closed_pnl, fee, crossed, fill_time_ms, ingested_at_ms
-FROM echelonfi.v_trader_fills_dedup(
-    network = '%s',
-    trader = '%s',
-    from_ms = %d,
-    to_ms = %d
+FROM (
+    SELECT tid, coin, side, dir, px, sz, notional_usd, start_position, closed_pnl, fee, crossed, fill_time_ms, ingested_at_ms
+    FROM echelonfi.v_trader_fills_dedup(
+        network = '%s',
+        trader = '%s',
+        from_ms = %d,
+        to_ms = %d
+    )
+    WHERE fill_time_ms <= %d
+    ORDER BY fill_time_ms DESC, tid DESC
+    LIMIT 500
 )
-WHERE fill_time_ms <= %d
-ORDER BY fill_time_ms ASC, tid ASC
-LIMIT 500`, network, trader, q.FromMs, q.CutoffMs, q.CutoffMs), nil
+ORDER BY fill_time_ms ASC, tid ASC`, network, trader, q.FromMs, q.CutoffMs, q.CutoffMs), nil
 }
 
 // BuildClosedCandlesPITSQL 生成严格走 v_candles_dedup 视图的已收盘 K 线查询 SQL（严禁裸 FINAL）。

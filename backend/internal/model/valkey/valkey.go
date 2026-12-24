@@ -417,6 +417,52 @@ func (c *Client) ConsumeStreamTicket(ctx context.Context, ticket string) ([]byte
 	return data, nil
 }
 
+// RevokeToken 将已注销的 jti 或会话键写入 Valkey 吊销表直至自然过期（支撑多副本共享）。
+func (c *Client) RevokeToken(ctx context.Context, jti string, expiresAt time.Time) error {
+	trimmed := strings.TrimSpace(jti)
+	if trimmed == "" {
+		return nil
+	}
+	ttl := time.Until(expiresAt.UTC())
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	key := "rev:" + trimmed
+	if err := c.raw.Do(ctx, c.raw.B().Set().Key(key).Value("1").Px(ttl).Build()).Error(); err != nil {
+		return fmt.Errorf("valkey revoke token %s: %w", trimmed, err)
+	}
+	return nil
+}
+
+// IsTokenRevoked 查询 jti 或会话键是否在 Valkey 吊销期内。
+func (c *Client) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
+	trimmed := strings.TrimSpace(jti)
+	if trimmed == "" {
+		return false, nil
+	}
+	n, err := c.raw.Do(ctx, c.raw.B().Exists().Key("rev:"+trimmed).Build()).AsInt64()
+	if err != nil {
+		return false, fmt.Errorf("valkey check token revocation %s: %w", trimmed, err)
+	}
+	return n > 0, nil
+}
+
+// SetOnceNX 执行带过期时间的原子 SET NX，用于高危签名一次性防重放核销。
+func (c *Client) SetOnceNX(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" || ttl <= 0 {
+		return false, ErrInvalidArgument
+	}
+	err := c.raw.Do(ctx, c.raw.B().Set().Key(trimmed).Value("1").Nx().Px(ttl).Build()).Error()
+	if vk.IsValkeyNil(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("valkey set nx %s: %w", trimmed, err)
+	}
+	return true, nil
+}
+
 // SetTaskHeartbeat 将常驻任务秒级心跳写入 Valkey（默认 TTL 60s）并登记索引集合。
 func (c *Client) SetTaskHeartbeat(ctx context.Context, hb TaskHeartbeat, ttl time.Duration) error {
 	svc := strings.TrimSpace(hb.Service)

@@ -206,18 +206,36 @@ WHERE network = $1
 
 -- name: ListAllSyncTargetTraders :many
 SELECT addr::text AS address FROM (
+    (
+        SELECT sw.scope_key AS addr,
+               0 AS prio,
+               -EXTRACT(EPOCH FROM MIN(sw.updated_at))::double precision AS weight
+        FROM collector.sync_watermarks sw
+        WHERE sw.network = $1
+          AND sw.task_type IN ('hl_trader_fills', 'hl_trader_funding', 'hl_trader_ledger', 'hl_position_snapshots')
+          AND sw.status = 'failed'
+          AND (sw.next_retry_at IS NULL OR sw.next_retry_at <= NOW())
+          AND length(sw.scope_key) = 42
+          AND sw.scope_key LIKE '0x%'
+        GROUP BY sw.scope_key
+        ORDER BY MIN(sw.updated_at) ASC, sw.scope_key ASC
+        LIMIT 25
+    )
+    UNION ALL
     SELECT c.address AS addr,
-           0 AS prio,
+           1 AS prio,
            c.priority_score AS weight
     FROM radar.trader_candidates c
+    LEFT JOIN collector.sync_watermarks sw
+      ON sw.task_type = 'hl_trader_fills'
+     AND sw.network = $1
+     AND sw.scope_key = c.address
     WHERE c.network = $1
       AND c.backfill_status IN ('l2_passed', 'backfilling')
+      AND (sw.next_retry_at IS NULL OR sw.next_retry_at <= NOW())
     UNION ALL
     SELECT w.address AS addr,
-           CASE
-               WHEN COALESCE(sw.updated_at, TO_TIMESTAMP(0)) < NOW() - INTERVAL '10 minutes' THEN 1
-               ELSE 3
-           END AS prio,
+           2 AS prio,
            -EXTRACT(EPOCH FROM COALESCE(sw.updated_at, TO_TIMESTAMP(0)))::double precision AS weight
     FROM radar.whales w
     LEFT JOIN collector.sync_watermarks sw
@@ -225,20 +243,90 @@ SELECT addr::text AS address FROM (
      AND sw.network = $1
      AND sw.scope_key = w.address
     WHERE w.status = 'whitelisted'
+      AND COALESCE(sw.updated_at, TO_TIMESTAMP(0)) < NOW() - INTERVAL '10 minutes'
+      AND (sw.next_retry_at IS NULL OR sw.next_retry_at <= NOW())
     UNION ALL
     SELECT c.address AS addr,
-           2 AS prio,
+           3 AS prio,
            -EXTRACT(EPOCH FROM COALESCE(sw.updated_at, c.updated_at, TO_TIMESTAMP(0)))::double precision AS weight
     FROM radar.trader_candidates c
+    LEFT JOIN radar.whales w ON w.address = c.address
     LEFT JOIN collector.sync_watermarks sw
       ON sw.task_type = 'hl_trader_fills'
      AND sw.network = $1
      AND sw.scope_key = c.address
     WHERE c.network = $1
       AND c.backfill_status = 'backfilled'
+      AND (w.address IS NULL OR w.status NOT IN ('eliminated', 'whitelisted'))
+      AND COALESCE(sw.updated_at, TO_TIMESTAMP(0)) < NOW() - INTERVAL '30 minutes'
+      AND (sw.next_retry_at IS NULL OR sw.next_retry_at <= NOW())
+    UNION ALL
+    SELECT c.address AS addr,
+           4 AS prio,
+           -EXTRACT(EPOCH FROM COALESCE(sw.updated_at, c.updated_at, TO_TIMESTAMP(0)))::double precision AS weight
+    FROM radar.trader_candidates c
+    JOIN radar.whales w ON w.address = c.address
+    LEFT JOIN collector.sync_watermarks sw
+      ON sw.task_type = 'hl_trader_fills'
+     AND sw.network = $1
+     AND sw.scope_key = c.address
+    WHERE c.network = $1
+      AND c.backfill_status = 'backfilled'
+      AND w.status = 'eliminated'
+      AND (sw.next_retry_at IS NULL OR sw.next_retry_at <= NOW())
+      AND (
+          (
+              c.last_seen_ms > COALESCE(sw.last_synced_time_ms, 0)
+              AND c.stream_fill_count_24h >= 20
+              AND c.stream_notional_usd_24h >= 50000
+              AND COALESCE(sw.updated_at, TO_TIMESTAMP(0)) < NOW() - INTERVAL '6 hours'
+          )
+          OR COALESCE(sw.updated_at, c.updated_at, TO_TIMESTAMP(0)) < NOW() - INTERVAL '7 days'
+      )
 ) t
 GROUP BY addr
 ORDER BY min(prio) ASC, max(weight) DESC, addr ASC
+LIMIT $2;
+
+-- name: ListRadarCandidatesDueForEval :many
+SELECT c.*
+FROM radar.trader_candidates c
+LEFT JOIN radar.whales w ON w.address = c.address
+WHERE c.network = $1
+  AND c.backfill_status = 'backfilled'
+  AND (
+      c.last_evaluated_at IS NULL
+      OR (
+          w.status = 'whitelisted'
+          AND (
+              (
+                  c.last_evaluated_at < date_trunc('hour', NOW())
+                  AND COALESCE(c.fills_latest_ms, 0) > (EXTRACT(EPOCH FROM c.last_evaluated_at) * 1000)::bigint
+                  AND COALESCE(c.fills_latest_ms, 0) <= (EXTRACT(EPOCH FROM date_trunc('hour', NOW())) * 1000)::bigint
+              )
+              OR c.last_evaluated_at < NOW() - INTERVAL '6 hours'
+          )
+      )
+      OR (
+          COALESCE(w.status, '') <> 'whitelisted'
+          AND (
+              (
+                  c.last_evaluated_at < date_trunc('hour', NOW())
+                  AND COALESCE(c.fills_latest_ms, 0) > (EXTRACT(EPOCH FROM c.last_evaluated_at) * 1000)::bigint
+                  AND c.stream_fill_count_24h >= 20
+              )
+              OR c.last_evaluated_at < NOW() - INTERVAL '7 days'
+          )
+      )
+  )
+ORDER BY
+  CASE
+      WHEN c.last_evaluated_at IS NULL THEN 0
+      WHEN w.status = 'whitelisted' THEN 1
+      ELSE 2
+  END ASC,
+  c.last_evaluated_at ASC NULLS FIRST,
+  c.priority_score DESC
 LIMIT $2;
 
 -- name: InsertCandidatePoolDailySnapshot :exec

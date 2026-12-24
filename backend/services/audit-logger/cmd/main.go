@@ -43,7 +43,7 @@ func main() {
 	hbCtx, hbCancel := context.WithCancel(context.Background())
 	defer hbCancel()
 	valkey.StartHeartbeatLoop(hbCtx, service, "flush_loop", 15*time.Second, func() valkey.TaskHeartbeat {
-		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "AUDIT_LOG 批缓冲直刷 ClickHouse"}
+		return valkey.TaskHeartbeat{State: "running", CurrentBatch: "审计日志批缓冲直刷入库"}
 	})
 
 	initCtx, cancelInit := context.WithTimeout(context.Background(), 20*time.Second)
@@ -78,6 +78,10 @@ func main() {
 		Stream:        workerCfg.Stream,
 		Durable:       workerCfg.Durable,
 		FilterSubject: workerCfg.FilterSubject,
+		BatchSize:     workerCfg.BatchSize,
+		MaxAckPending: max(workerCfg.BufferCap, workerCfg.BatchSize*2),
+		FetchTimeout:  200 * time.Millisecond,
+		AckWait:       60 * time.Second,
 	})
 	cancelInit()
 	if err != nil {

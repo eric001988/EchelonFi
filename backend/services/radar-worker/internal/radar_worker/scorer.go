@@ -612,6 +612,20 @@ func EvaluateTraderWithOptions(
 			}
 
 			switch {
+			case existingDir == FollowDirectionForward && blindSummary.ForwardRetainPass:
+				status = WhaleStatusWhitelisted
+				tier = WhaleTierA
+				followDirection = FollowDirectionForward
+				antiCheatStatus = AntiCheatPassed
+				hysteresisRetained = !blindSummary.ForwardPass
+				verifiedModes = blindSummary.FwdVerifiedModes
+			case existingDir == FollowDirectionReverse && blindSummary.ReverseRetainPass:
+				status = WhaleStatusWhitelisted
+				tier = WhaleTierB
+				followDirection = FollowDirectionReverse
+				antiCheatStatus = AntiCheatPassed
+				hysteresisRetained = !blindSummary.ReversePass
+				verifiedModes = blindSummary.RevVerifiedModes
 			case blindSummary.ForwardPass && (!blindSummary.ReversePass || blindSummary.FwdMinRet > blindSummary.RevMinRet):
 				status = WhaleStatusWhitelisted
 				tier = WhaleTierA
@@ -623,20 +637,6 @@ func EvaluateTraderWithOptions(
 				tier = WhaleTierB
 				followDirection = FollowDirectionReverse
 				antiCheatStatus = AntiCheatPassed
-				verifiedModes = blindSummary.RevVerifiedModes
-			case existingDir == FollowDirectionForward && blindSummary.ForwardRetainPass:
-				status = WhaleStatusWhitelisted
-				tier = WhaleTierA
-				followDirection = FollowDirectionForward
-				antiCheatStatus = AntiCheatPassed
-				hysteresisRetained = true
-				verifiedModes = blindSummary.FwdVerifiedModes
-			case existingDir == FollowDirectionReverse && blindSummary.ReverseRetainPass:
-				status = WhaleStatusWhitelisted
-				tier = WhaleTierB
-				followDirection = FollowDirectionReverse
-				antiCheatStatus = AntiCheatPassed
-				hysteresisRetained = true
 				verifiedModes = blindSummary.RevVerifiedModes
 			default:
 				tier = WhaleTierEliminated
@@ -754,6 +754,7 @@ func EvaluateTraderWithOptions(
 		source = "trades_slice_funnel"
 	}
 	whale := WhaleRecord{
+		Network:          network,
 		Address:          addr,
 		Source:           source,
 		Status:           status,

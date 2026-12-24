@@ -115,3 +115,26 @@ func TestRedactHandlerMasksKeysAndPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestRedact_AllowsFenceTokenAndRedactsTelegramAndURI(t *testing.T) {
+	var buf bytes.Buffer
+	logger := NewLoggerWithWriter(&buf, "test-round1", "info")
+	tgToken := "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+	logger.Info("webhook failed https://api.telegram.org/bot"+tgToken+"/sendMessage dsn=postgres://user:superpass@127.0.0.1:25432/db",
+		slog.Int64("fence_token", 42),
+		slog.Int("max_tokens", 500),
+		slog.String("access_token", "should-be-hidden"),
+	)
+	out := buf.String()
+	if !strings.Contains(out, `"fence_token":42`) {
+		t.Fatalf("fence_token should not be redacted: %s", out)
+	}
+	if !strings.Contains(out, `"max_tokens":500`) {
+		t.Fatalf("max_tokens should not be redacted: %s", out)
+	}
+	for _, forbidden := range []string{tgToken, "superpass", "should-be-hidden"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("log leaked secret %q: %s", forbidden, out)
+		}
+	}
+}

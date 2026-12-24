@@ -115,6 +115,8 @@ func main() {
 		Alerter:        alerter,
 		Logger:         logger,
 		Metrics:        reg,
+		Revocations:    vkCli,
+		Revoker:        vkCli,
 		AllowedOrigins: allowedOrigins,
 		WebOrigins:     webOrigins,
 		WikiDir:        wikiDir,
@@ -168,7 +170,8 @@ func main() {
 				return nil
 			}
 			go func() {
-				if runConsErr := cons.Run(workCtx, workCtx, func(msgCtx context.Context, msg mq.Message) error {
+				drainCtx := context.WithoutCancel(workCtx)
+				if runConsErr := cons.Run(workCtx, drainCtx, func(msgCtx context.Context, msg mq.Message) error {
 					subject := msg.Subject()
 					rawPayload := msg.Payload()
 					if subject == "evt.backtest.progress" {
@@ -203,7 +206,7 @@ func resolveWikiDir(configured string) string {
 	if strings.TrimSpace(configured) != "" {
 		candidates = append(candidates, configured)
 	}
-	candidates = append(candidates, "../docs/llm-wiki", "docs/llm-wiki", "/Users/qwusr/Documents/EchelonFi/docs/llm-wiki")
+	candidates = append(candidates, "../docs/llm-wiki", "docs/llm-wiki")
 	for _, c := range candidates {
 		abs, err := filepath.Abs(c)
 		if err != nil {

@@ -4,6 +4,7 @@ set -euo pipefail
 # 数据库迁移 Expand-Contract 兼容性门禁：
 # 默认 Expand 模式阻断破坏性 DDL 与阻塞建索引操作；
 # 仅在显式设置 CONTRACT_APPROVED=true 时放行 DROP/RENAME/ALTER TYPE 删改。
+# 受保护核心资产表（历史回测与实盘跟单等）为不可豁免红线，即使 CONTRACT_APPROVED=true 也不放行 DROP/TRUNCATE/DELETE FROM。
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PG_DIR="$ROOT_DIR/backend/migrations/postgres"
@@ -12,9 +13,53 @@ CONTRACT_APPROVED="${CONTRACT_APPROVED:-false}"
 
 FAILED=0
 
+PG_PROTECTED_TABLES_REGEX='(engine\.(subscriptions|signals|orders|executions|position_allocations|position_epochs)|backtest\.(jobs|job_events|job_checkpoints)|decision\.(prompt_cache|prompt_skills)|vault\.(users|accounts|transfers)|ops\.archive_manifests)\b'
+CH_PROTECTED_TABLES_REGEX='((echelonfi\.)?(model_decisions|model_decision_outcomes|user_operation_logs))\b'
+
 strip_sql_comments() {
   # 移除 -- 单行注释（保留行号便于定位，空行不折叠）
   sed -E 's/--.*$//' "$1"
+}
+
+check_protected_assets() {
+  local file="$1"
+  local rel="$2"
+  local tables_regex="$3"
+  local kind="$4"
+
+  # 仅检查 -- +goose Up 段（剥离 -- +goose Down 初始回滚骨架），再逐语句拦截对受保护核心资产表的破坏性操作
+  local hits
+  hits="$(
+    PROTECTED_RE="$tables_regex" python3 - "$file" <<'PY'
+import os, re, sys
+from pathlib import Path
+
+raw = Path(sys.argv[1]).read_text(encoding="utf-8")
+protected_re = re.compile(os.environ["PROTECTED_RE"], re.IGNORECASE)
+
+# 仅保留 -- +goose Up 段（遇到 -- +goose Down 截断；若文件无 +goose Down 则检查全文）
+parts = re.split(r"(?im)^\s*--\s*\+goose\s+Down\b", raw, maxsplit=1)
+target = parts[0]
+
+# 去除单行注释后再按分号切分语句
+lines = [re.sub(r"--.*$", "", ln) for ln in target.splitlines()]
+cleaned = "\n".join(lines)
+
+for stmt in cleaned.split(";"):
+    norm = re.sub(r"\s+", " ", stmt).strip()
+    if not norm:
+        continue
+    if re.search(r"\b(DROP\s+TABLE|TRUNCATE(\s+TABLE)?|DELETE\s+FROM)\b", norm, re.IGNORECASE):
+        if protected_re.search(norm):
+            print(norm[:240])
+PY
+  )"
+  if [[ -n "$hits" ]]; then
+    echo "[check-migrations-compat] FAIL (${kind} 不可豁免核心资产表保护): $rel" >&2
+    printf '%s\n' "$hits" >&2
+    echo "  -> 历史回测与实盘跟单数据属 AI 自主进化不可丢弃核心资产，仅允许向后兼容增量演进（即使 CONTRACT_APPROVED=true 亦禁止 DROP/TRUNCATE/DELETE FROM）。" >&2
+    FAILED=1
+  fi
 }
 
 check_postgres_file() {
@@ -22,6 +67,8 @@ check_postgres_file() {
   local rel="${file#"$ROOT_DIR"/}"
   local cleaned
   cleaned="$(strip_sql_comments "$file")"
+
+  check_protected_assets "$file" "$rel" "$PG_PROTECTED_TABLES_REGEX" "PG"
 
   if [[ "$CONTRACT_APPROVED" != "true" ]]; then
     local breaking_hits
@@ -55,9 +102,12 @@ check_clickhouse_file() {
     FAILED=1
   fi
 
+  local cleaned
+  cleaned="$(strip_sql_comments "$file")"
+  check_protected_assets "$file" "$rel" "$CH_PROTECTED_TABLES_REGEX" "CH"
+
   if [[ "$CONTRACT_APPROVED" != "true" ]]; then
-    local cleaned breaking_hits
-    cleaned="$(strip_sql_comments "$file")"
+    local breaking_hits
     breaking_hits="$(printf '%s\n' "$cleaned" | rg -in '\b(DROP\s+COLUMN|RENAME\s+COLUMN|ALTER\s+TYPE)\b' || true)"
     if [[ -n "$breaking_hits" ]]; then
       echo "[check-migrations-compat] FAIL (CH Expand 阻断删改): $rel" >&2

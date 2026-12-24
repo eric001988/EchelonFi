@@ -105,6 +105,12 @@ const (
 	// OpsAdminServiceGetRuntimeActivityProcedure is the fully-qualified name of the OpsAdminService's
 	// GetRuntimeActivity RPC.
 	OpsAdminServiceGetRuntimeActivityProcedure = "/echelon.admin.OpsAdminService/GetRuntimeActivity"
+	// OpsAdminServiceGetCopyTradeOverviewProcedure is the fully-qualified name of the OpsAdminService's
+	// GetCopyTradeOverview RPC.
+	OpsAdminServiceGetCopyTradeOverviewProcedure = "/echelon.admin.OpsAdminService/GetCopyTradeOverview"
+	// OpsAdminServiceListBacktestAssetsProcedure is the fully-qualified name of the OpsAdminService's
+	// ListBacktestAssets RPC.
+	OpsAdminServiceListBacktestAssetsProcedure = "/echelon.admin.OpsAdminService/ListBacktestAssets"
 )
 
 // OpsAdminServiceClient is a client for the echelon.admin.OpsAdminService service.
@@ -157,6 +163,10 @@ type OpsAdminServiceClient interface {
 	UpdateBuilderFeeConfig(context.Context, *connect.Request[admin.UpdateBuilderFeeConfigRequest]) (*connect.Response[admin.UpdateBuilderFeeConfigResponse], error)
 	// 查询全部采集管线进度、Valkey 常驻心跳、NATS 积压、Outbox 与回测任务进度。
 	GetRuntimeActivity(context.Context, *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error)
+	// 查询全站跟单实况（订阅、带单信号、订单与成交回报汇总及明细）。
+	GetCopyTradeOverview(context.Context, *connect.Request[admin.GetCopyTradeOverviewRequest]) (*connect.Response[admin.GetCopyTradeOverviewResponse], error)
+	// 查询全站历史回测实时队列与永续资产库（含模拟轨迹与 AI 决策缓存计数）。
+	ListBacktestAssets(context.Context, *connect.Request[admin.ListBacktestAssetsRequest]) (*connect.Response[admin.ListBacktestAssetsResponse], error)
 }
 
 // NewOpsAdminServiceClient constructs a client for the echelon.admin.OpsAdminService service. By
@@ -314,6 +324,18 @@ func NewOpsAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(opsAdminServiceMethods.ByName("GetRuntimeActivity")),
 			connect.WithClientOptions(opts...),
 		),
+		getCopyTradeOverview: connect.NewClient[admin.GetCopyTradeOverviewRequest, admin.GetCopyTradeOverviewResponse](
+			httpClient,
+			baseURL+OpsAdminServiceGetCopyTradeOverviewProcedure,
+			connect.WithSchema(opsAdminServiceMethods.ByName("GetCopyTradeOverview")),
+			connect.WithClientOptions(opts...),
+		),
+		listBacktestAssets: connect.NewClient[admin.ListBacktestAssetsRequest, admin.ListBacktestAssetsResponse](
+			httpClient,
+			baseURL+OpsAdminServiceListBacktestAssetsProcedure,
+			connect.WithSchema(opsAdminServiceMethods.ByName("ListBacktestAssets")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -343,6 +365,8 @@ type opsAdminServiceClient struct {
 	getBusinessOverview    *connect.Client[admin.GetBusinessOverviewRequest, admin.GetBusinessOverviewResponse]
 	updateBuilderFeeConfig *connect.Client[admin.UpdateBuilderFeeConfigRequest, admin.UpdateBuilderFeeConfigResponse]
 	getRuntimeActivity     *connect.Client[admin.GetRuntimeActivityRequest, admin.GetRuntimeActivityResponse]
+	getCopyTradeOverview   *connect.Client[admin.GetCopyTradeOverviewRequest, admin.GetCopyTradeOverviewResponse]
+	listBacktestAssets     *connect.Client[admin.ListBacktestAssetsRequest, admin.ListBacktestAssetsResponse]
 }
 
 // ListExperimentRounds calls echelon.admin.OpsAdminService.ListExperimentRounds.
@@ -465,6 +489,16 @@ func (c *opsAdminServiceClient) GetRuntimeActivity(ctx context.Context, req *con
 	return c.getRuntimeActivity.CallUnary(ctx, req)
 }
 
+// GetCopyTradeOverview calls echelon.admin.OpsAdminService.GetCopyTradeOverview.
+func (c *opsAdminServiceClient) GetCopyTradeOverview(ctx context.Context, req *connect.Request[admin.GetCopyTradeOverviewRequest]) (*connect.Response[admin.GetCopyTradeOverviewResponse], error) {
+	return c.getCopyTradeOverview.CallUnary(ctx, req)
+}
+
+// ListBacktestAssets calls echelon.admin.OpsAdminService.ListBacktestAssets.
+func (c *opsAdminServiceClient) ListBacktestAssets(ctx context.Context, req *connect.Request[admin.ListBacktestAssetsRequest]) (*connect.Response[admin.ListBacktestAssetsResponse], error) {
+	return c.listBacktestAssets.CallUnary(ctx, req)
+}
+
 // OpsAdminServiceHandler is an implementation of the echelon.admin.OpsAdminService service.
 type OpsAdminServiceHandler interface {
 	// 查询研究实验轮次列表。
@@ -515,6 +549,10 @@ type OpsAdminServiceHandler interface {
 	UpdateBuilderFeeConfig(context.Context, *connect.Request[admin.UpdateBuilderFeeConfigRequest]) (*connect.Response[admin.UpdateBuilderFeeConfigResponse], error)
 	// 查询全部采集管线进度、Valkey 常驻心跳、NATS 积压、Outbox 与回测任务进度。
 	GetRuntimeActivity(context.Context, *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error)
+	// 查询全站跟单实况（订阅、带单信号、订单与成交回报汇总及明细）。
+	GetCopyTradeOverview(context.Context, *connect.Request[admin.GetCopyTradeOverviewRequest]) (*connect.Response[admin.GetCopyTradeOverviewResponse], error)
+	// 查询全站历史回测实时队列与永续资产库（含模拟轨迹与 AI 决策缓存计数）。
+	ListBacktestAssets(context.Context, *connect.Request[admin.ListBacktestAssetsRequest]) (*connect.Response[admin.ListBacktestAssetsResponse], error)
 }
 
 // NewOpsAdminServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -668,6 +706,18 @@ func NewOpsAdminServiceHandler(svc OpsAdminServiceHandler, opts ...connect.Handl
 		connect.WithSchema(opsAdminServiceMethods.ByName("GetRuntimeActivity")),
 		connect.WithHandlerOptions(opts...),
 	)
+	opsAdminServiceGetCopyTradeOverviewHandler := connect.NewUnaryHandler(
+		OpsAdminServiceGetCopyTradeOverviewProcedure,
+		svc.GetCopyTradeOverview,
+		connect.WithSchema(opsAdminServiceMethods.ByName("GetCopyTradeOverview")),
+		connect.WithHandlerOptions(opts...),
+	)
+	opsAdminServiceListBacktestAssetsHandler := connect.NewUnaryHandler(
+		OpsAdminServiceListBacktestAssetsProcedure,
+		svc.ListBacktestAssets,
+		connect.WithSchema(opsAdminServiceMethods.ByName("ListBacktestAssets")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/echelon.admin.OpsAdminService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case OpsAdminServiceListExperimentRoundsProcedure:
@@ -718,6 +768,10 @@ func NewOpsAdminServiceHandler(svc OpsAdminServiceHandler, opts ...connect.Handl
 			opsAdminServiceUpdateBuilderFeeConfigHandler.ServeHTTP(w, r)
 		case OpsAdminServiceGetRuntimeActivityProcedure:
 			opsAdminServiceGetRuntimeActivityHandler.ServeHTTP(w, r)
+		case OpsAdminServiceGetCopyTradeOverviewProcedure:
+			opsAdminServiceGetCopyTradeOverviewHandler.ServeHTTP(w, r)
+		case OpsAdminServiceListBacktestAssetsProcedure:
+			opsAdminServiceListBacktestAssetsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -821,4 +875,12 @@ func (UnimplementedOpsAdminServiceHandler) UpdateBuilderFeeConfig(context.Contex
 
 func (UnimplementedOpsAdminServiceHandler) GetRuntimeActivity(context.Context, *connect.Request[admin.GetRuntimeActivityRequest]) (*connect.Response[admin.GetRuntimeActivityResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.GetRuntimeActivity is not implemented"))
+}
+
+func (UnimplementedOpsAdminServiceHandler) GetCopyTradeOverview(context.Context, *connect.Request[admin.GetCopyTradeOverviewRequest]) (*connect.Response[admin.GetCopyTradeOverviewResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.GetCopyTradeOverview is not implemented"))
+}
+
+func (UnimplementedOpsAdminServiceHandler) ListBacktestAssets(context.Context, *connect.Request[admin.ListBacktestAssetsRequest]) (*connect.Response[admin.ListBacktestAssetsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("echelon.admin.OpsAdminService.ListBacktestAssets is not implemented"))
 }

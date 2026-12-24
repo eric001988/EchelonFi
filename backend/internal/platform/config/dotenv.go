@@ -70,7 +70,7 @@ func fileExists(path string) bool {
 }
 
 func loadDotEnvFile(path string) error {
-	f, err := os.Open(path)
+	f, err := os.Open(filepath.Clean(path)) //nolint:gosec // 仅加载仓库根目录受控环境文件
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"echelonfi/internal/model/ch"
@@ -100,6 +102,9 @@ func flipTraderFill(sig ch.TraderFillRow) ch.TraderFillRow {
 	case strings.EqualFold(d, "Sell"):
 		out.Dir = "Buy"
 	}
+	// 反向跟单必须同步翻转 StartPosition 与 ClosedPnl，否则加仓判定与交易员历史特征符号全错。
+	out.StartPosition = out.StartPosition.Neg()
+	out.ClosedPnl = out.ClosedPnl.Neg()
 	return out
 }
 
@@ -807,6 +812,20 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 	netName := normalizeNetwork(in.Network)
 	priorByTrader := make(map[string][]ch.TraderFillRow, len(in.Config.WhaleAddresses))
 
+	// 若开启决策模型且挂载评估器，先用纯内存盲跟+前置硬规则预扫去重，再以 8~12 并发预热 prompt_cache。
+	var (
+		prefetched    map[string]DecisionEvalResult
+		prefetchedErr map[string]error
+		consumedHash  map[string]bool
+	)
+	if in.Config.modelEnabled() && e.evaluator != nil && len(signals) > 0 {
+		prefetched, prefetchedErr = e.prefetchModelDecisions(
+			ctx, in, signals, portfolio.Model, scanBarsByCoin, candles1hByCoin, candles15mByCoin, sortedIntel,
+			netName, policy.EnableEnhancedLine, questionsJSON, questionsHash, cursorTimeMs, cursorSignalID,
+		)
+		consumedHash = make(map[string]bool, len(prefetched))
+	}
+
 	for i := range signals {
 		sig := signals[i]
 		sigTrader := strings.ToLower(strings.TrimSpace(sig.TraderAddress))
@@ -898,26 +917,7 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 			}
 
 			// 前置硬门禁（用户需求 #3 + 决策 3A）：明显跟不了单的情况直接短路跳过，绝不浪费大模型调用与延迟！
-			precheckSkipReason := ""
-			if cooledDown {
-				precheckSkipReason = "add_cooldown"
-			} else if portfolio.Model.CashUSDC.LessThanOrEqual(decimal.Zero) {
-				precheckSkipReason = "insufficient_balance_precheck"
-			} else {
-				minMarginNeed := decimal.NewFromInt(10).Div(in.Config.Leverage.Abs())
-				if in.Config.Leverage.LessThanOrEqual(decimal.Zero) {
-					minMarginNeed = decimal.NewFromInt(10)
-				}
-				if portfolio.Model.CashUSDC.LessThan(minMarginNeed) {
-					precheckSkipReason = "below_min_notional_precheck"
-				} else if existing, hasPos := findPosition(&portfolio.Model, posKey, sig.Coin); hasPos && !isFlip && existing.IsLong != isBuy {
-					precheckSkipReason = "coin_conflict_precheck"
-				} else if !features.Proto.IsAdd && in.Config.MaxConcurrentPositions > 0 && len(portfolio.Model.Positions) >= in.Config.MaxConcurrentPositions {
-					if _, hasPos := findPosition(&portfolio.Model, posKey, sig.Coin); !hasPos {
-						precheckSkipReason = "max_positions_precheck"
-					}
-				}
-			}
+			precheckSkipReason := checkOpenPrecheck(&portfolio.Model, in.Config, posKey, sig.Coin, isBuy, isFlip, features.Proto.IsAdd, t, cooledDown)
 
 			maxBudget := in.Config.MaxModelCalls
 			if maxBudget <= 0 {
@@ -946,7 +946,18 @@ func (e *Engine) Run(ctx context.Context, in EngineInput, hooks EngineHooks) (En
 				modelReason = "model_budget_exceeded"
 			} else if in.Config.modelEnabled() && e.evaluator != nil {
 				var evalErr error
-				evalRes, evalErr = e.evaluator.Evaluate(ctx, in.UserID, promptText, promptHash, questionsJSON, questionsHash, in.Config.UserMaxSlippageBps)
+				if pErr, hasErr := prefetchedErr[promptHash]; hasErr {
+					evalErr = pErr
+				} else if cachedRes, hasCached := prefetched[promptHash]; hasCached {
+					evalRes = cachedRes
+					if consumedHash[promptHash] {
+						evalRes.CacheHit = true
+					} else {
+						consumedHash[promptHash] = true
+					}
+				} else {
+					evalRes, evalErr = e.evaluator.Evaluate(ctx, in.UserID, promptText, promptHash, questionsJSON, questionsHash, in.Config.UserMaxSlippageBps)
+				}
 				if evalErr != nil {
 					return EngineResult{}, fmt.Errorf("evaluate decision for signal %s: %w", sigID, evalErr)
 				}
@@ -1204,7 +1215,8 @@ func scanExtremaProtection(l *LedgerState, barsByCoin map[string][]ch.MarketCand
 		pos := l.Positions[k]
 		bars := barsByCoin[pos.Coin]
 		for _, bar := range bars {
-			if bar.CloseTimeMs <= fromMs || bar.CloseTimeMs > toMs {
+			// 仅扫描开仓/上次扫描时刻之后完整开始的 K 线，避免新开仓被当根 K 线开仓前插针误触发止损/强平。
+			if bar.OpenTimeMs < fromMs || bar.CloseTimeMs <= fromMs || bar.CloseTimeMs > toMs {
 				continue
 			}
 			// 优先检测强平，再检测物理止损（同一 bar 内以最保守顺序结算）。
@@ -1756,4 +1768,181 @@ func WriteArtifactAtomic(artifactDir, jobID string, result EngineResult) (string
 		return "", fmt.Errorf("rename artifact into place: %w", err)
 	}
 	return target, nil
+}
+
+func checkOpenPrecheck(ledger *LedgerState, cfg JobConfig, posKey, coin string, isBuy, isFlip, isAdd bool, t int64, cooledDown bool) string {
+	if cooledDown {
+		return "add_cooldown"
+	}
+	if ledger.CashUSDC.LessThanOrEqual(decimal.Zero) {
+		return "insufficient_balance_precheck"
+	}
+	minMarginNeed := decimal.NewFromInt(10).Div(cfg.Leverage.Abs())
+	if cfg.Leverage.LessThanOrEqual(decimal.Zero) {
+		minMarginNeed = decimal.NewFromInt(10)
+	}
+	if ledger.CashUSDC.LessThan(minMarginNeed) {
+		return "below_min_notional_precheck"
+	}
+	if existing, hasPos := findPosition(ledger, posKey, coin); hasPos && !isFlip && existing.IsLong != isBuy {
+		return "coin_conflict_precheck"
+	}
+	if !isAdd && cfg.MaxConcurrentPositions > 0 && len(ledger.Positions) >= cfg.MaxConcurrentPositions {
+		if _, hasPos := findPosition(ledger, posKey, coin); !hasPos {
+			return "max_positions_precheck"
+		}
+	}
+	return ""
+}
+
+func cloneLedgerState(src LedgerState) LedgerState {
+	dst := src
+	dst.LastAddMs = make(map[string]int64, len(src.LastAddMs))
+	for k, v := range src.LastAddMs {
+		dst.LastAddMs[k] = v
+	}
+	dst.Positions = make(map[string]Position, len(src.Positions))
+	for k, v := range src.Positions {
+		dst.Positions[k] = v
+	}
+	return dst
+}
+
+type prefetchTask struct {
+	promptText string
+	promptHash string
+}
+
+func (e *Engine) prefetchModelDecisions(
+	ctx context.Context,
+	in EngineInput,
+	signals []ch.TraderFillRow,
+	startLedger LedgerState,
+	scanBarsByCoin map[string][]ch.MarketCandleRow,
+	candles1hByCoin map[string][]ch.MarketCandleRow,
+	candles15mByCoin map[string][]ch.MarketCandleRow,
+	sortedIntel []ch.AnonymizedIntelRow,
+	netName string,
+	enableEnhanced bool,
+	questionsJSON, questionsHash string,
+	cursorTimeMs int64,
+	cursorSignalID string,
+) (map[string]DecisionEvalResult, map[string]error) {
+	simLedger := cloneLedgerState(startLedger)
+	priorByTrader := make(map[string][]ch.TraderFillRow, len(in.Config.WhaleAddresses))
+	maxBudget := in.Config.MaxModelCalls
+	if maxBudget <= 0 {
+		maxBudget = 1000
+	}
+
+	seenHash := make(map[string]struct{}, len(signals))
+	tasks := make([]prefetchTask, 0, len(signals))
+	lastScanMs := int64(0)
+	if in.Resume != nil && cursorTimeMs > 0 {
+		lastScanMs = cursorTimeMs
+	}
+
+	for i := range signals {
+		sig := signals[i]
+		sigTrader := strings.ToLower(strings.TrimSpace(sig.TraderAddress))
+		if in.Config.directionFor(sigTrader) == "reverse" {
+			sig = flipTraderFill(sig)
+		}
+		sigID := makeSignalID(sig)
+		t := sig.FillTimeMs
+		if in.Resume != nil && (t < cursorTimeMs || (t == cursorTimeMs && sigID <= cursorSignalID)) {
+			priorByTrader[sigTrader] = append(priorByTrader[sigTrader], sig)
+			continue
+		}
+		if lastScanMs > 0 && t > lastScanMs {
+			scanExtremaProtection(&simLedger, scanBarsByCoin, lastScanMs, t, in.Config)
+		}
+		if t > lastScanMs {
+			lastScanMs = t
+		}
+		markPx := sig.Px
+		markCoinPositions(&simLedger, sig.Coin, markPx)
+
+		isBuy := isBuySide(sig.Side)
+		dirLower := strings.ToLower(strings.TrimSpace(sig.Dir))
+		posKey := positionKey(sigTrader, sig.Coin)
+		isExplicitClose := strings.Contains(dirLower, "close") || dirLower == "sell"
+		isFlip := strings.Contains(dirLower, ">")
+
+		if !isExplicitClose {
+			if isFlip {
+				if existing, hasPos := findPosition(&simLedger, posKey, sig.Coin); hasPos && existing.IsLong != isBuy {
+					closePositionFull(&simLedger, posKey, sig.Coin, sig, in.Config, markPx)
+				}
+			}
+			pit1h := sliceCandlesPIT(candles1hByCoin[sig.Coin], max(t-candle1hLookbackMs, 0), t)
+			pit15m := sliceCandlesPIT(candles15mByCoin[sig.Coin], max(t-DefaultCandleLookbackMs, 0), t)
+			pitIntel := sliceIntelPIT(sortedIntel, max(t-DefaultIntelLookbackMs, 0), t)
+			features := BuildPITFeaturesMulti(t, netName, sig, priorByTrader[sigTrader], pit1h, pit15m, pitIntel, in.Config.RulesetHash, in.Config.SkillDigests)
+			promptText, promptHash := AssemblePromptWithMode(features, enableEnhanced)
+
+			cooledDown := false
+			if in.Config.AddCooldownMs > 0 && features.Proto.IsAdd {
+				if lastMs, ok := simLedger.LastAddMs[posKey]; ok && t-lastMs < in.Config.AddCooldownMs {
+					cooledDown = true
+				}
+			}
+			if checkOpenPrecheck(&simLedger, in.Config, posKey, sig.Coin, isBuy, isFlip, features.Proto.IsAdd, t, cooledDown) == "" {
+				if _, dup := seenHash[promptHash]; !dup && len(tasks) < maxBudget {
+					seenHash[promptHash] = struct{}{}
+					tasks = append(tasks, prefetchTask{promptText: promptText, promptHash: promptHash})
+				}
+			}
+			executeOpenOrAdd(&simLedger, sig, in.Config, decimal.NewFromInt(1), decimal.Zero, markPx, features.Proto.IsAdd)
+		} else {
+			executeCloseOnly(&simLedger, sig, in.Config, markPx)
+		}
+		priorByTrader[sigTrader] = append(priorByTrader[sigTrader], sig)
+	}
+
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+
+	workers := min(max(e.evaluator.Concurrency(), 1), 12)
+	workers = min(workers, len(tasks))
+
+	results := make(map[string]DecisionEvalResult, len(tasks))
+	errs := make(map[string]error)
+	var mu sync.Mutex
+	var stopDispatch atomic.Bool
+
+	jobs := make(chan prefetchTask, len(tasks))
+	for _, task := range tasks {
+		jobs <- task
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range jobs {
+				if stopDispatch.Load() || ctx.Err() != nil {
+					return
+				}
+				res, err := e.evaluator.Evaluate(ctx, in.UserID, task.promptText, task.promptHash, questionsJSON, questionsHash, in.Config.UserMaxSlippageBps)
+				if err != nil {
+					if errors.Is(err, ErrQuotaExceeded) {
+						stopDispatch.Store(true)
+					}
+					mu.Lock()
+					errs[task.promptHash] = err
+					mu.Unlock()
+					continue
+				}
+				mu.Lock()
+				results[task.promptHash] = res
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return results, errs
 }

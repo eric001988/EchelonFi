@@ -439,3 +439,75 @@ func TestInfoApprovedBuildersAndReferral(t *testing.T) {
 		t.Fatalf("unexpected referral summary: %+v", ref)
 	}
 }
+
+func TestInfoClientRateLimitAnd429Cooldown(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`null`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"BTC":"95000"}`))
+	}))
+	defer srv.Close()
+
+	client := NewInfoClient(InfoConfig{
+		APIURL:         srv.URL,
+		RequestsPerSec: 50,
+		Burst:          1,
+		CooldownOn429:  80 * time.Millisecond,
+		Retry: RetryPolicy{
+			MaxRetries: 2,
+			BaseDelay:  10 * time.Millisecond,
+			MaxDelay:   50 * time.Millisecond,
+		},
+	})
+
+	start := time.Now()
+	mids, err := client.AllMids(context.Background(), "")
+	elapsed := time.Since(start)
+	if err != nil || mids["BTC"] != "95000" {
+		t.Fatalf("expected retry after 429 to succeed, mids=%v err=%v", mids, err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 attempts, got %d", hits.Load())
+	}
+	if elapsed < 70*time.Millisecond {
+		t.Fatalf("expected 429 cooldown wait >=70ms, got %v", elapsed)
+	}
+
+	// 验证 ctx 取消能够立即打断冷却等待
+	client.noteRateLimit429(2 * time.Second)
+	if !client.InRateLimitCooldown() {
+		t.Fatal("expected InRateLimitCooldown() to be true")
+	}
+	cctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := client.AllMids(cctx, ""); err == nil {
+		t.Fatal("expected cancelled error during cooldown")
+	}
+}
+
+func TestInfoPayloadWeight(t *testing.T) {
+	cases := []struct {
+		typ  string
+		want float64
+	}{
+		{"l2Book", 2},
+		{"allMids", 2},
+		{"clearinghouseState", 2},
+		{"orderStatus", 2},
+		{"userRole", 60},
+		{"userFillsByTime", 20},
+		{"candleSnapshot", 20},
+		{"userFees", 20},
+		{"portfolio", 20},
+	}
+	for _, tc := range cases {
+		if got := infoPayloadWeight(map[string]any{"type": tc.typ}); got != tc.want {
+			t.Fatalf("infoPayloadWeight(%s) = %v, want %v", tc.typ, got, tc.want)
+		}
+	}
+}

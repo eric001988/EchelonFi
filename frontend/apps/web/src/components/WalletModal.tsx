@@ -96,8 +96,18 @@ export function WalletModal({
     if (!open) {
       setLocalError(null);
       setWithdrawNotice(null);
+      return;
     }
-  }, [open]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onClose]);
 
   useEffect(() => {
     setLocalError(null);
@@ -230,8 +240,8 @@ export function WalletModal({
                   </div>
                   <div className="mt-1 leading-relaxed">
                     {HAS_WALLETCONNECT_CONFIG
-                      ? "已检测到 VITE_WALLETCONNECT_PROJECT_ID，可在后续启用移动端扫码连接器。"
-                      : "暂未配置 VITE_WALLETCONNECT_PROJECT_ID（可在根目录 .env 填入 Reown Project ID 后启用扫码连接）。"}
+                      ? "已启用移动端扫码连接支持，可直接使用手机钱包扫码登录。"
+                      : "扫码连接即将开放，当前请优先使用浏览器钱包插件（MetaMask / OKX / Binance Web3）直接连接。"}
                   </div>
                 </div>
 

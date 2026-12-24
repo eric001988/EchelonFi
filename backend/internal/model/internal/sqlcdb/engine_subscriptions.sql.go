@@ -249,6 +249,67 @@ func (q *Queries) ListActiveWhales(ctx context.Context) ([]ListActiveWhalesRow, 
 	return items, nil
 }
 
+const listRiskReducingSubscriptionsBySignalWhale = `-- name: ListRiskReducingSubscriptionsBySignalWhale :many
+SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction FROM engine.subscriptions
+WHERE signal_network = $1
+  AND whale_address = LOWER($2)
+  AND status IN ('active', 'paused', 'circuit_broken')
+ORDER BY created_at ASC
+`
+
+type ListRiskReducingSubscriptionsBySignalWhaleParams struct {
+	SignalNetwork string `json:"signal_network"`
+	Lower         string `json:"lower"`
+}
+
+func (q *Queries) ListRiskReducingSubscriptionsBySignalWhale(ctx context.Context, arg ListRiskReducingSubscriptionsBySignalWhaleParams) ([]EngineSubscription, error) {
+	rows, err := q.db.Query(ctx, listRiskReducingSubscriptionsBySignalWhale, arg.SignalNetwork, arg.Lower)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EngineSubscription{}
+	for rows.Next() {
+		var i EngineSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.CopyAccountID,
+			&i.CopyAccountAddress,
+			&i.WhaleAddress,
+			&i.SignalNetwork,
+			&i.ExecutionNetwork,
+			&i.Status,
+			&i.CopyMode,
+			&i.FixedMarginUsdc,
+			&i.ProportionalRatio,
+			&i.MaxLeverage,
+			&i.MaxSingleMarginRatio,
+			&i.MaxOpenSlippageBps,
+			&i.AntiKnifeFloorBps,
+			&i.StopLossPct,
+			&i.TakeProfitPct,
+			&i.DailyMaxLossPct,
+			&i.RiskPreference,
+			&i.DecisionEnabled,
+			&i.AllowEarlyReduce,
+			&i.CoinAccountRoutes,
+			&i.DecoupledCoins,
+			&i.ConfigDigest,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FollowDirection,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubscriptionsByUser = `-- name: ListSubscriptionsByUser :many
 SELECT id, user_id, copy_account_id, copy_account_address, whale_address, signal_network, execution_network, status, copy_mode, fixed_margin_usdc, proportional_ratio, max_leverage, max_single_margin_ratio, max_open_slippage_bps, anti_knife_floor_bps, stop_loss_pct, take_profit_pct, daily_max_loss_pct, risk_preference, decision_enabled, allow_early_reduce, coin_account_routes, decoupled_coins, config_digest, created_at, updated_at, follow_direction FROM engine.subscriptions
 WHERE user_id = $1

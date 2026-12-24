@@ -123,7 +123,7 @@ export function ConfirmDialog({ request, onClose }: ConfirmDialogProps) {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="confirm-expected-digest" className="font-medium text-terminal-text">
-                  {request.digestLabel ?? "expected_digest 防篡改核验"}
+                  {request.digestLabel ?? "防并发冲突指纹核验"}
                 </label>
                 <button
                   type="button"
@@ -141,7 +141,7 @@ export function ConfirmDialog({ request, onClose }: ConfirmDialogProps) {
                 type="text"
                 value={typedDigest}
                 onChange={(e) => setTypedDigest(e.target.value)}
-                placeholder="请粘贴或点击填入上方 expected_digest 以确认"
+                placeholder="请粘贴或点击「填入当前摘要」以确认操作"
                 className="w-full rounded-md border border-ops-border-strong bg-ops-canvas px-3 py-2 font-mono text-xs text-terminal-text placeholder:text-terminal-muted/60 focus:border-ops-teal focus:outline-none"
               />
               {typedDigest.length > 0 && !digestMatched && (

@@ -75,12 +75,14 @@ func main() {
 			}()
 			select {
 			case <-done:
-				rt.Close()
 				return nil
 			case <-ctx.Done():
-				rt.Close()
 				return fmt.Errorf("wait service drain: %w", ctx.Err())
 			}
+		},
+		OnAfterHTTPShutdown: func(_ context.Context) error {
+			rt.Close()
+			return nil
 		},
 	})
 	if runErr != nil {

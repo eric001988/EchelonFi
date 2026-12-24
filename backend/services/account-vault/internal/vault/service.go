@@ -261,7 +261,7 @@ func (s *Service) IssueSessionToken(ctx context.Context, req *connect.Request[in
 	roles := req.Msg.GetRoles()
 	if s.repo != nil {
 		if user, err := s.repo.GetUserByID(ctx, req.Msg.GetSubjectId()); err == nil {
-			if strings.EqualFold(user.Status, "banned") || strings.EqualFold(user.Status, "disabled") {
+			if !strings.EqualFold(strings.TrimSpace(user.Status), "active") {
 				return nil, rpcError(connect.CodePermissionDenied, errors.New("user account is disabled"))
 			}
 			walletAddr = user.LoginAddress
@@ -386,6 +386,9 @@ func (s *Service) VerifySiweAndIssueToken(ctx context.Context, req *connect.Requ
 	user, err := s.repo.GetOrCreateUserByAddress(ctx, parsed.Address, "", now)
 	if err != nil {
 		return nil, rpcError(connect.CodeInternal, errors.New("failed to resolve vault user"))
+	}
+	if !strings.EqualFold(strings.TrimSpace(user.Status), "active") {
+		return nil, rpcError(connect.CodePermissionDenied, errors.New("user account is disabled"))
 	}
 	role, err := s.resolveAndSyncRole(ctx, user)
 	if err != nil {

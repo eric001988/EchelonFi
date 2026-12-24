@@ -252,13 +252,13 @@ func (w *RingBufferBatchWriter[T]) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-w.signalCh:
-				flushCtx, cancel := context.WithTimeout(ctx, w.cfg.FlushTimeout)
+				flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.FlushTimeout)
 				if drainErr := w.drain(flushCtx, false); drainErr != nil && w.cfg.OnFlushError != nil {
 					w.cfg.OnFlushError(drainErr)
 				}
 				cancel()
 			case <-ticker.C:
-				flushCtx, cancel := context.WithTimeout(ctx, w.cfg.FlushTimeout)
+				flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.cfg.FlushTimeout)
 				if drainErr := w.drain(flushCtx, true); drainErr != nil && w.cfg.OnFlushError != nil {
 					w.cfg.OnFlushError(drainErr)
 				}
@@ -297,18 +297,20 @@ func (w *RingBufferBatchWriter[T]) drain(ctx context.Context, flushAll bool) err
 	defer w.flushMu.Unlock()
 
 	for {
-		batch := w.popBatch(flushAll)
+		batch := w.peekBatch(flushAll)
 		if len(batch) == 0 {
 			return nil
 		}
 		if err := w.sendWithRetry(ctx, batch); err != nil {
+			// 发送失败时保留数据在环形缓冲区等待下次刷盘，避免静默蒸发在途批次。
 			return err
 		}
+		w.advanceHead(len(batch))
 		w.flushed.Add(uint64(len(batch)))
 	}
 }
 
-func (w *RingBufferBatchWriter[T]) popBatch(flushAll bool) []T {
+func (w *RingBufferBatchWriter[T]) peekBatch(flushAll bool) []T {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -324,14 +326,23 @@ func (w *RingBufferBatchWriter[T]) popBatch(flushAll bool) []T {
 		n = w.count
 	}
 	batch := make([]T, n)
-	var zero T
 	for i := range n {
-		batch[i] = w.buf[w.head]
+		batch[i] = w.buf[(w.head+i)%len(w.buf)]
+	}
+	return batch
+}
+
+func (w *RingBufferBatchWriter[T]) advanceHead(sent int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	n := min(sent, w.count)
+	var zero T
+	for range n {
 		w.buf[w.head] = zero
 		w.head = (w.head + 1) % len(w.buf)
 		w.count--
 	}
-	return batch
 }
 
 func (w *RingBufferBatchWriter[T]) sendWithRetry(ctx context.Context, rows []T) error {

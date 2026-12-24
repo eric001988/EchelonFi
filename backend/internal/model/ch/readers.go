@@ -813,12 +813,25 @@ SELECT
     effective_available_at_ms,
     is_backfilled,
     source
-FROM echelonfi.intel_macro_indices
-WHERE published_at_ms >= @from_ms
-  AND published_at_ms <= @cutoff_ms
-  AND effective_available_at_ms <= @cutoff_ms
-ORDER BY index_name, published_at_ms, ingested_at_ms DESC
-LIMIT 1 BY index_name, published_at_ms`
+FROM (
+    SELECT
+        index_name,
+        value_num,
+        classification,
+        published_at_ms,
+        ingested_at_ms,
+        effective_available_at_ms,
+        is_backfilled,
+        source
+    FROM echelonfi.intel_macro_indices
+    WHERE published_at_ms >= @from_ms
+      AND published_at_ms <= @cutoff_ms
+      AND effective_available_at_ms <= @cutoff_ms
+    ORDER BY index_name, published_at_ms, ingested_at_ms DESC
+    LIMIT 1 BY index_name, published_at_ms
+)
+ORDER BY published_at_ms DESC, index_name ASC
+LIMIT @limit`
 
 // ReadMacroIndicesPIT 读取严格满足双时间戳 PIT 边界的宏观指数（indexName 非空时走 v_intel_macro_indices_pit，为空时使用 LIMIT 1 BY 查全部指数，零裸 FINAL）。
 func (c *Client) ReadMacroIndicesPIT(ctx context.Context, indexName string, fromMs, cutoffMs int64, limit uint32) (result []IntelMacroIndexRow, retErr error) {
@@ -841,8 +854,7 @@ func (c *Client) ReadMacroIndicesPIT(ctx context.Context, indexName string, from
 			clickhouse.Named("limit", limit),
 		)
 	} else {
-		sql := queryAllMacroIndicesPITSQL + "\nLIMIT @limit"
-		rows, err = c.conn.Query(ctx, sql,
+		rows, err = c.conn.Query(ctx, queryAllMacroIndicesPITSQL,
 			clickhouse.Named("from_ms", fromMs),
 			clickhouse.Named("cutoff_ms", cutoffMs),
 			clickhouse.Named("limit", limit),
@@ -1158,7 +1170,8 @@ FROM echelonfi.v_trader_position_snapshots_dedup(
     from_ms = @from_ms,
     to_ms = @to_ms
 )
-ORDER BY snapshot_time_ms ASC`
+ORDER BY snapshot_time_ms ASC
+SETTINGS max_bytes_before_external_group_by = 268435456, max_bytes_before_external_sort = 268435456, max_threads = 2`
 
 // QueryTraderSnapshotsDedup 通过 LIMIT 1 BY 去重视图读取交易者持仓快照记录（零裸 FINAL）。
 func (c *Client) QueryTraderSnapshotsDedup(ctx context.Context, network, trader string, fromMs, toMs int64) (result []TraderPositionSnapshotRow, retErr error) {
@@ -1238,11 +1251,14 @@ FROM (
     FROM echelonfi.candles
     WHERE network = @network
       AND interval = '1h'
+      AND is_closed = 1
+      AND open_time_ms >= @from_ms - 3600000
+      AND open_time_ms <= @to_ms
       AND close_time_ms >= @from_ms
       AND close_time_ms <= @to_ms
       AND NOT startsWith(coin, '@')
       AND NOT startsWith(coin, '#')
-    ORDER BY close_time_ms ASC
+    ORDER BY network, coin, interval, open_time_ms, ingested_at_ms DESC
     LIMIT 1 BY network, coin, interval, open_time_ms
 )
 ORDER BY coin ASC, close_time_ms ASC
@@ -1296,10 +1312,13 @@ FROM (
     FROM echelonfi.candles
     WHERE network = @network
       AND interval = '15m'
+      AND is_closed = 1
+      AND open_time_ms >= @from_ms - 900000
+      AND open_time_ms <= @to_ms
       AND close_time_ms >= @from_ms
       AND close_time_ms <= @to_ms
       AND coin IN (@coins)
-    ORDER BY close_time_ms ASC
+    ORDER BY network, coin, interval, open_time_ms, ingested_at_ms DESC
     LIMIT 1 BY network, coin, interval, open_time_ms
 )
 ORDER BY coin ASC, close_time_ms ASC

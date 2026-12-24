@@ -176,8 +176,8 @@ func TestProtectedStopAndLiquidation(t *testing.T) {
 
 	// 验证 15m 缺失时 buildScanBarsByCoin 完整保留全部 1h K 线，并真实触发止损
 	c1h := []ch.MarketCandleRow{
-		{Coin: "ETH", CloseTimeMs: 1000, Low: decimal.NewFromInt(99), High: decimal.NewFromInt(101), Close: decimal.NewFromInt(100), IsClosed: 1},
-		{Coin: "ETH", CloseTimeMs: 2000, Low: decimal.NewFromInt(90), High: decimal.NewFromInt(100), Close: decimal.NewFromInt(92), IsClosed: 1},
+		{Coin: "ETH", OpenTimeMs: 0, CloseTimeMs: 1000, Low: decimal.NewFromInt(99), High: decimal.NewFromInt(101), Close: decimal.NewFromInt(100), IsClosed: 1},
+		{Coin: "ETH", OpenTimeMs: 1000, CloseTimeMs: 2000, Low: decimal.NewFromInt(90), High: decimal.NewFromInt(100), Close: decimal.NewFromInt(92), IsClosed: 1},
 	}
 	bars := buildScanBarsByCoin(nil, c1h)
 	if len(bars["ETH"]) != 2 {
